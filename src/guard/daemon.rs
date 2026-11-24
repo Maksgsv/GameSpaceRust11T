@@ -1,129 +1,238 @@
-//! Root Watchdog and Safety Daemon
-//!
-//! Operates independently in elevated background context to guarantee device
-//! safety: monitors heartbeat, thermal thresholds, battery floor, and
-//! automatically executes hardware rollback if host application terminates.
-
-use crate::config::AppConfig;
-use crate::error::Result;
-use crate::kernel::thermal::ThermalController;
-use crate::kernel::KernelManager;
 use std::fs;
-use std::path::Path;
-use std::thread::sleep;
+use std::path::{Path, PathBuf};
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const HEARTBEAT_FILE: &str = "/data/adb/agate/heartbeat";
-pub const STOP_GUARD_FILE: &str = "/data/adb/agate/stop_guard";
-pub const HEARTBEAT_TIMEOUT_SECS: u64 = 30;
+use crate::error::Result;
+use crate::kernel::io::{is_pid_alive, set_mode_and_owner};
+use crate::kernel::power::PowerSafetyConfig;
+use crate::kernel::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
+use crate::kernel::KernelManager;
+
+pub const HEARTBEAT_FILE: &str = "guard.heartbeat";
+pub const STOP_FILE: &str = "guard.stop";
+pub const PID_FILE: &str = "guard.pid";
+
+#[derive(Debug, Clone)]
+pub struct GuardConfig {
+    /// Monitored Android application PID (if set, exit + revert immediately if PID dies).
+    pub app_pid: Option<i32>,
+    /// Root-only state directory (`0o700`), defaulting to `/data/adb/agate`.
+    pub state_dir: PathBuf,
+    pub battery_floor_percent: u8,
+    pub battery_hysteresis_percent: u8,
+    pub max_battery_temp_c: f32,
+    pub max_soc_temp_c: f32,
+    /// Poll interval in seconds.
+    pub poll_interval_secs: u64,
+    /// Maximum age of heartbeat before assuming app crashed/frozen.
+    pub heartbeat_timeout_secs: u64,
+}
+
+impl Default for GuardConfig {
+    fn default() -> Self {
+        Self {
+            app_pid: None,
+            state_dir: PathBuf::from(DEFAULT_AGATE_DIR),
+            battery_floor_percent: 20,
+            battery_hysteresis_percent: 5,
+            max_battery_temp_c: 48.0,
+            max_soc_temp_c: 85.0,
+            poll_interval_secs: 5,
+            heartbeat_timeout_secs: 20,
+        }
+    }
+}
 
 pub struct WatchdogDaemon {
+    config: GuardConfig,
     kernel: KernelManager,
-    config: AppConfig,
-    is_active: bool,
 }
 
 impl WatchdogDaemon {
-    pub fn new() -> Self {
-        Self {
-            kernel: KernelManager::new(),
-            config: AppConfig::load_or_default(),
-            is_active: true,
-        }
+    pub fn new(mut config: GuardConfig) -> Self {
+        // Enforce sane physical safety bounds (battery 45-55C, SoC 78-95C) so Dimensity 1200 load spikes (~70-73C) never false-trip.
+        config.battery_floor_percent = config.battery_floor_percent.clamp(10, 50);
+        config.max_battery_temp_c = config.max_battery_temp_c.clamp(45.0, 55.0);
+        config.max_soc_temp_c = config.max_soc_temp_c.clamp(78.0, 95.0);
+
+        let mut kernel = KernelManager::with_state_dir(&config.state_dir);
+        kernel.power = crate::kernel::power::PowerController::with_state_dir(
+            PowerSafetyConfig {
+                floor_percent: config.battery_floor_percent,
+                hysteresis_percent: config.battery_hysteresis_percent,
+                max_battery_temp_c: config.max_battery_temp_c,
+            },
+            &config.state_dir,
+        );
+        Self { config, kernel }
     }
 
-    /// Update or create heartbeat file
-    pub fn ping_heartbeat() -> Result<()> {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
+    pub fn config(&self) -> &GuardConfig {
+        &self.config
+    }
 
-        if let Some(parent) = Path::new(HEARTBEAT_FILE).parent() {
-            let _ = fs::create_dir_all(parent);
-        }
+    pub fn heartbeat_path(dir: &Path) -> PathBuf {
+        dir.join(HEARTBEAT_FILE)
+    }
 
-        let _ = fs::write(HEARTBEAT_FILE, format!("{}\n", now));
+    pub fn stop_path(dir: &Path) -> PathBuf {
+        dir.join(STOP_FILE)
+    }
+
+    pub fn pid_path(dir: &Path) -> PathBuf {
+        dir.join(PID_FILE)
+    }
+
+    /// Writes a fresh heartbeat timestamp in `/data/adb/agate/guard.heartbeat` (mode `0600`).
+    pub fn touch_heartbeat(dir: &Path) -> Result<()> {
+        KernelSnapshot::ensure_secure_dir(dir)?;
+        let path = Self::heartbeat_path(dir);
+        let now = current_epoch_secs();
+        fs::write(&path, format!("{}\n", now))
+            .map_err(|e| crate::error::GameSpaceError::KernelIo(path.to_string_lossy().into_owned(), e))?;
+        let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
         Ok(())
     }
 
-    /// Read last heartbeat timestamp
-    pub fn read_heartbeat_timestamp() -> u64 {
-        if let Ok(content) = fs::read_to_string(HEARTBEAT_FILE) {
-            if let Ok(ts) = content.trim().parse::<u64>() {
-                return ts;
-            }
-        }
-        0
+    /// Signals a running guard daemon to stop cleanly (removes stop/pid files carefully).
+    pub fn request_stop(dir: &Path) -> Result<()> {
+        KernelSnapshot::ensure_secure_dir(dir)?;
+        let path = Self::stop_path(dir);
+        fs::write(&path, "1\n")
+            .map_err(|e| crate::error::GameSpaceError::KernelIo(path.to_string_lossy().into_owned(), e))?;
+        let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+        Ok(())
     }
 
-    /// Run daemon loop synchronously (intended for standalone binary or background thread)
-    pub fn run_loop(&mut self) {
-        log::info!("GameSpace Root Watchdog Daemon started.");
-        println!("GameSpace Root Watchdog Daemon started.");
+    /// Runs the safety monitor loop. Blocks until stop file, PID exit, heartbeat timeout, or thermal trip.
+    pub fn run(&mut self) -> Result<()> {
+        KernelSnapshot::ensure_secure_dir(&self.config.state_dir)?;
+        let stop_path = Self::stop_path(&self.config.state_dir);
+        let pid_path = Self::pid_path(&self.config.state_dir);
+        let _ = fs::remove_file(&stop_path);
 
-        // Clear stop flag if present
-        let _ = fs::remove_file(STOP_GUARD_FILE);
+        let my_pid = std::process::id();
+        let _ = fs::write(&pid_path, format!("{}\n", my_pid));
+        let _ = set_mode_and_owner(&pid_path.to_string_lossy(), Some(0o600), None, None);
 
-        let mut tick_counter: u64 = 0;
+        let started_epoch = current_epoch_secs();
+        log::info!(
+            "Watchdog daemon started (pid={}, app_pid={:?}, floor={}%, bat_max={:.1}C, soc_max={:.1}C, hb_timeout={}s)",
+            my_pid,
+            self.config.app_pid,
+            self.config.battery_floor_percent,
+            self.config.max_battery_temp_c,
+            self.config.max_soc_temp_c,
+            self.config.heartbeat_timeout_secs
+        );
 
-        while self.is_active {
-            sleep(Duration::from_secs(1));
-            tick_counter += 1;
+        let poll_dur = Duration::from_secs(self.config.poll_interval_secs.max(1));
 
-            // 1. Check for explicit stop signal
-            if Path::new(STOP_GUARD_FILE).exists() {
-                log::info!("Stop signal detected. Reverting hardware and exiting watchdog.");
-                println!("Stop signal detected. Reverting hardware and exiting watchdog.");
-                let _ = self.kernel.restore_default_mode();
-                let _ = fs::remove_file(STOP_GUARD_FILE);
-                let _ = fs::remove_file(HEARTBEAT_FILE);
+        loop {
+            // 1. Clean exit requested via stop file
+            if stop_path.exists() {
+                log::info!("Stop file detected; exiting watchdog cleanly");
+                let _ = fs::remove_file(&stop_path);
                 break;
             }
 
-            // 2. Heartbeat check (every 5 seconds)
-            if tick_counter % 5 == 0 {
-                let last_beat = Self::read_heartbeat_timestamp();
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-
-                if last_beat > 0 && now > last_beat + HEARTBEAT_TIMEOUT_SECS {
-                    log::warn!(
-                        "Heartbeat timed out! Last beat was {}s ago (threshold {}s). Initiating emergency rollback.",
-                        now.saturating_sub(last_beat),
-                        HEARTBEAT_TIMEOUT_SECS
-                    );
-                    println!("Heartbeat timeout! Initiating emergency rollback.");
-                    let _ = self.kernel.restore_default_mode();
-                    let _ = fs::remove_file(HEARTBEAT_FILE);
+            // 2. Monitored app process exit / force-stop detection
+            if let Some(pid) = self.config.app_pid {
+                if !is_pid_alive(pid) {
+                    log::warn!("App PID {} vanished; executing emergency stock revert", pid);
+                    self.emergency_revert();
                     break;
                 }
             }
 
-            // 3. Thermal safety net (every second)
-            let battery_temp = self.kernel.power.read_battery_temperature().unwrap_or_else(|_| ThermalController::get_battery_temp_c());
-            let soc_temp = ThermalController::get_soc_temp_c();
-
-            if battery_temp > self.config.global_thermal_safety_temp
-                || soc_temp > self.config.global_soc_safety_temp
-            {
-                log::warn!(
-                    "SAFETY TRIP: Battery {:.1} C (limit {:.1}), SoC {:.1} C (limit {:.1}). Disengaging bypass.",
-                    battery_temp,
-                    self.config.global_thermal_safety_temp,
-                    soc_temp,
-                    self.config.global_soc_safety_temp
-                );
-                let _ = ThermalController::restore_thermal_defaults();
-                let _ = self.kernel.power.disable_charge_stop();
+            // 3. Heartbeat timeout check (covers frozen process or stale orphaned tuning)
+            let now = current_epoch_secs();
+            if let Some(age) = self.heartbeat_age_secs(now, started_epoch) {
+                if age > self.config.heartbeat_timeout_secs {
+                    log::warn!(
+                        "Heartbeat stale ({}s > {}s); executing emergency stock revert",
+                        age,
+                        self.config.heartbeat_timeout_secs
+                    );
+                    self.emergency_revert();
+                    break;
+                }
             }
 
-            // 4. Battery floor monitor
-            let _ = self.kernel.power.tick_safety_monitor();
+            // 4. Battery floor & battery temperature safety check (charge-stop cutoff)
+            if let Err(e) = self.kernel.power.tick_safety_monitor() {
+                log::debug!("Power tick skipped/unavailable: {}", e);
+            }
+
+            // 5. SoC thermal safety net using cached thermal zones (mtktscpu / mtktsAP)
+            if let Some(soc_temp) = self.kernel.read_max_soc_temp_c() {
+                if soc_temp >= self.config.max_soc_temp_c {
+                    log::warn!(
+                        "CRITICAL SoC THERMAL TRIP: {:.1}C >= {:.1}C; restoring stock kernel defaults",
+                        soc_temp,
+                        self.config.max_soc_temp_c
+                    );
+                    self.emergency_revert();
+                    break;
+                }
+            }
+
+            // 6. Battery severe overheat safety net -> full revert
+            if let Ok(bat_temp) = self.kernel.power.read_battery_temperature() {
+                if bat_temp >= self.config.max_battery_temp_c {
+                    log::warn!(
+                        "CRITICAL BATTERY THERMAL TRIP: {:.1}C >= {:.1}C; restoring stock kernel defaults",
+                        bat_temp,
+                        self.config.max_battery_temp_c
+                    );
+                    self.emergency_revert();
+                    break;
+                }
+            }
+
+            thread::sleep(poll_dur);
         }
 
-        log::info!("Watchdog daemon terminated safely.");
+        let _ = fs::remove_file(&pid_path);
+        Ok(())
     }
+
+    fn heartbeat_age_secs(&self, now_epoch: u64, started_epoch: u64) -> Option<u64> {
+        let hb_path = Self::heartbeat_path(&self.config.state_dir);
+        if let Ok(raw) = fs::read_to_string(&hb_path) {
+            if let Ok(last_beat) = raw.trim().parse::<u64>() {
+                return Some(now_epoch.saturating_sub(last_beat));
+            }
+            if let Ok(meta) = fs::metadata(&hb_path) {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(elapsed) = SystemTime::now().duration_since(modified) {
+                        return Some(elapsed.as_secs());
+                    }
+                }
+            }
+        }
+        // If no heartbeat file was ever written since guard started, enforce startup grace timeout
+        if self.config.app_pid.is_none() {
+            return Some(now_epoch.saturating_sub(started_epoch));
+        }
+        Some(now_epoch.saturating_sub(started_epoch))
+    }
+
+    fn emergency_revert(&mut self) {
+        if let Err(e) = self.kernel.restore_default_mode() {
+            log::error!("Emergency restore finished with warning: {}", e);
+        } else {
+            log::info!("Emergency stock kernel revert completed");
+        }
+        let hb_path = Self::heartbeat_path(&self.config.state_dir);
+        let _ = fs::remove_file(&hb_path);
+    }
+}
+
+pub fn current_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }

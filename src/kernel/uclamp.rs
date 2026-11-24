@@ -1,78 +1,77 @@
 use crate::error::Result;
-use std::fs;
-use std::path::Path;
+use crate::kernel::io::{read_node, write_if_exists};
 
-pub const TOP_APP_UCLAMP_MIN: &str = "/dev/cpuctl/top-app/cpu.uclamp.min";
-pub const TOP_APP_LATENCY_SENSITIVE: &str = "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive";
-pub const FOREGROUND_UCLAMP_MIN: &str = "/dev/cpuctl/foreground/cpu.uclamp.min";
-pub const FOREGROUND_LATENCY_SENSITIVE: &str = "/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive";
+const TOP_APP_UCLAMP_MIN: &str = "/dev/cpuctl/top-app/cpu.uclamp.min";
+const TOP_APP_LATENCY_SENSITIVE: &str = "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive";
+const FG_UCLAMP_MIN: &str = "/dev/cpuctl/foreground/cpu.uclamp.min";
+const FG_LATENCY_SENSITIVE: &str = "/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive";
 
+// Verified clean-boot baseline values from physical Xiaomi 11T (agate).
 pub const STOCK_TOP_APP_MIN: &str = "10.00";
-pub const STOCK_TOP_APP_LS: &str = "1";
-pub const STOCK_FOREGROUND_MIN: &str = "15.00";
-pub const STOCK_FOREGROUND_LS: &str = "1";
-
-pub const GAMING_TOP_APP_MIN: &str = "max";
-pub const GAMING_TOP_APP_LS: &str = "1";
-pub const GAMING_FOREGROUND_MIN: &str = "max";
-pub const GAMING_FOREGROUND_LS: &str = "1";
+pub const STOCK_FG_MIN: &str = "15.00";
+pub const STOCK_LATENCY_SENSITIVE: &str = "1";
 
 pub struct UclampManager;
 
 impl UclampManager {
-    /// Writes a value to a sysfs/cgroup node safely.
-    pub fn write_node(path: &str, value: &str) -> Result<()> {
-        if Path::new(path).exists() {
-            fs::write(path, value.as_bytes())?;
-        }
-        Ok(())
-    }
-
-    /// Reads a string value from a node safely.
-    pub fn read_node(path: &str) -> Result<String> {
-        if Path::new(path).exists() {
-            let content = fs::read_to_string(path)?;
-            Ok(content.trim().to_string())
-        } else {
-            Ok(String::new())
+    /// Checks if current `top-app/cpu.uclamp.min` is still unmodified (not `"max"` or `"100.00"`).
+    pub fn is_clean_baseline() -> bool {
+        match read_node(TOP_APP_UCLAMP_MIN) {
+            Ok(val) => {
+                let t = val.trim();
+                t != "max" && t != "100" && t != "100.00"
+            }
+            Err(_) => true,
         }
     }
 
-    /// Applies extreme EAS gaming scheduling floor.
+    /// Boosts EAS uclamp floor and latency sensitivity for the foreground/top-app game threads.
     pub fn apply_gaming_mode() -> Result<()> {
-        Self::write_node(TOP_APP_UCLAMP_MIN, GAMING_TOP_APP_MIN)?;
-        Self::write_node(TOP_APP_LATENCY_SENSITIVE, GAMING_TOP_APP_LS)?;
-        Self::write_node(FOREGROUND_UCLAMP_MIN, GAMING_FOREGROUND_MIN)?;
-        Self::write_node(FOREGROUND_LATENCY_SENSITIVE, GAMING_FOREGROUND_LS)?;
+        write_if_exists(TOP_APP_UCLAMP_MIN, "max\n")?;
+        write_if_exists(TOP_APP_LATENCY_SENSITIVE, "1\n")?;
+        write_if_exists(FG_UCLAMP_MIN, "50\n")?;
+        write_if_exists(FG_LATENCY_SENSITIVE, "1\n")?;
+        log::info!("Applied Extreme EAS uclamp parameters");
         Ok(())
     }
 
-    /// Restores clean baseline stock EAS scheduler values.
+    /// Applies moderate EAS uclamp boost for balanced mode.
+    pub fn apply_balanced_mode() -> Result<()> {
+        write_if_exists(TOP_APP_UCLAMP_MIN, "40\n")?;
+        write_if_exists(TOP_APP_LATENCY_SENSITIVE, "1\n")?;
+        write_if_exists(FG_UCLAMP_MIN, "20\n")?;
+        write_if_exists(FG_LATENCY_SENSITIVE, "1\n")?;
+        log::info!("Applied Balanced EAS uclamp parameters");
+        Ok(())
+    }
+
+    /// Restores stock EAS uclamp configuration (`10.00` top-app, `15.00` foreground) and verifies readback.
     pub fn restore_stock(top_app_min: Option<&str>, fg_min: Option<&str>) -> Result<()> {
-        Self::write_node(TOP_APP_UCLAMP_MIN, top_app_min.unwrap_or(STOCK_TOP_APP_MIN))?;
-        Self::write_node(TOP_APP_LATENCY_SENSITIVE, STOCK_TOP_APP_LS)?;
-        Self::write_node(FOREGROUND_UCLAMP_MIN, fg_min.unwrap_or(STOCK_FOREGROUND_MIN))?;
-        Self::write_node(FOREGROUND_LATENCY_SENSITIVE, STOCK_FOREGROUND_LS)?;
+        let top_val = format!("{}\n", top_app_min.unwrap_or(STOCK_TOP_APP_MIN).trim());
+        let fg_val = format!("{}\n", fg_min.unwrap_or(STOCK_FG_MIN).trim());
+        let lat_val = format!("{}\n", STOCK_LATENCY_SENSITIVE);
+
+        let top_res = write_if_exists(TOP_APP_UCLAMP_MIN, &top_val);
+        let lat_top_res = write_if_exists(TOP_APP_LATENCY_SENSITIVE, &lat_val);
+        let fg_res = write_if_exists(FG_UCLAMP_MIN, &fg_val);
+        let lat_fg_res = write_if_exists(FG_LATENCY_SENSITIVE, &lat_val);
+
+        Self::verify_readback(TOP_APP_UCLAMP_MIN, top_val.trim());
+        Self::verify_readback(FG_UCLAMP_MIN, fg_val.trim());
+
+        top_res?;
+        lat_top_res?;
+        fg_res?;
+        lat_fg_res?;
+        log::info!("Restored stock EAS uclamp parameters");
         Ok(())
     }
 
-    /// Checks if top-app uclamp is currently boosted to max.
-    pub fn is_boosted() -> bool {
-        match Self::read_node(TOP_APP_UCLAMP_MIN) {
-            Ok(val) => val.eq_ignore_ascii_case("max") || val.starts_with("100"),
-            Err(_) => false,
+    fn verify_readback(path: &str, expected: &str) {
+        if let Ok(actual) = read_node(path) {
+            if actual.trim() != expected {
+                log::warn!("uclamp readback mismatch at {}: got '{}', expected '{}'", path, actual.trim(), expected);
+            }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_constants() {
-        assert_eq!(STOCK_TOP_APP_MIN, "10.00");
-        assert_eq!(STOCK_FOREGROUND_MIN, "15.00");
-        assert_eq!(GAMING_TOP_APP_MIN, "max");
     }
 }

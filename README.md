@@ -1,31 +1,27 @@
-# Game Space Agate
+# Game Space (Xiaomi 11T)
 
-Game Space Agate is a dedicated gaming performance optimizer designed specifically for the Xiaomi 11T. It helps the phone maintain consistent frame rates and responsive touch controls during gaming sessions while preventing excessive heat buildup.
-
-## What the App Does
-
-During prolonged gaming sessions, modern phones often throttle processor speeds to manage rising temperatures. This sudden drop in processor frequency results in frame drops and stuttering. Game Space Agate interacts directly with system-level governors to manage processor clocks, touch polling rates, and thermal thresholds in an organized manner, helping games run smoothly without sudden slowdowns.
+Game Space is a performance optimizer built for rooted Xiaomi 11T phones. It keeps frame rates steady and touch controls responsive during long gaming sessions, then puts your phone back to stock settings when you close your game.
 
 ## Features
 
-### Gaming Performance Profiles
-Adjusts processor clusters to sustained operating frequencies while a game is running. The active game receives dedicated CPU resources without interference from background tasks.
+### Performance Modes
+When a game opens, the app locks the processor clusters cleanly and clears background limits so the game gets steady CPU time without sudden mid-match drops.
 
 ### Charge-Stop Thermal Protection
-Temporarily suspends battery charging when the phone is connected to a power cable during gameplay. Incoming power runs the phone directly rather than charging the battery cell, which significantly reduces heat accumulation during long gaming sessions. If battery level drops to 20%, charging resumes automatically to prevent accidental shutdown.
+While playing on a charger, battery charging itself creates a lot of extra heat. Charge-Stop pauses battery charging during gameplay so the device runs without charging heat piling up. If the battery level drops to 20%, charging turns back on automatically so your phone does not shut down mid-match.
 
-### Enhanced Touch Responsiveness
-Reduces touch input latency and increases screen sampling rates up to 480 Hz. This provides quicker finger tracking and more precise aiming in fast-paced games.
+### Touch Response Tuning
+Adjusts touch sensitivity, tracking responsiveness, aim precision, edge rejection, and high-rate polling on the Xiaomi 11T touchscreen for faster reactions and steadier swipes.
 
-### Automated Temperature Safety Monitor
-Monitors battery and processor temperatures continuously in the background. If temperatures reach established safety limits (48°C for the battery or 85°C for the processor), the system automatically steps down performance levels until temperatures cool down.
+### Temperature Safety Guard
+Watches processor and battery temperatures in the background. If either reaches safe limits (48 C on the battery or 85 C on the processor), or if the app is force-stopped while a game is boosted, a background guard automatically restores all stock thermal limits and charging behavior.
 
 ### Automatic Game Detection
-Detects when a game is launched and applies optimal settings automatically. After you finish playing and exit the game, the app waits briefly before restoring all system settings to standard factory defaults, preserving battery life for daily use.
+Starts performance tuning as soon as you open a game from your library. When you leave the game, it waits a short moment in case you just checked a message, then restores your phone back to normal everyday settings to save battery.
 
-### In-Game Floating Overlay
-Provides a pull-out side panel accessible directly within games. The panel displays current battery percentage, live temperatures, and allows you to adjust performance modes on the fly without closing your game.
+### In-Game Floating Panel
+Adds a small edge handle inside your games that slides out a control panel showing live temperature, battery level, frame pacing, quick shortcuts, and performance mode switches without leaving your match.
 
 ## Requirements
 
-This application is built specifically for Xiaomi 11T (codename `agate`) running Android with root access (via Magisk or KernelSU). Root permissions are required because the app directly communicates with system-level hardware controllers to manage power and processor states.
+This app is made specifically for the Xiaomi 11T (agate) with root access enabled through Magisk or KernelSU, along with Accessibility and Display Over Other Apps permissions so it can detect games and show the in-game panel.

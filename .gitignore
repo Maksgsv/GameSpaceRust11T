@@ -7,3 +7,9 @@ Thumbs.db
 .idea/
 .vscode/
 *.json.bak
+.gradle/
+build/
+app/build/
+app/.cxx/
+local.properties
+*.iml

@@ -1,180 +1,248 @@
-//! Power and Charge-Stop Controller for Xiaomi 11T (agate)
-//!
-//! Manages battery charge suspension (`input_suspend`) to prevent device
-//! heating during intensive gaming sessions. Implements battery safety floor
-//! and hysteresis to prevent battery deep-discharge under heavy load.
+use std::fs;
+use std::path::{Path, PathBuf};
 
 use crate::error::{GameSpaceError, Result};
-use std::fs;
-use std::path::Path;
+use crate::kernel::io::{
+    node_exists, parse_battery_temp_c, read_node, set_mode_and_owner, write_node,
+};
 
 pub const INPUT_SUSPEND_NODE: &str = "/sys/class/power_supply/battery/input_suspend";
 pub const BATTERY_CAPACITY_NODE: &str = "/sys/class/power_supply/battery/capacity";
-pub const BATTERY_STATUS_NODE: &str = "/sys/class/power_supply/battery/status";
-pub const BATTERY_CURRENT_NODE: &str = "/sys/class/power_supply/battery/current_now";
 pub const BATTERY_TEMP_NODE: &str = "/sys/class/power_supply/battery/temp";
+pub const BATTERY_STATUS_NODE: &str = "/sys/class/power_supply/battery/status";
+pub const BATTERY_CURRENT_NOW_NODE: &str = "/sys/class/power_supply/battery/current_now";
 
-/// Battery protection configuration
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PowerConfig {
-    /// Battery floor percentage below which charge suspension is forcibly disabled
-    pub floor_percent: u32,
-    /// Hysteresis buffer percentage required before re-engaging charge suspension
-    pub hysteresis_percent: u32,
+pub const DEFAULT_STATE_DIR: &str = "/data/adb/agate";
+const TRIPPED_FILE_NAME: &str = "battery_floor.tripped";
+
+// Verified stock ownership and permissions for battery/input_suspend (crw/rw-rw---- system:system)
+const SYSTEM_UID: u32 = 1000;
+const SYSTEM_GID: u32 = 1000;
+const INPUT_SUSPEND_MODE: u32 = 0o660;
+
+#[derive(Debug, Clone)]
+pub struct PowerSafetyConfig {
+    /// Battery floor percentage where charge-stop automatically re-enables charging.
+    pub floor_percent: u8,
+    /// Hysteresis margin above floor_percent before charge-stop is permitted to re-engage.
+    pub hysteresis_percent: u8,
+    /// Maximum battery temperature in Celsius before safety cutoff.
+    pub max_battery_temp_c: f32,
 }
 
-impl Default for PowerConfig {
+impl Default for PowerSafetyConfig {
     fn default() -> Self {
         Self {
             floor_percent: 20,
             hysteresis_percent: 5,
+            max_battery_temp_c: 48.0,
         }
     }
 }
 
-/// Power controller managing battery bypass and thermal protection
 pub struct PowerController {
-    config: PowerConfig,
-    is_suspended: bool,
-    tripped_by_low_battery: bool,
+    config: PowerSafetyConfig,
+    state_dir: PathBuf,
+    tripped_in_memory: bool,
+}
+
+impl Default for PowerController {
+    fn default() -> Self {
+        Self::new(PowerSafetyConfig::default())
+    }
 }
 
 impl PowerController {
-    pub fn new(config: PowerConfig) -> Self {
+    pub fn new(config: PowerSafetyConfig) -> Self {
+        Self::with_state_dir(config, Path::new(DEFAULT_STATE_DIR))
+    }
+
+    pub fn with_state_dir(config: PowerSafetyConfig, state_dir: &Path) -> Self {
         Self {
             config,
-            is_suspended: false,
-            tripped_by_low_battery: false,
+            state_dir: state_dir.to_path_buf(),
+            tripped_in_memory: false,
         }
     }
 
-    /// Read current battery percentage (0..100)
-    pub fn read_battery_capacity(&self) -> Result<u32> {
-        let content = fs::read_to_string(BATTERY_CAPACITY_NODE)
-            .map_err(|e| GameSpaceError::KernelIo(BATTERY_CAPACITY_NODE.to_string(), e))?;
-        content
-            .trim()
-            .parse::<u32>()
-            .map_err(|e| GameSpaceError::Parse(e.to_string()))
-    }
-
-    /// Read battery charging status (e.g., "Charging", "Discharging", "Full", "Not charging")
-    pub fn read_battery_status(&self) -> Result<String> {
-        let content = fs::read_to_string(BATTERY_STATUS_NODE)
-            .map_err(|e| GameSpaceError::KernelIo(BATTERY_STATUS_NODE.to_string(), e))?;
-        Ok(content.trim().to_string())
-    }
-
-    /// Read battery current in microamperes or milliamperes (depending on kernel)
-    pub fn read_battery_current(&self) -> Result<i32> {
-        let content = fs::read_to_string(BATTERY_CURRENT_NODE)
-            .map_err(|e| GameSpaceError::KernelIo(BATTERY_CURRENT_NODE.to_string(), e))?;
-        content
-            .trim()
-            .parse::<i32>()
-            .map_err(|e| GameSpaceError::Parse(e.to_string()))
-    }
-
-    /// Read battery temperature in tenths of degree Celsius (e.g. 350 = 35.0 C)
-    pub fn read_battery_temperature(&self) -> Result<f32> {
-        let content = fs::read_to_string(BATTERY_TEMP_NODE)
-            .map_err(|e| GameSpaceError::KernelIo(BATTERY_TEMP_NODE.to_string(), e))?;
-        let raw = content
-            .trim()
-            .parse::<f32>()
-            .map_err(|e| GameSpaceError::Parse(e.to_string()))?;
-        if raw > 200.0 {
-            Ok(raw / 10.0)
-        } else {
-            Ok(raw)
-        }
-    }
-
-    /// Check if charge suspension hardware node exists
     pub fn is_supported(&self) -> bool {
-        Path::new(INPUT_SUSPEND_NODE).exists()
+        node_exists(INPUT_SUSPEND_NODE)
     }
 
-    /// Engage charge-stop bypass charging.
-    /// Returns Ok(true) if engaged, Ok(false) if blocked by low battery floor.
+    /// Queries the live sysfs `input_suspend` node (`1` = charging suspended).
+    pub fn is_suspended(&self) -> bool {
+        read_node(INPUT_SUSPEND_NODE)
+            .map(|s| s.trim() == "1")
+            .unwrap_or(false)
+    }
+
+    /// Reads battery percentage `[0..=100]` cleanly without guessing defaults on error.
+    pub fn read_battery_capacity(&self) -> Result<u8> {
+        let content = read_node(BATTERY_CAPACITY_NODE)?;
+        content
+            .trim()
+            .parse::<u8>()
+            .map_err(|e| GameSpaceError::Parse(format!("battery capacity: {}", e)))
+    }
+
+    /// Reads battery temperature in Celsius (`raw / 10.0`).
+    pub fn read_battery_temperature(&self) -> Result<f32> {
+        let content = read_node(BATTERY_TEMP_NODE)?;
+        parse_battery_temp_c(&content)
+    }
+
+    pub fn read_battery_status(&self) -> Result<String> {
+        Ok(read_node(BATTERY_STATUS_NODE)?.trim().to_string())
+    }
+
+    pub fn read_current_now_ua(&self) -> Result<i64> {
+        let content = read_node(BATTERY_CURRENT_NOW_NODE)?;
+        content
+            .trim()
+            .parse::<i64>()
+            .map_err(|e| GameSpaceError::Parse(format!("current_now: {}", e)))
+    }
+
+    fn tripped_marker_path(&self) -> PathBuf {
+        self.state_dir.join(TRIPPED_FILE_NAME)
+    }
+
+    pub fn is_tripped(&self) -> bool {
+        self.tripped_in_memory || self.tripped_marker_path().exists()
+    }
+
+    fn set_tripped(&mut self, tripped: bool) {
+        self.tripped_in_memory = tripped;
+        let path = self.tripped_marker_path();
+        if tripped {
+            if let Some(parent) = path.parent() {
+                let _ = fs::create_dir_all(parent);
+                let _ = set_mode_and_owner(&parent.to_string_lossy(), Some(0o700), None, None);
+            }
+            let _ = fs::write(&path, "1\n");
+            let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+        } else if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    /// Clears persisted battery floor hysteresis marker when leaving a game session cleanly.
+    pub fn reset_hysteresis(&mut self) {
+        self.set_tripped(false);
+    }
+
+    /// Enables Charge-Stop Thermal Protection (`input_suspend = 1`) only if battery capacity,
+    /// hysteresis threshold, and battery temperature all pass safety checks.
     pub fn enable_charge_stop(&mut self) -> Result<bool> {
         if !self.is_supported() {
             return Err(GameSpaceError::NodeNotFound(INPUT_SUSPEND_NODE.to_string()));
         }
 
-        let cap = self.read_battery_capacity().unwrap_or(50);
+        // Fail closed if battery capacity cannot be read.
+        let cap = self.read_battery_capacity()?;
+        let resume_threshold = self
+            .config
+            .floor_percent
+            .saturating_add(self.config.hysteresis_percent);
+
+        if self.is_tripped() {
+            if cap < resume_threshold {
+                log::warn!(
+                    "Charge-stop locked out by battery hysteresis ({}% < {}%)",
+                    cap,
+                    resume_threshold
+                );
+                return Ok(false);
+            }
+            self.set_tripped(false);
+        }
+
         if cap <= self.config.floor_percent {
+            self.set_tripped(true);
             log::warn!(
-                "Charge suspension blocked: Battery is {}% (<= floor {}%)",
+                "Charge-stop refused: battery at {}% (floor {}%)",
                 cap,
                 self.config.floor_percent
             );
-            self.tripped_by_low_battery = true;
             return Ok(false);
         }
 
-        // Write 1 to suspend charging
-        fs::write(INPUT_SUSPEND_NODE, "1\n")
-            .map_err(|e| GameSpaceError::KernelIo(INPUT_SUSPEND_NODE.to_string(), e))?;
-        self.is_suspended = true;
-        self.tripped_by_low_battery = false;
-        log::info!("Charge suspension successfully engaged (input_suspend = 1)");
+        if let Ok(temp_c) = self.read_battery_temperature() {
+            if temp_c >= self.config.max_battery_temp_c {
+                log::warn!(
+                    "Charge-stop refused: battery temp {:.1}C >= {:.1}C",
+                    temp_c,
+                    self.config.max_battery_temp_c
+                );
+                return Ok(false);
+            }
+        }
+
+        write_node(INPUT_SUSPEND_NODE, "1\n")?;
+        log::info!(
+            "Enabled Charge-Stop Thermal Protection (battery {}%, floor {}%)",
+            cap,
+            self.config.floor_percent
+        );
         Ok(true)
     }
 
-    /// Disengage charge-stop and resume normal battery charging.
+    /// Restores stock charging (`input_suspend = 0`) and restores `0660 system:system` metadata.
     pub fn disable_charge_stop(&mut self) -> Result<()> {
         if !self.is_supported() {
             return Ok(());
         }
 
-        fs::write(INPUT_SUSPEND_NODE, "0\n")
-            .map_err(|e| GameSpaceError::KernelIo(INPUT_SUSPEND_NODE.to_string(), e))?;
-        self.is_suspended = false;
-        self.tripped_by_low_battery = false;
-        log::info!("Charge suspension disengaged (input_suspend = 0)");
+        write_node(INPUT_SUSPEND_NODE, "0\n")?;
+        if let Err(e) = set_mode_and_owner(
+            INPUT_SUSPEND_NODE,
+            Some(INPUT_SUSPEND_MODE),
+            Some(SYSTEM_UID),
+            Some(SYSTEM_GID),
+        ) {
+            log::warn!("Could not restore input_suspend ownership/mode: {}", e);
+        }
+        log::info!("Restored stock battery charging (input_suspend=0, 0660 system:system)");
         Ok(())
     }
 
-    /// Periodic safety check to evaluate battery floor and hysteresis.
-    /// If suspended and capacity falls below floor, automatically disable.
-    /// If tripped and capacity rises above floor + hysteresis, can re-arm.
+    /// Evaluates live safety limits; returns `Ok(true)` if a safety cutoff just tripped and re-enabled charging.
     pub fn tick_safety_monitor(&mut self) -> Result<bool> {
-        if !self.is_supported() {
-            return Ok(false);
-        }
+        let cap = self.read_battery_capacity()?;
+        let temp_c = self.read_battery_temperature().unwrap_or(0.0);
+        let currently_suspended = self.is_suspended();
 
-        let cap = match self.read_battery_capacity() {
-            Ok(c) => c,
-            Err(_) => return Ok(self.is_suspended),
-        };
-
-        if self.is_suspended {
+        if currently_suspended {
             if cap <= self.config.floor_percent {
                 log::warn!(
-                    "Battery level {}% <= floor {}%. Disabling charge-stop for safety.",
+                    "SAFETY TRIP: Battery reached {}% (floor {}%), re-enabling charging",
                     cap,
                     self.config.floor_percent
                 );
+                self.set_tripped(true);
                 self.disable_charge_stop()?;
-                self.tripped_by_low_battery = true;
+                return Ok(true);
             }
-        } else if self.tripped_by_low_battery {
-            let rearm_threshold = self.config.floor_percent + self.config.hysteresis_percent;
-            if cap >= rearm_threshold {
-                log::info!(
-                    "Battery level reached {}% (>= rearm threshold {}%). Re-engaging charge-stop.",
-                    cap,
-                    rearm_threshold
+
+            if temp_c >= self.config.max_battery_temp_c {
+                log::warn!(
+                    "SAFETY TRIP: Battery temperature {:.1}C exceeded {:.1}C, re-enabling charging",
+                    temp_c,
+                    self.config.max_battery_temp_c
                 );
-                self.enable_charge_stop()?;
+                self.disable_charge_stop()?;
+                return Ok(true);
             }
+        } else if self.is_tripped()
+            && cap
+                >= self
+                    .config
+                    .floor_percent
+                    .saturating_add(self.config.hysteresis_percent)
+        {
+            self.set_tripped(false);
         }
 
-        Ok(self.is_suspended)
-    }
-
-    pub fn is_suspended(&self) -> bool {
-        self.is_suspended
+        Ok(false)
     }
 }

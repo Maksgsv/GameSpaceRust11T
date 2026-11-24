@@ -1,5 +1,3 @@
 pub mod daemon;
 
-pub use daemon::{
-    WatchdogDaemon, HEARTBEAT_FILE, HEARTBEAT_TIMEOUT_SECS, STOP_GUARD_FILE,
-};
+pub use daemon::{GuardConfig, WatchdogDaemon, HEARTBEAT_FILE, PID_FILE, STOP_FILE};

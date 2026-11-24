@@ -1,53 +1,39 @@
 use std::fmt;
+use std::io;
 
+/// Unified error type for hardware tuning, ioctl dispatch, snapshot recovery, and IPC.
 #[derive(Debug)]
 pub enum GameSpaceError {
-    Io(std::io::Error),
-    Json(serde_json::Error),
-    HardwareNodeNotFound(String),
-    PermissionDenied(String),
-    ThermalTrip { temp_c: f32, threshold_c: f32 },
-    BatteryFloorReached { capacity: u32, floor: u32 },
-    InvalidConfiguration(String),
-    ExecutionFailed(String),
-    KernelIo(String, std::io::Error),
+    KernelIo(String, io::Error),
     NodeNotFound(String),
+    PermissionDenied(String),
+    IoctlFailed(String, i32),
     Parse(String),
+    Serialization(serde_json::Error),
+    ExecutionFailed(String),
+    InvalidConfiguration(String),
 }
 
 impl fmt::Display for GameSpaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => write!(f, "I/O error: {}", e),
-            Self::Json(e) => write!(f, "JSON error: {}", e),
-            Self::HardwareNodeNotFound(path) => write!(f, "Hardware node not found: {}", path),
-            Self::PermissionDenied(msg) => write!(f, "Permission denied: {}", msg),
-            Self::ThermalTrip { temp_c, threshold_c } => {
-                write!(f, "Thermal safety trip! Temp: {:.1}°C exceeded threshold: {:.1}°C", temp_c, threshold_c)
-            }
-            Self::BatteryFloorReached { capacity, floor } => {
-                write!(f, "Battery safety floor reached! Capacity: {}% <= floor: {}%", capacity, floor)
-            }
-            Self::InvalidConfiguration(msg) => write!(f, "Invalid configuration: {}", msg),
-            Self::ExecutionFailed(msg) => write!(f, "Command execution failed: {}", msg),
-            Self::KernelIo(path, e) => write!(f, "Kernel node I/O error at {}: {}", path, e),
-            Self::NodeNotFound(path) => write!(f, "Node not found: {}", path),
-            Self::Parse(msg) => write!(f, "Parse error: {}", msg),
+            GameSpaceError::KernelIo(path, err) => write!(f, "Kernel I/O error at {}: {}", path, err),
+            GameSpaceError::NodeNotFound(path) => write!(f, "Kernel node not found: {}", path),
+            GameSpaceError::PermissionDenied(path) => write!(f, "Permission denied accessing: {}", path),
+            GameSpaceError::IoctlFailed(path, code) => write!(f, "ioctl failed on {} (errno {})", path, code),
+            GameSpaceError::Parse(msg) => write!(f, "Parse error: {}", msg),
+            GameSpaceError::Serialization(err) => write!(f, "JSON error: {}", err),
+            GameSpaceError::ExecutionFailed(msg) => write!(f, "Execution failed: {}", msg),
+            GameSpaceError::InvalidConfiguration(msg) => write!(f, "Invalid configuration: {}", msg),
         }
     }
 }
 
 impl std::error::Error for GameSpaceError {}
 
-impl From<std::io::Error> for GameSpaceError {
-    fn from(err: std::io::Error) -> Self {
-        Self::Io(err)
-    }
-}
-
 impl From<serde_json::Error> for GameSpaceError {
     fn from(err: serde_json::Error) -> Self {
-        Self::Json(err)
+        GameSpaceError::Serialization(err)
     }
 }
 
