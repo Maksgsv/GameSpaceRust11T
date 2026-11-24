@@ -1,0 +1,34 @@
+[package]
+name = "gamespace_agate"
+version = "1.0.0"
+edition = "2021"
+authors = ["Maksgsv"]
+description = "Pure Rust High-Performance Game Space & Hardware Kernel Engine for Xiaomi 11T (agate)"
+
+[lib]
+name = "gamespace_agate"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "gamespace_guard"
+path = "src/bin/guard.rs"
+
+[[bin]]
+name = "gamespace_cli"
+path = "src/bin/cli.rs"
+
+[dependencies]
+jni = { version = "0.21", default-features = false }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.14"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
