@@ -1,31 +1,31 @@
 # Game Space Agate
 
-Game Space Agate adalah aplikasi pengoptimal game khusus untuk pengguna Xiaomi 11T. Aplikasi ini membantu ponsel menjaga performa tetap stabil dan responsif saat menjalankan game, sekaligus menjaga suhu perangkat agar tidak berlebihan.
+Game Space Agate is a dedicated gaming performance optimizer designed specifically for the Xiaomi 11T. It helps the phone maintain consistent frame rates and responsive touch controls during gaming sessions while preventing excessive heat buildup.
 
-## Kegunaan Aplikasi
+## What the App Does
 
-Saat bermain game dalam waktu cukup lama, ponsel sering mengalami penurunan frame rate atau patah-patah karena sistem membatasi kecepatan prosesor akibat peningkatan panas. Game Space Agate bekerja langsung pada tingkat sistem untuk mengatur alokasi daya prosesor, respon layar sentuh, dan kontrol suhu secara teratur sehingga game dapat berjalan lebih stabil.
+During prolonged gaming sessions, modern phones often throttle processor speeds to manage rising temperatures. This sudden drop in processor frequency results in frame drops and stuttering. Game Space Agate interacts directly with system-level governors to manage processor clocks, touch polling rates, and thermal thresholds in an organized manner, helping games run smoothly without sudden slowdowns.
 
-## Fitur Utama
+## Features
 
-- **Mode Performa Game**  
-  Mengatur kecepatan prosesor ke tingkat optimal selama sesi game berlangsung. Fitur ini memprioritaskan game yang sedang aktif di layar agar mendapatkan sumber daya penuh tanpa terganggu proses lain di latar belakang.
+### Gaming Performance Profiles
+Adjusts processor clusters to sustained operating frequencies while a game is running. The active game receives dedicated CPU resources without interference from background tasks.
 
-- **Proteksi Pengisian Daya Saat Main Game**  
-  Menghentikan sementara arus pengisian baterai saat kabel charger terpasang ketika bermain game. Daya listrik langsung dialirkan untuk kebutuhan perangkat tanpa membebani baterai, sehingga baterai tidak cepat panas. Jika daya baterai turun hingga 20%, pengisian akan otomatis dilanjutkan kembali demi keamanan.
+### Charge-Stop Thermal Protection
+Temporarily suspends battery charging when the phone is connected to a power cable during gameplay. Incoming power runs the phone directly rather than charging the battery cell, which significantly reduces heat accumulation during long gaming sessions. If battery level drops to 20%, charging resumes automatically to prevent accidental shutdown.
 
-- **Peningkatan Respon Layar Sentuh**  
-  Mengurangi jeda sentuhan dan mengoptimalkan kecepatan pembacaan jari pada layar. Fitur ini membantu pergerakan karakter dan bidikan menjadi lebih presisi pada game kompetitif.
+### Enhanced Touch Responsiveness
+Reduces touch input latency and increases screen sampling rates up to 480 Hz. This provides quicker finger tracking and more precise aiming in fast-paced games.
 
-- **Pemantau Keamanan Suhu Otomatis**  
-  Memantau suhu baterai dan prosesor setiap detik secara mandiri di latar belakang. Jika suhu menyentuh batas aman (48°C pada baterai atau 85°C pada prosesor), sistem langsung menonaktifkan mode beban tinggi agar suhu perangkat segera turun kembali.
+### Automated Temperature Safety Monitor
+Monitors battery and processor temperatures continuously in the background. If temperatures reach established safety limits (48°C for the battery or 85°C for the processor), the system automatically steps down performance levels until temperatures cool down.
 
-- **Deteksi Game Otomatis**  
-  Ketika game dibuka, profil performa langsung aktif secara otomatis. Setelah Anda selesai bermain dan menutup game, sistem akan mengembalikan seluruh setelan prosesor dan layar ke kondisi standar pabrik sehingga daya baterai kembali hemat untuk pemakaian normal.
+### Automatic Game Detection
+Detects when a game is launched and applies optimal settings automatically. After you finish playing and exit the game, the app waits briefly before restoring all system settings to standard factory defaults, preserving battery life for daily use.
 
-- **Menu Layar Praktis (In-Game Overlay)**  
-  Menyediakan panel samping yang dapat digeser saat berada di dalam game. Melalui panel ini, Anda dapat memantau suhu, persentase baterai, dan mengubah mode performa secara langsung tanpa perlu menutup game yang sedang berjalan.
+### In-Game Floating Overlay
+Provides a pull-out side panel accessible directly within games. The panel displays current battery percentage, live temperatures, and allows you to adjust performance modes on the fly without closing your game.
 
-## Catatan Penggunaan
+## Requirements
 
-Aplikasi ini dibuat khusus untuk perangkat Xiaomi 11T (agate) yang sudah memiliki akses root (Magisk atau KernelSU). Akses root diperlukan agar aplikasi dapat berkomunikasi langsung dengan pengendali daya dan prosesor pada tingkat sistem.
+This application is built specifically for Xiaomi 11T (codename `agate`) running Android with root access (via Magisk or KernelSU). Root permissions are required because the app directly communicates with system-level hardware controllers to manage power and processor states.
