@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 6: `N-31`..`N-35` siap dieksekusi)
+- **Status Sesi:** `COMPLETED` (Wave 1–6 selesai 35/35 [DONE], 0 [SKIPPED]; Final Gate 6/6 EXIT 0)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `f1008a4 chore(nightly): record wave 5 verification summary`
+- **Commit Terakhir:** `45b42c7 fix(nightly): guard ThemeManager dynamic color crashes, MainActivity resume start, and DashboardScreen appContext`
 
 ---
 
@@ -395,15 +395,16 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 04:06 WIB | Nightly Autonomous | Rencana Wave 5 (6 item prioritas: `N-25` s/d `N-30`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 5 (`00:00–06:00 WIB`) |
 | 2026-12-07 04:39 WIB | Nightly Autonomous | Wave 5 selesai 6/6 `[DONE]`, total 30/30 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `04:39 WIB < 05:00 WIB`; siap review/audit Wave 6 |
 | 2026-12-07 04:46 WIB | Nightly Autonomous | Rencana Wave 6 (5 item prioritas: `N-31` s/d `N-35`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 6 (`00:00–06:00 WIB`) |
+| 2026-12-07 05:13 WIB | Nightly Autonomous | Wave 6 selesai 5/5 `[DONE]`, total 35/35 `[DONE]`, lolos 6/6 Final Gate; sesi difinalisasi `COMPLETED` | Clean | Seluruh perubahan tersimpan lokal di `auto-improve/nightly` (tanpa `git push`) untuk review pagi |
 
 ---
 
 ## RINGKASAN HASIL MALAM INI
 
-> *Diperbarui setelah Final Gate Wave 5 (`04:39 WIB`); akan difinalisasi ulang setelah gelombang berikutnya atau saat memasuki batas `05:40–06:00 WIB`.*
+> *Difinalisasi setelah Final Gate Wave 6 (`05:13 WIB`) dengan seluruh 35 item `[DONE]` dan 6/6 pemeriksaan resmi `EXIT 0`.*
 
-- **Waktu Selesai (Sementara Wave 5):** `2026-12-07 04:39 WIB`
-- **Total Item (Wave 1 + Wave 2 + Wave 3 + Wave 4 + Wave 5):** `30` (`30 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
+- **Waktu Selesai Final:** `2026-12-07 05:13 WIB`
+- **Total Item (Wave 1 + Wave 2 + Wave 3 + Wave 4 + Wave 5 + Wave 6):** `35` (`35 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
 - **Daftar Commit Perbaikan (`main..auto-improve/nightly`):**
   - **Wave 1 (`N-01`..`N-06`):**
     - `0f69233` `fix(nightly): guard FloatingOverlayService init lifecycle and overlay attach failures` (`N-01`)
@@ -440,12 +441,19 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
     - `4f7fa4c` `fix(nightly): guard GyroBoostController null looper and rollback failed lock requests` (`N-28`)
     - `0d042ec` `fix(nightly): harden AppIconView recycled bitmap, intrinsicless icon sizing, and appContext` (`N-29`)
     - `ae35332` `fix(nightly): bound MacroScriptParser line allocation and harden SidebarToolsController checks` (`N-30`)
-- **Hasil Final Verification (Wave 5 — 6 Perintah Resmi):**
+  - **Wave 6 (`N-31`..`N-35`):**
+    - `94884e5` `fix(nightly): enforce Rust battery capacity range, uclamp/snapshot safe revert, and thermal rollback` (`N-31`)
+    - `bc1335d` `fix(nightly): fix RustEngineBridge shell grouping, fail-closed PowerController, and refresh rate validation` (`N-32`)
+    - `42e85fb` `fix(nightly): fail-closed GameDetectorService thermal safety on blind sensors and clean orientation handler` (`N-33`)
+    - `6d05f76` `fix(nightly): guard FloatingOverlayService bypass markTuningApplied, NaN slider flows, and appContext` (`N-34`)
+    - `45b42c7` `fix(nightly): guard ThemeManager dynamic color crashes, MainActivity resume start, and DashboardScreen appContext` (`N-35`)
+- **Hasil Final Verification (Wave 6 Final Gate — 6 Perintah Resmi):**
   - `cargo clippy --all-targets -- -D warnings`: `EXIT 0`
   - `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`: `EXIT 0`
-  - `cargo test`: `EXIT 0` (`29 passed; 0 failed` — 8 unit + 21 integration)
-  - `.\gradlew.bat testDebugUnitTest --rerun-tasks`: `EXIT 0`
+  - `cargo test`: `EXIT 0` (`31 passed; 0 failed` — 8 unit + 23 integration)
+  - `.\gradlew.bat testDebugUnitTest`: `EXIT 0`
   - `.\gradlew.bat lintDebug`: `EXIT 0`
   - `.\gradlew.bat assembleDebug`: `EXIT 0`
 - **Catatan & Rekomendasi Review Pagi Hari:**
-  - Wave 1–5 mencakup hardening fail-closed power/thermal safety, atomic state persistence, EINTR/SYN_DROPPED/stack-buffer `uinput-daemon`, watchdog heartbeat/PID & touch snapshot retention, verified guard PID kill, multi-line `dumpsys`/POSIX ERE telemetry, `TouchEngine` slot release guarantee, `UinputTouchInjector` monotonic startup & dead-daemon cleanup, `GyroBoostController` null looper & lock rollback, `AppIconView` recycled/intrinsicless bitmap hardening, serta sanitasi `NaN`/`Infinity` & parsing bounds. Melanjutkan ke evaluasi/audit Wave 6 karena waktu masih `04:39 WIB`.
+  - Audit penuh seluruh basis kode Rust (`src/`) dan Android (`app/src/main/`) melalui 6 gelombang selesai (`35` perbaikan terverifikasi, `0 [SKIPPED]`), mencakup fail-closed power/thermal/uclamp/snapshot invariants, `uinput-daemon` `SYN_DROPPED`/`EINTR`/`phys_frame` bounds, `TouchEngine` slot safety, `UinputTouchInjector` monotonic readiness & cleanup, `GyroBoostController` null looper & rollback, `GameDetectorService` blind-sensor safety net, `FloatingOverlayService` serialized mapping & bypass state recovery, `AppIconView` recycled/intrinsicless bitmap guards, `ThemeManager`/`MainActivity`/`DashboardScreen` lifecycle & `applicationContext` hardening, serta sanitasi `NaN`/parsing bounds.
+  - Seluruh commit berada lokal di branch `auto-improve/nightly` tanpa `git push`. Untuk review diff terhadap `main`, jalankan `git diff main..auto-improve/nightly` atau `git log --oneline main..auto-improve/nightly`. Prebuilt JNI libraries di `app/src/main/jniLibs/arm64-v8a/` tidak diubah dan `assembleRelease` tidak dijalankan.
