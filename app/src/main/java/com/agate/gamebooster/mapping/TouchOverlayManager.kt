@@ -40,6 +40,12 @@ class TouchOverlayManager(
                 WindowManager.LayoutParams.TYPE_PHONE
             }
         }
+
+        internal fun safeNormToPx(norm: Float, bound: Int, fallbackNorm: Float = 0.5f): Int {
+            val safeBound = bound.coerceAtLeast(0)
+            val safeNorm = if (norm.isFinite()) norm.coerceIn(0f, 1f) else fallbackNorm.coerceIn(0f, 1f)
+            return (safeNorm * safeBound).roundToInt().coerceIn(0, safeBound)
+        }
     }
 
     interface Listener {
@@ -388,12 +394,13 @@ class TouchOverlayManager(
     private fun attachPlayTriggerWindows() {
         val (screenW, screenH) = getScreenBounds()
         for (node in nodes) {
-            val sizePx = dp(node.triggerSizeDp).coerceIn(
+            val safeTriggerSizeDp = if (node.triggerSizeDp.isFinite()) node.triggerSizeDp else 52f
+            val sizePx = dp(safeTriggerSizeDp).coerceIn(
                 dp(MappingNodeConfig.MIN_TRIGGER_SIZE_DP),
                 dp(MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
             )
-            val cx = (node.triggerX * screenW).roundToInt()
-            val cy = (node.triggerY * screenH).roundToInt()
+            val cx = safeNormToPx(node.triggerX, screenW, fallbackNorm = 0.22f)
+            val cy = safeNormToPx(node.triggerY, screenH, fallbackNorm = 0.35f)
             val xPos = (cx - sizePx / 2).coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
             val yPos = (cy - sizePx / 2).coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
 
@@ -678,7 +685,8 @@ class TouchOverlayManager(
             val accent = modeColor(node.mode)
             val isOpen = (node.id == openPanelNodeId)
 
-            val triggerSizePx = dp(node.triggerSizeDp).coerceIn(
+            val safeTriggerSizeDp = if (node.triggerSizeDp.isFinite()) node.triggerSizeDp else 52f
+            val triggerSizePx = dp(safeTriggerSizeDp).coerceIn(
                 dp(MappingNodeConfig.MIN_TRIGGER_SIZE_DP),
                 dp(MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
             )
@@ -692,9 +700,9 @@ class TouchOverlayManager(
                 isSelected = isOpen
             )
             val tLp = FrameLayout.LayoutParams(triggerSizePx, triggerSizePx).apply {
-                leftMargin = ((node.triggerX * screenW).roundToInt() - triggerSizePx / 2)
+                leftMargin = (safeNormToPx(node.triggerX, screenW, fallbackNorm = 0.22f) - triggerSizePx / 2)
                     .coerceIn(0, (screenW - triggerSizePx).coerceAtLeast(0))
-                topMargin = ((node.triggerY * screenH).roundToInt() - triggerSizePx / 2)
+                topMargin = (safeNormToPx(node.triggerY, screenH, fallbackNorm = 0.35f) - triggerSizePx / 2)
                     .coerceIn(0, (screenH - triggerSizePx).coerceAtLeast(0))
             }
             attachDragHandler(
@@ -727,9 +735,9 @@ class TouchOverlayManager(
                         accentColor = accent
                     )
                     val mLp = FrameLayout.LayoutParams(targetSizePx, targetSizePx).apply {
-                        leftMargin = ((target.x * screenW).roundToInt() - targetSizePx / 2)
+                        leftMargin = (safeNormToPx(target.x, screenW) - targetSizePx / 2)
                             .coerceIn(0, (screenW - targetSizePx).coerceAtLeast(0))
-                        topMargin = ((target.y * screenH).roundToInt() - targetSizePx / 2)
+                        topMargin = (safeNormToPx(target.y, screenH) - targetSizePx / 2)
                             .coerceIn(0, (screenH - targetSizePx).coerceAtLeast(0))
                     }
                     attachDragHandler(
@@ -763,9 +771,9 @@ class TouchOverlayManager(
                     accentColor = Color.parseColor("#FF4FC3F7")
                 )
                 val pLp = FrameLayout.LayoutParams(targetSizePx, targetSizePx).apply {
-                    leftMargin = ((macroPickNormX * screenW).roundToInt() - targetSizePx / 2)
+                    leftMargin = (safeNormToPx(macroPickNormX, screenW, fallbackNorm = 0.52f) - targetSizePx / 2)
                         .coerceIn(0, (screenW - targetSizePx).coerceAtLeast(0))
-                    topMargin = ((macroPickNormY * screenH).roundToInt() - targetSizePx / 2)
+                    topMargin = (safeNormToPx(macroPickNormY, screenH, fallbackNorm = 0.45f) - targetSizePx / 2)
                         .coerceIn(0, (screenH - targetSizePx).coerceAtLeast(0))
                 }
                 attachDragHandler(
@@ -816,6 +824,7 @@ class TouchOverlayManager(
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (!ev.rawX.isFinite() || !ev.rawY.isFinite()) return@setOnTouchListener true
                     val dx = ev.rawX - downRawX
                     val dy = ev.rawY - downRawY
                     if (!dragged && (abs(dx) > slopPx || abs(dy) > slopPx)) {
@@ -842,6 +851,11 @@ class TouchOverlayManager(
                     if (!dragged) {
                         onTap()
                     }
+                    dragged = false
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dragged = false
                     true
                 }
                 else -> false
@@ -870,8 +884,10 @@ class TouchOverlayManager(
         }
     }
 
-    private fun dp(value: Float): Int =
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, appContext.resources.displayMetrics).toInt()
+    private fun dp(value: Float): Int {
+        if (!value.isFinite()) return 0
+        return TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, appContext.resources.displayMetrics).toInt()
+    }
 
     private fun modeColor(mode: ActionMode): Int = when (mode) {
         ActionMode.TOUCH_REMAP -> Color.parseColor("#FF98F5C8")
@@ -928,7 +944,9 @@ class TouchOverlayManager(
             }
 
             val currentNodes = nodesProvider()
+            var macroNodeCount = 0
             for (node in currentNodes) {
+                if (!node.triggerX.isFinite() || !node.triggerY.isFinite()) continue
                 val baseColor = modeColor(node.mode)
                 val alpha = if (isEditCanvas) 205 else 95
                 linePaint.color = withAlpha(baseColor, alpha)
@@ -937,37 +955,42 @@ class TouchOverlayManager(
 
                 val tx = node.triggerX * w
                 val ty = node.triggerY * h
+                if (!tx.isFinite() || !ty.isFinite()) continue
 
                 if (node.mode != ActionMode.MULTI_TOUCH_MACRO) {
                     if (node.mode == ActionMode.SWIPE && node.targets.size >= 2) {
                         val s = node.targets[0]
                         val e = node.targets[1]
-                        val x1 = s.x * w
-                        val y1 = s.y * h
-                        val x2 = e.x * w
-                        val y2 = e.y * h
-                        canvas.drawLine(tx, ty, x1, y1, linePaint)
-                        drawArrowLine(canvas, x1, y1, x2, y2, solidPaint, arrowPaint)
+                        if (s.x.isFinite() && s.y.isFinite() && e.x.isFinite() && e.y.isFinite()) {
+                            val x1 = s.x * w
+                            val y1 = s.y * h
+                            val x2 = e.x * w
+                            val y2 = e.y * h
+                            canvas.drawLine(tx, ty, x1, y1, linePaint)
+                            drawArrowLine(canvas, x1, y1, x2, y2, solidPaint, arrowPaint)
+                        }
                     } else {
                         for ((idx, target) in node.targets.withIndex()) {
+                            if (!target.x.isFinite() || !target.y.isFinite()) continue
                             val px = target.x * w
                             val py = target.y * h
                             canvas.drawLine(tx, ty, px, py, linePaint)
                             if (node.mode == ActionMode.ORDER && idx > 0) {
                                 val prev = node.targets[idx - 1]
-                                drawArrowLine(canvas, prev.x * w, prev.y * h, px, py, solidPaint, arrowPaint)
+                                if (prev.x.isFinite() && prev.y.isFinite()) {
+                                    drawArrowLine(canvas, prev.x * w, prev.y * h, px, py, solidPaint, arrowPaint)
+                                }
                             }
                         }
                     }
                     if (!isEditCanvas) {
                         for ((idx, target) in node.targets.withIndex()) {
+                            if (!target.x.isFinite() || !target.y.isFinite()) continue
                             drawPreviewReticle(canvas, target.x * w, target.y * h, "${node.label}:${idx + 1}", baseColor)
                         }
                     }
                 } else {
-                    if (macroVisualCache.size > currentNodes.size) {
-                        macroVisualCache.keys.retainAll { cachedId -> currentNodes.any { it.id == cachedId } }
-                    }
+                    macroNodeCount++
                     val script = liveMacroDrafts[node.id] ?: node.macroScript
                     val (baseW, baseH) = profileBoundsProvider()
                     val cached = macroVisualCache[node.id]
@@ -985,6 +1008,7 @@ class TouchOverlayManager(
                     var prevX = tx
                     var prevY = ty
                     for (pt in visual.points) {
+                        if (!pt.normX.isFinite() || !pt.normY.isFinite()) continue
                         val px = pt.normX * w
                         val py = pt.normY * h
                         canvas.drawLine(prevX, prevY, px, py, linePaint)
@@ -995,6 +1019,11 @@ class TouchOverlayManager(
                         }
                     }
                     for (sw in visual.swipes) {
+                        if (!sw.normX1.isFinite() || !sw.normY1.isFinite() ||
+                            !sw.normX2.isFinite() || !sw.normY2.isFinite()
+                        ) {
+                            continue
+                        }
                         val sx = sw.normX1 * w
                         val sy = sw.normY1 * h
                         val ex = sw.normX2 * w
@@ -1006,6 +1035,13 @@ class TouchOverlayManager(
                         prevX = ex
                         prevY = ey
                     }
+                }
+            }
+            if (macroNodeCount == 0 && macroVisualCache.isNotEmpty()) {
+                macroVisualCache.clear()
+            } else if (macroVisualCache.size > macroNodeCount) {
+                macroVisualCache.keys.retainAll { cachedId ->
+                    currentNodes.any { it.mode == ActionMode.MULTI_TOUCH_MACRO && it.id == cachedId }
                 }
             }
         }
@@ -1026,6 +1062,7 @@ class TouchOverlayManager(
             stroke: Paint,
             fill: Paint
         ) {
+            if (!x1.isFinite() || !y1.isFinite() || !x2.isFinite() || !y2.isFinite()) return
             canvas.drawLine(x1, y1, x2, y2, stroke)
             val angle = atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())
             val headLen = dp(9f).toFloat()

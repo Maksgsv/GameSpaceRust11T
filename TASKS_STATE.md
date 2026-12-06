@@ -248,14 +248,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): harden DashboardStateHolder scope, AddGameDialog/HardwareTuningTab writes, and slider NaN safety` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-24 — Guard TouchOverlayManager/MappingEditorUi/SidebarSliderRow NaN & cache pruning, and harden BootReceiver
+### [DONE] N-24 — Guard TouchOverlayManager/MappingEditorUi/SidebarSliderRow NaN & cache pruning, and harden BootReceiver
 - **Prioritas:** P1
 - **Kategori:** Error Handling | Memory Leak | UI/FPS
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchOverlayManager.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MappingInspectorView.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/sidebar/SidebarPrimitives.kt`, `app/src/main/java/com/agate/gamebooster/service/BootReceiver.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
-- **Temuan & Rencana Perbaikan:** `TouchOverlayManager` dan `MappingInspectorView` memanggil `.roundToInt()` pada koordinat/drag delta yang belum disaring `isFinite()`, `macroVisualCache` tidak dibersihkan saat node macro terakhir dihapus, `SidebarSliderRow` belum menjaga `widthPx <= 0` atau `NaN`, dan `BootReceiver.onReceive` belum melindungi `startForegroundService`/`UserManager` dengan `try/catch`. Perbaiki seluruhnya beserta unit test `safeNormToPx` dan `computeSliderValue`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `TouchOverlayManager` dan `MappingInspectorView` memanggil `.roundToInt()` pada koordinat/drag delta yang belum disaring `isFinite()`, `macroVisualCache` tidak dibersihkan saat node macro terakhir dihapus, `SidebarSliderRow` belum menjaga `widthPx <= 0` atau `NaN`, dan `BootReceiver.onReceive` belum melindungi `startForegroundService`/`UserManager` dengan `try/catch`. Ditambahkan `safeNormToPx`, pruning `macroVisualCache` di luar cabang macro, guard `isFinite()`/`ACTION_CANCEL`/`safeFinite`, `computeSliderValue`, `try/catch` di `BootReceiver`, serta 2 unit test baru di `SafetySanitizationTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): guard overlay/editor/slider NaN arithmetic, macro cache leak, and BootReceiver` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 

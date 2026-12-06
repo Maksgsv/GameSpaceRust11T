@@ -1,7 +1,9 @@
 package com.agate.gamebooster.kernel
 
+import com.agate.gamebooster.mapping.TouchOverlayManager
 import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.ui.components.snapToRange
+import com.agate.gamebooster.ui.screens.sidebar.computeSliderValue
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -82,5 +84,29 @@ class SafetySanitizationTest {
         assertEquals(3, snapToRange(0.5f, range))
         assertEquals(5, snapToRange(1f, range))
         assertEquals(5, snapToRange(2f, range))
+    }
+
+    @Test
+    fun touchOverlayManagerSafeNormToPxGuardsNonFiniteAndBounds() {
+        assertEquals(1200, TouchOverlayManager.safeNormToPx(0.5f, 2400))
+        assertEquals(0, TouchOverlayManager.safeNormToPx(-0.3f, 2400))
+        assertEquals(2400, TouchOverlayManager.safeNormToPx(1.5f, 2400))
+        assertEquals(528, TouchOverlayManager.safeNormToPx(Float.NaN, 2400, fallbackNorm = 0.22f))
+        assertEquals(840, TouchOverlayManager.safeNormToPx(Float.POSITIVE_INFINITY, 2400, fallbackNorm = 0.35f))
+        assertEquals(0, TouchOverlayManager.safeNormToPx(0.5f, -100))
+        assertEquals(0, TouchOverlayManager.safeNormToPx(Float.NaN, 0))
+    }
+
+    @Test
+    fun sidebarSliderComputeSliderValueGuardsNonFiniteAndZeroWidth() {
+        val range = 0.05f..1.0f
+        assertEquals(0.05f, computeSliderValue(Float.NaN, 200f, range), 0.0001f)
+        assertEquals(0.05f, computeSliderValue(Float.POSITIVE_INFINITY, 200f, range), 0.0001f)
+        assertEquals(0.05f, computeSliderValue(100f, 0f, range), 0.0001f)
+        assertEquals(0.05f, computeSliderValue(100f, -50f, range), 0.0001f)
+        assertEquals(0.05f, computeSliderValue(100f, Float.NaN, range), 0.0001f)
+        assertEquals(0.525f, computeSliderValue(100f, 200f, range), 0.0001f)
+        assertEquals(1.0f, computeSliderValue(400f, 200f, range), 0.0001f)
+        assertEquals(0.05f, computeSliderValue(-20f, 200f, range), 0.0001f)
     }
 }
