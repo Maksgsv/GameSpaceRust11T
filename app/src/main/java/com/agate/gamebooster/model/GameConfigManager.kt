@@ -72,6 +72,7 @@ object GameConfigManager {
     fun getBatteryProtectionFloor(context: Context): Int {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getInt(KEY_BATTERY_FLOOR, 20)
+            .coerceIn(10, 50)
     }
 
     fun setBatteryProtectionFloor(context: Context, floor: Int) {
@@ -305,14 +306,18 @@ object GameConfigManager {
         prefs.edit().putString(KEY_SIDEBAR_EDGE, normalized).apply()
     }
 
+    internal fun sanitizeHandleYFraction(fraction: Float): Float {
+        return if (fraction.isFinite()) fraction.coerceIn(0.02f, 0.85f) else 0.22f
+    }
+
     fun getSidebarHandleYFraction(context: Context): Float {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getFloat(KEY_SIDEBAR_HANDLE_Y, 0.22f).coerceIn(0.02f, 0.85f)
+        return sanitizeHandleYFraction(prefs.getFloat(KEY_SIDEBAR_HANDLE_Y, 0.22f))
     }
 
     fun setSidebarHandleYFraction(context: Context, fraction: Float) {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putFloat(KEY_SIDEBAR_HANDLE_Y, fraction.coerceIn(0.02f, 0.85f)).apply()
+        prefs.edit().putFloat(KEY_SIDEBAR_HANDLE_Y, sanitizeHandleYFraction(fraction)).apply()
     }
 
     fun getSidebarShortcutPackages(context: Context): List<String> {

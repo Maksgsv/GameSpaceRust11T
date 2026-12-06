@@ -317,7 +317,8 @@ internal fun SidebarSliderRow(
     val icon = iconProvider(value)
     val colorScheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
-    val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val safeValue = if (value.isFinite()) value else valueRange.start
+    val clamped = safeValue.coerceIn(valueRange.start, valueRange.endInclusive)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val fraction = ((clamped - valueRange.start) / span).coerceIn(0f, 1f)
     val currentOnChange by rememberUpdatedState(onValueChange)

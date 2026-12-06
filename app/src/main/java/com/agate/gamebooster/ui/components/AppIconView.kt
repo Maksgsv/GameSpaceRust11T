@@ -24,6 +24,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.agate.gamebooster.ui.theme.AppIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -53,7 +54,11 @@ private object AppIconBitmapCache {
                 cache.put(packageName, bm)
             }
             bm
-        } catch (_: Throwable) {
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
     }
@@ -84,7 +89,9 @@ private object AppIconBitmapCache {
             drawable.setBounds(0, 0, canvas.width, canvas.height)
             drawable.draw(canvas)
             bm
-        } catch (_: Throwable) {
+        } catch (_: Exception) {
+            null
+        } catch (_: OutOfMemoryError) {
             null
         }
     }
@@ -97,18 +104,18 @@ fun AppIconView(
     packageName: String? = null
 ) {
     val context = LocalContext.current
-    val initialBitmap = remember(packageName) {
-        packageName?.let { AppIconBitmapCache.getCached(it) }
+    val initialBitmap = remember(packageName, drawable) {
+        if (drawable == null) packageName?.let { AppIconBitmapCache.getCached(it) } else null
     }
     val bitmap by produceState(initialValue = initialBitmap, key1 = packageName, key2 = drawable) {
-        if (value == null) {
+        val cached = if (drawable == null) packageName?.let { AppIconBitmapCache.getCached(it) } else null
+        value = cached
+        if (cached == null) {
             value = when {
                 drawable != null -> withContext(Dispatchers.Default) {
                     AppIconBitmapCache.rasterizeCapped(drawable)?.asImageBitmap()
                 }
-                packageName != null -> withContext(Dispatchers.IO) {
-                    AppIconBitmapCache.loadOrGet(context, packageName)
-                }
+                packageName != null -> AppIconBitmapCache.loadOrGet(context, packageName)
                 else -> null
             }
         }

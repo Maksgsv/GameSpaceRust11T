@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; Wave 2 aktif 6 item: `N-07` s.d. `N-12`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `3592362 fix(nightly): serialize DashboardStateHolder refreshes and harden launch/dialog state`
+- **Commit Terakhir:** `5dcf140 fix(nightly): fix TouchOverlayManager leaks, attach rollback, and toolbar callback cleanup`
 
 ---
 
@@ -134,14 +134,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): fix TouchOverlayManager leaks, attach rollback, and toolbar callback cleanup` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-12 — Fix AppIconView stale icon / cancellation, NaN guards & UI/IO hot-path allocs
+### [DONE] N-12 — Fix AppIconView stale icon / cancellation, NaN guards & UI/IO hot-path allocs
 - **Prioritas:** P1
 - **Kategori:** State Management | Error Handling | UI/FPS
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/ui/components/AppIconView.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/AdvancedGameProfileDialog.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/GamesTab.kt`, `app/src/main/java/com/agate/gamebooster/kernel/PowerController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/RustEngineBridge.kt`, `app/src/main/java/com/agate/gamebooster/model/GameConfigManager.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/sidebar/SidebarPrimitives.kt`, `app/src/main/java/com/agate/gamebooster/kernel/SidebarToolsController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/TelemetryAndBackgroundController.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
-- **Temuan & Rencana Perbaikan:** `AppIconView` menelan `CancellationException` di `loadOrGet` dan menyimpan bitmap lama saat `packageName`/`drawable` berubah; `AdvancedGameProfileDialog` tidak me-reset `remember` state saat `app.packageName` berganti; `GamesTab` mengalokasikan `PathEffect` berulang di `drawBehind`; nilai `Float.NaN`/`Infinity` dapat menembus `coerceIn` pada `PowerController`, `RustEngineBridge`, `GameConfigManager`, `SidebarPrimitives`, dan `SidebarToolsController`; `startScreenRecord`/`stopScreenRecord` belum tersinkronisasi; dan `TelemetryAndBackgroundController.getAvailableRamMb()` membaca seluruh `/proc/meminfo` ke list serta mengkompilasi regex setiap panggilan.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `AppIconView` menelan `CancellationException` di `loadOrGet` dan menyimpan bitmap lama saat `packageName`/`drawable` berubah; `AdvancedGameProfileDialog` tidak me-reset `remember` state saat `app.packageName` berganti; `GamesTab` mengalokasikan `PathEffect` berulang di `drawBehind`; nilai `Float.NaN`/`Infinity` dapat menembus `coerceIn` pada `PowerController`, `RustEngineBridge`, `GameConfigManager`, `SidebarPrimitives`, dan `SidebarToolsController`; `startScreenRecord`/`stopScreenRecord` belum tersinkronisasi; dan `TelemetryAndBackgroundController.getAvailableRamMb()` membaca seluruh `/proc/meminfo` ke list serta mengkompilasi regex setiap panggilan. Semua diperbaiki lengkap beserta `SafetySanitizationTest` (3 test baru).
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): fix AppIconView stale icon/cancellation, NaN guards, and hot-path allocs` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 

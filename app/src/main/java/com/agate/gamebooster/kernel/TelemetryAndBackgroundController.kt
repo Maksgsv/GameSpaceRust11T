@@ -8,6 +8,7 @@ class TelemetryAndBackgroundController {
 
     companion object {
         private const val TAG = "TelemetryController"
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         private val DIAGNOSTIC_OPT_OUT_KEYS = listOf(
             "global" to "usage_and_diagnostics_enabled",
@@ -15,6 +16,17 @@ class TelemetryAndBackgroundController {
             "global" to "send_action_app_error",
             "secure" to "send_action_app_error"
         )
+
+        internal fun parseMemAvailableMb(lines: Sequence<String>): Long {
+            for (line in lines) {
+                if (line.startsWith("MemAvailable:")) {
+                    val parts = line.split(WHITESPACE_REGEX)
+                    val kb = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                    return kb / 1024L
+                }
+            }
+            return 0L
+        }
     }
 
     data class VerificationItem(
@@ -98,17 +110,10 @@ class TelemetryAndBackgroundController {
     fun getAvailableRamMb(): Long {
         return try {
             val memInfo = File("/proc/meminfo")
-            if (memInfo.exists()) {
-                val lines = memInfo.readLines()
-                for (line in lines) {
-                    if (line.startsWith("MemAvailable:")) {
-                        val parts = line.split("\\s+".toRegex())
-                        val kb = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-                        return kb / 1024L
-                    }
-                }
+            if (!memInfo.exists()) return 0L
+            memInfo.bufferedReader().useLines { lines ->
+                parseMemAvailableMb(lines)
             }
-            0L
         } catch (_: Exception) {
             0L
         }

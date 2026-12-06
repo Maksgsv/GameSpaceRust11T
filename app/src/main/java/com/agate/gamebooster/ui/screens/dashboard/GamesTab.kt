@@ -60,6 +60,8 @@ import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.theme.AppIcons
 import java.util.Locale
 
+private val ADD_GAME_CARD_DASH_EFFECT = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+
 @Composable
 internal fun GamesTab(
     libraryApps: List<AppEntry>,
@@ -426,7 +428,7 @@ private fun AddGameSliderCard(
                     cornerRadius = CornerRadius(cornerPx, cornerPx),
                     style = Stroke(
                         width = strokePx,
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                        pathEffect = ADD_GAME_CARD_DASH_EFFECT
                     )
                 )
             }

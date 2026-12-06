@@ -104,8 +104,10 @@ object RustEngineBridge {
         val quotedBin = RootManager.quoteShellArg(cliPath)
         val pid = if (appPid > 0) appPid else Process.myPid()
         val floor = batteryFloorPercent.coerceIn(10, 50)
-        val bat = String.format(Locale.US, "%.1f", maxBatteryTempC.coerceIn(45.0f, 55.0f))
-        val soc = String.format(Locale.US, "%.1f", maxSocTempC.coerceIn(78.0f, 95.0f))
+        val safeBat = if (maxBatteryTempC.isFinite()) maxBatteryTempC.coerceIn(45.0f, 55.0f) else 48.0f
+        val safeSoc = if (maxSocTempC.isFinite()) maxSocTempC.coerceIn(78.0f, 95.0f) else 85.0f
+        val bat = String.format(Locale.US, "%.1f", safeBat)
+        val soc = String.format(Locale.US, "%.1f", safeSoc)
         val trimmedPkg = gamePackage?.trim()?.takeIf { it.isNotEmpty() }
         val grace = appDeathGraceSecs.coerceIn(15, 300)
         val pkgFlag = if (trimmedPkg != null) {

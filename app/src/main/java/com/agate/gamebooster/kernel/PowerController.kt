@@ -12,7 +12,7 @@ class PowerController {
         maxBatteryTempC: Float = 48.0f
     ): Boolean {
         val safeFloor = floor.coerceIn(10, 50)
-        val safeBatMax = maxBatteryTempC.coerceIn(45.0f, 55.0f)
+        val safeBatMax = sanitizeMaxBatteryTempC(maxBatteryTempC)
         if (!enable) {
             RustEngineBridge.execCliArgs("charge-stop", "off")
             return isBypassActive()
@@ -55,13 +55,13 @@ class PowerController {
         maxBatteryTempC: Float = 48.0f
     ): Boolean {
         val safeFloor = floor.coerceIn(10, 50)
-        val safeBatMax = maxBatteryTempC.coerceIn(45.0f, 55.0f)
+        val safeBatMax = sanitizeMaxBatteryTempC(maxBatteryTempC)
         if (!directJniBlockedBySelinux && GameSpaceNative.isLoaded) {
             val batNative = GameSpaceNative.nativeReadBatteryCapacity()
             val batTempNative = GameSpaceNative.nativeReadBatteryTemp()
             if (batNative in 0..100) {
                 val tripped = GameSpaceNative.nativeTickSafetyMonitor(safeFloor, safeBatMax)
-                val overTemp = batTempNative > 0.0f && batTempNative >= safeBatMax
+                val overTemp = batTempNative.isFinite() && batTempNative > 0.0f && batTempNative >= safeBatMax
                 if (tripped || ((batNative <= safeFloor || overTemp) && isBypassActive())) {
                     restoreNormalCharging()
                     return true
@@ -75,7 +75,7 @@ class PowerController {
         val batTempC = status.optDouble("batTempC", -1.0).toFloat()
         val stopActive = status.optBoolean("chargeStop", false)
         val lowCap = cap in 0..safeFloor
-        val hotBat = batTempC > 0.0f && batTempC >= safeBatMax
+        val hotBat = batTempC.isFinite() && batTempC > 0.0f && batTempC >= safeBatMax
         if (stopActive && (lowCap || hotBat)) {
             restoreNormalCharging()
             return true
@@ -102,5 +102,9 @@ class PowerController {
     companion object {
         @Volatile
         private var directJniBlockedBySelinux = false
+
+        internal fun sanitizeMaxBatteryTempC(maxBatteryTempC: Float): Float {
+            return if (maxBatteryTempC.isFinite()) maxBatteryTempC.coerceIn(45.0f, 55.0f) else 48.0f
+        }
     }
 }
