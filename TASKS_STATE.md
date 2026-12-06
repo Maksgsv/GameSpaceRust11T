@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 5: `N-25`..`N-30` siap dieksekusi)
+- **Status Sesi:** `IN_PROGRESS` (Wave 1–5 selesai 30/30 [DONE]; waktu `04:39 WIB < 05:00 WIB`, siap handoff untuk Wave 6)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `9fb739e chore(nightly): record wave 4 verification summary`
+- **Commit Terakhir:** `ae35332 fix(nightly): bound MacroScriptParser line allocation and harden SidebarToolsController checks`
 
 ---
 
@@ -344,15 +344,16 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 03:27 WIB | Nightly Autonomous | Rencana Wave 4 (6 item prioritas: `N-19` s.d. `N-24`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 4 (`00:00–06:00 WIB`) |
 | 2026-12-07 04:00 WIB | Nightly Autonomous | Wave 4 selesai 6/6 `[DONE]`, total 24/24 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `04:00 WIB < 05:00 WIB`; siap review/audit Wave 5 |
 | 2026-12-07 04:06 WIB | Nightly Autonomous | Rencana Wave 5 (6 item prioritas: `N-25` s/d `N-30`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 5 (`00:00–06:00 WIB`) |
+| 2026-12-07 04:39 WIB | Nightly Autonomous | Wave 5 selesai 6/6 `[DONE]`, total 30/30 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `04:39 WIB < 05:00 WIB`; siap review/audit Wave 6 |
 
 ---
 
 ## RINGKASAN HASIL MALAM INI
 
-> *Diperbarui setelah Final Gate Wave 4 (`04:00 WIB`); akan difinalisasi ulang setelah gelombang berikutnya atau saat memasuki batas `05:40–06:00 WIB`.*
+> *Diperbarui setelah Final Gate Wave 5 (`04:39 WIB`); akan difinalisasi ulang setelah gelombang berikutnya atau saat memasuki batas `05:40–06:00 WIB`.*
 
-- **Waktu Selesai (Sementara Wave 4):** `2026-12-07 04:00 WIB`
-- **Total Item (Wave 1 + Wave 2 + Wave 3 + Wave 4):** `24` (`24 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
+- **Waktu Selesai (Sementara Wave 5):** `2026-12-07 04:39 WIB`
+- **Total Item (Wave 1 + Wave 2 + Wave 3 + Wave 4 + Wave 5):** `30` (`30 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
 - **Daftar Commit Perbaikan (`main..auto-improve/nightly`):**
   - **Wave 1 (`N-01`..`N-06`):**
     - `0f69233` `fix(nightly): guard FloatingOverlayService init lifecycle and overlay attach failures` (`N-01`)
@@ -382,12 +383,19 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
     - `c103385` `fix(nightly): serialize FloatingOverlayService mapping/control jobs with atomic profile saves` (`N-22`)
     - `ae5f123` `fix(nightly): harden DashboardStateHolder scope, AddGameDialog/HardwareTuningTab writes, and slider NaN safety` (`N-23`)
     - `7575f8b` `fix(nightly): guard overlay/editor/slider NaN arithmetic, macro cache leak, and BootReceiver` (`N-24`)
-- **Hasil Final Verification (Wave 4 — 6 Perintah Resmi):**
+  - **Wave 5 (`N-25`..`N-30`):**
+    - `1a44a38` `fix(nightly): handle evdev SYN_DROPPED, cap phys_frame, and detach on fatal read error` (`N-25`)
+    - `ace2311` `fix(nightly): guarantee TouchEngine slot release on injector errors and cap macro cache` (`N-26`)
+    - `70d2d9c` `fix(nightly): harden UinputTouchInjector monotonic timeout, EOF exit, and dead-daemon cleanup` (`N-27`)
+    - `4f7fa4c` `fix(nightly): guard GyroBoostController null looper and rollback failed lock requests` (`N-28`)
+    - `0d042ec` `fix(nightly): harden AppIconView recycled bitmap, intrinsicless icon sizing, and appContext` (`N-29`)
+    - `ae35332` `fix(nightly): bound MacroScriptParser line allocation and harden SidebarToolsController checks` (`N-30`)
+- **Hasil Final Verification (Wave 5 — 6 Perintah Resmi):**
   - `cargo clippy --all-targets -- -D warnings`: `EXIT 0`
   - `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`: `EXIT 0`
-  - `cargo test`: `EXIT 0` (`27 passed; 0 failed` — 6 unit + 21 integration)
-  - `.\gradlew.bat testDebugUnitTest`: `EXIT 0`
+  - `cargo test`: `EXIT 0` (`29 passed; 0 failed` — 8 unit + 21 integration)
+  - `.\gradlew.bat testDebugUnitTest --rerun-tasks`: `EXIT 0`
   - `.\gradlew.bat lintDebug`: `EXIT 0`
   - `.\gradlew.bat assembleDebug`: `EXIT 0`
 - **Catatan & Rekomendasi Review Pagi Hari:**
-  - Wave 1–4 mencakup hardening fail-closed power/thermal safety, atomic state persistence, EINTR/stack buffer `uinput-daemon`, watchdog heartbeat/PID & touch snapshot retention, verified guard PID kill, multi-line `dumpsys`/POSIX ERE telemetry, serialized mapping store & service jobs, non-Supervisor dashboard scope protection, serta sanitasi `NaN`/`Infinity` lintas UI/overlay/slider. Melanjutkan ke evaluasi/audit Wave 5 karena waktu masih `04:00 WIB`.
+  - Wave 1–5 mencakup hardening fail-closed power/thermal safety, atomic state persistence, EINTR/SYN_DROPPED/stack-buffer `uinput-daemon`, watchdog heartbeat/PID & touch snapshot retention, verified guard PID kill, multi-line `dumpsys`/POSIX ERE telemetry, `TouchEngine` slot release guarantee, `UinputTouchInjector` monotonic startup & dead-daemon cleanup, `GyroBoostController` null looper & lock rollback, `AppIconView` recycled/intrinsicless bitmap hardening, serta sanitasi `NaN`/`Infinity` & parsing bounds. Melanjutkan ke evaluasi/audit Wave 6 karena waktu masih `04:39 WIB`.
