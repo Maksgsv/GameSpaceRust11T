@@ -165,4 +165,62 @@ class JsonProfileSerializationTest {
         assertEquals("n0", prof.nodes.first().id)
         assertEquals("t0", prof.nodes.first().targets.first().id)
     }
+
+    @Test
+    fun updateProfileNodesInStoreTargetsSpecificProfileWithoutCorruptingActiveProfile() {
+        val nodeA = MappingNodeConfig(id = "a1", label = "A1")
+        val nodeB = MappingNodeConfig(id = "b1", label = "B1")
+        val store = GameMappingStore(
+            packageName = "com.example.multi",
+            activeProfileId = "pB",
+            profiles = listOf(
+                NamedMappingProfile(id = "pA", name = "A", baseWidthPx = 1080, baseHeightPx = 2400, nodes = emptyList()),
+                NamedMappingProfile(id = "pB", name = "B", baseWidthPx = 1080, baseHeightPx = 2400, nodes = listOf(nodeB))
+            )
+        )
+
+        val updatedTargetA = JsonProfileManager.updateProfileNodesInStore(
+            current = store,
+            profileId = "pA",
+            nodes = listOf(nodeA),
+            baseW = 2400,
+            baseH = 1080,
+            activateProfile = false
+        )
+        assertEquals("pB", updatedTargetA.activeProfileId)
+        assertEquals(listOf(nodeA), updatedTargetA.profiles.first { it.id == "pA" }.nodes)
+        assertEquals(2400, updatedTargetA.profiles.first { it.id == "pA" }.baseWidthPx)
+        assertEquals(listOf(nodeB), updatedTargetA.profiles.first { it.id == "pB" }.nodes)
+
+        val activatedA = JsonProfileManager.updateProfileNodesInStore(
+            current = updatedTargetA,
+            profileId = "pA",
+            nodes = listOf(nodeA),
+            baseW = 2400,
+            baseH = 1080,
+            activateProfile = true
+        )
+        assertEquals("pA", activatedA.activeProfileId)
+
+        val fallbackActive = JsonProfileManager.updateProfileNodesInStore(
+            current = activatedA,
+            profileId = "missing_id",
+            nodes = listOf(nodeB),
+            baseW = 1920,
+            baseH = 1080,
+            activateProfile = false
+        )
+        assertEquals("pA", fallbackActive.activeProfileId)
+        assertEquals(listOf(nodeB), fallbackActive.profiles.first { it.id == "pA" }.nodes)
+
+        val blankFallback = JsonProfileManager.updateProfileNodesInStore(
+            current = activatedA,
+            profileId = "   ",
+            nodes = listOf(nodeB),
+            baseW = 1920,
+            baseH = 1080,
+            activateProfile = false
+        )
+        assertEquals(listOf(nodeB), blankFallback.profiles.first { it.id == "pA" }.nodes)
+    }
 }

@@ -111,6 +111,54 @@ object JsonProfileManager {
         }
     }
 
+    internal fun updateProfileNodesInStore(
+        current: GameMappingStore,
+        profileId: String,
+        nodes: List<MappingNodeConfig>,
+        baseW: Int,
+        baseH: Int,
+        activateProfile: Boolean = false
+    ): GameMappingStore {
+        val targetId = if (profileId.isNotBlank() && current.profiles.any { it.id == profileId }) {
+            profileId
+        } else {
+            current.activeProfileId
+        }
+        val updatedProfiles = current.profiles.map { prof ->
+            if (prof.id == targetId) {
+                prof.copy(nodes = nodes, baseWidthPx = baseW, baseHeightPx = baseH)
+            } else {
+                prof
+            }
+        }
+        val nextActive = if (activateProfile) targetId else current.activeProfileId
+        return current.copy(activeProfileId = nextActive, profiles = updatedProfiles)
+    }
+
+    fun saveNodesToProfile(
+        context: Context,
+        packageName: String,
+        profileId: String,
+        nodes: List<MappingNodeConfig>,
+        baseW: Int,
+        baseH: Int,
+        activateProfile: Boolean = false
+    ): GameMappingStore {
+        synchronized(storeLock) {
+            val current = loadStoreLocked(context, packageName)
+            val updated = updateProfileNodesInStore(
+                current = current,
+                profileId = profileId,
+                nodes = nodes,
+                baseW = baseW,
+                baseH = baseH,
+                activateProfile = activateProfile
+            )
+            saveStoreLocked(context, updated)
+            return updated
+        }
+    }
+
     fun saveNodesToActiveProfile(
         context: Context,
         packageName: String,
@@ -120,15 +168,14 @@ object JsonProfileManager {
     ): GameMappingStore {
         synchronized(storeLock) {
             val current = loadStoreLocked(context, packageName)
-            val activeId = current.activeProfileId
-            val updatedProfiles = current.profiles.map { prof ->
-                if (prof.id == activeId) {
-                    prof.copy(nodes = nodes, baseWidthPx = baseW, baseHeightPx = baseH)
-                } else {
-                    prof
-                }
-            }
-            val updated = current.copy(profiles = updatedProfiles)
+            val updated = updateProfileNodesInStore(
+                current = current,
+                profileId = current.activeProfileId,
+                nodes = nodes,
+                baseW = baseW,
+                baseH = baseH,
+                activateProfile = false
+            )
             saveStoreLocked(context, updated)
             return updated
         }

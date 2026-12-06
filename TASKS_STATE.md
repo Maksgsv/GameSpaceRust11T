@@ -230,14 +230,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 2/3
 - **Commit & Verifikasi:** `fix(nightly): fix multi-line dumpsys focus read, clock-skew guard, and POSIX ERE FPS pattern` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-22 — Serialize FloatingOverlayService mapping store & hardware control jobs with atomic target-profile save
+### [DONE] N-22 — Serialize FloatingOverlayService mapping store & hardware control jobs with atomic target-profile save
 - **Prioritas:** P0
 - **Kategori:** State Management | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/JsonProfileManager.kt`, `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`, `app/src/test/java/com/agate/gamebooster/mapping/JsonProfileSerializationTest.kt`
-- **Temuan & Rencana Perbaikan:** Operasi `JsonProfileManager` di `FloatingOverlayService` berjalan tanpa `Mutex` sehingga pergantian profil atau edit/save dapat menimpa profil yang salah, dan `handleSaveMappingProfile()` memecah select + save menjadi dua operasi non-atomik. Selain itu `handleRefreshRateChange`, `handleGyroLockToggle`, dan `handleDndToggle` tidak men-cancel job lama serta beberapa korutin menangkap `Service` sebagai `Context` bukan `applicationContext` dan tidak menangkis `CancellationException`. Tambahkan `updateProfileNodesInStore`/`saveNodesToProfile`, `mappingOpMutex`, job serialization, guard konteks, dan unit test baru.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** Operasi `JsonProfileManager` di `FloatingOverlayService` berjalan tanpa `Mutex` sehingga pergantian profil atau edit/save dapat menimpa profil yang salah, dan `handleSaveMappingProfile()` memecah select + save menjadi dua operasi non-atomik. Selain itu `handleRefreshRateChange`, `handleGyroLockToggle`, dan `handleDndToggle` tidak men-cancel job lama serta beberapa korutin menangkap `Service` sebagai `Context` bukan `applicationContext` dan tidak menangkis `CancellationException`. Ditambahkan `updateProfileNodesInStore`/`saveNodesToProfile`, `mappingOpMutex`, job serialization, guard `applicationContext`, dan unit test baru di `JsonProfileSerializationTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): serialize FloatingOverlayService mapping/control jobs with atomic profile saves` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-23 — Guard DashboardStateHolder non-Supervisor scope, fix AddGameDialog/GameConfigManager lost-update race & TouchTuningControls NaN/drag-stuck bugs
 - **Prioritas:** P1
