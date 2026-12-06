@@ -76,14 +76,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): reject non-finite floats in macro parser and JSON profile store` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-06 — Fix TelemetryCollector start/stop race & harden polling loop
+### [DONE] N-06 — Fix TelemetryCollector start/stop race & harden polling loop
 - **Prioritas:** P1
 - **Kategori:** State Management | UI/FPS | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/TelemetryCollector.kt`, `app/src/test/java/com/agate/gamebooster/service/TelemetryCollectorTest.kt`
-- **Temuan & Rencana Perbaikan:** `stop()` memutasi state internal di main thread saat korutin `Dispatchers.IO` masih bisa berjalan, loop polling tidak menangkis exception non-pembatalan, `unwrapLayerName` mengalokasikan list & lambda setiap pemanggilan, kondisi `needsCliFallback` duplikat, dan nilai `statusJson` non-finite belum disanitasi. Pindahkan reset state ke korutin IO (`finally`), bungkus sample dengan `try/catch` (tetap melempar `CancellationException`), optimasi `unwrapLayerName`, sanitasi finite float/double, dan tambah unit test `TelemetryCollectorTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `stop()` memutasi state internal di main thread saat korutin `Dispatchers.IO` masih bisa berjalan, loop polling tidak menangkis exception non-pembatalan, `unwrapLayerName` mengalokasikan list & lambda setiap pemanggilan, kondisi `needsCliFallback` duplikat, dan nilai `statusJson` non-finite belum disanitasi. State per-sesi kini diisolasi dalam `SamplingState` lokal korutin `start()`, `stop()` hanya membatalkan job, loop sampling menangkis `Exception` non-pembatalan sambil melempar `CancellationException`, `unwrapLayerName` bebas alokasi list, nilai non-finite disanitasi, dan ditambah 4 unit test di `TelemetryCollectorTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): isolate TelemetryCollector per-run state and harden polling loop` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
