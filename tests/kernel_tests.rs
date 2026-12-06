@@ -21,6 +21,7 @@ use gamespace_agate::kernel::touch::{
     TouchPreset, IOCTL_GET_CUR_VALUE, IOCTL_RESET_MODE, IOCTL_SET_CUR_VALUE,
 };
 use gamespace_agate::kernel::uclamp::{STOCK_FG_MIN, STOCK_TOP_APP_MIN};
+use gamespace_agate::kernel::uinput::parse_command_line;
 use gamespace_agate::{KernelManager, PerformanceLevel, TuningOptions};
 
 use std::fs;
@@ -519,4 +520,42 @@ fn test_atomic_secure_file_write_replaces_existing_without_leaving_temp() {
     assert_eq!(names, vec!["state.json".to_string()]);
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_kernel_manager_restore_clears_tuning_active_atomically() {
+    let dir = temp_test_dir("km_restore_atomic");
+    let mut km = KernelManager::with_state_dir(&dir);
+
+    assert!(!km.is_tuning_active());
+    km.apply_balanced_mode().unwrap();
+    assert!(km.is_tuning_active());
+
+    let leftover_tmps: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "unexpected temp files after apply: {:?}",
+        leftover_tmps
+    );
+
+    km.restore_default_mode().unwrap();
+    assert!(!km.is_tuning_active());
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_uinput_parse_command_line_edge_cases() {
+    assert_eq!(parse_command_line("   # comment line  ").unwrap(), None);
+    assert_eq!(parse_command_line("   ").unwrap(), None);
+    assert!(parse_command_line("M 10 100 200").is_err());
+    assert!(parse_command_line("U 10").is_err());
+    assert!(parse_command_line("D 0 100").is_err());
+    assert!(parse_command_line("B D:0:10:20;BAD").is_err());
+    assert!(parse_command_line("UNKNOWN 1 2").is_err());
 }

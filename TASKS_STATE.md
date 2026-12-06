@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `84bab36 chore(nightly): record wave 2 verification summary`
+- **Commit Terakhir:** `211205b chore(nightly): plan wave 3 audit queue`
 
 ---
 
@@ -147,14 +147,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ### Wave 3 (Antrean Aktif)
 
-### [TODO] N-13 — Track charge-stop restore errors, preserve dirty flag & remove uinput write_raw_events Vec alloc
+### [DONE] N-13 — Track charge-stop restore errors, preserve dirty flag & remove uinput write_raw_events Vec alloc
 - **Prioritas:** P0
 - **Kategori:** Error Handling | UI/FPS | State Management
 - **Stack:** Rust
 - **Target File:** `src/kernel/mod.rs`, `src/kernel/uinput.rs`, `tests/kernel_tests.rs`
-- **Temuan & Rencana Perbaikan:** `KernelManager::restore_default_mode()` mengabaikan error `disable_charge_stop()` dan tetap menghapus `tuning.active` walau langkah restore gagal; `mark_tuning_active` belum memakai `write_atomic_secure`; `try_acquire_grab` tidak membatasi iterasi drain; serta `write_raw_events` mengalokasikan `Vec<InputEvent>` di tiap frame sentuhan. Lacak error `disable_charge_stop()`, hanya hapus `tuning.active` saat `first_err.is_none()`, gunakan `write_atomic_secure`, batasi loop grab drain max 64 iterasi, pakai buffer stack `[InputEvent; 64]` untuk frame normal `uinput`, dan tambah 2 test di `tests/kernel_tests.rs`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `KernelManager::restore_default_mode()` mengabaikan error `disable_charge_stop()` dan tetap menghapus `tuning.active` walau langkah restore gagal; `mark_tuning_active` belum memakai `write_atomic_secure`; `try_acquire_grab` tidak membatasi iterasi drain; serta `write_raw_events` mengalokasikan `Vec<InputEvent>` di tiap frame sentuhan. Kini error `disable_charge_stop()` dilacak, `tuning.active` hanya dihapus jika `first_err.is_none()`, `write_atomic_secure` dipakai, grab drain dibatasi max 64 baca, `write_raw_events` memakai buffer stack `[InputEvent; 64]` untuk frame normal `<= 64` event, serta 2 test baru ditambahkan ke `tests/kernel_tests.rs`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): track charge-stop restore errors and eliminate uinput write_raw_events alloc` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (6 + 19 = 25 passed) -> EXIT 0
 
 ### [TODO] N-14 — Harden GameDetectorService thermal NaN guard, monitor/watchdog loops & exitJob race
 - **Prioritas:** P0

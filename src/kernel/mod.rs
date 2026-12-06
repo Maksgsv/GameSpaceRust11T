@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use self::display::DisplayController;
 use self::fpsgo::FpsgoController;
-use self::io::{set_mode_and_owner, ThermalZones};
+use self::io::{write_atomic_secure, ThermalZones};
 use self::power::{PowerController, PowerSafetyConfig};
 use self::ppm::PpmController;
 use self::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
@@ -109,8 +109,7 @@ impl KernelManager {
         let path = self.tuning_active_path();
         if active {
             let _ = KernelSnapshot::ensure_secure_dir(&self.state_dir);
-            let _ = fs::write(&path, "1\n");
-            let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+            let _ = write_atomic_secure(&path, "1\n", 0o600);
         } else if path.exists() {
             let _ = fs::remove_file(&path);
         }
@@ -293,7 +292,7 @@ impl KernelManager {
         track(UclampManager::restore_stock(top_min, fg_min));
 
         let _ = self.touch.restore_stock();
-        let _ = self.power.disable_charge_stop();
+        track(self.power.disable_charge_stop());
         self.power.reset_hysteresis();
         let _ = DisplayController::restore_default_refresh_rate();
 
@@ -301,7 +300,9 @@ impl KernelManager {
             track(snap.revert_all());
         }
 
-        self.mark_tuning_active(false);
+        if first_err.is_none() {
+            self.mark_tuning_active(false);
+        }
         self.current_level = PerformanceLevel::Balanced;
         log::info!("Restored full stock kernel defaults across all subsystems");
 

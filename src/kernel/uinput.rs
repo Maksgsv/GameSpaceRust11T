@@ -853,16 +853,19 @@ impl PhysicalTouchSource {
         let rc = unsafe { libc::ioctl(self.fd, EVIOCGRAB as libc::Ioctl, grab_val) };
         self.grabbed = rc >= 0;
         if self.grabbed {
-
             let mut trash = [0u8; 24 * 32];
-            while unsafe {
-                libc::read(
-                    self.fd,
-                    trash.as_mut_ptr() as *mut libc::c_void,
-                    trash.len(),
-                )
-            } > 0
-            {}
+            for _ in 0..64 {
+                let n = unsafe {
+                    libc::read(
+                        self.fd,
+                        trash.as_mut_ptr() as *mut libc::c_void,
+                        trash.len(),
+                    )
+                };
+                if n <= 0 {
+                    break;
+                }
+            }
         }
         self.grabbed
     }
@@ -1097,28 +1100,9 @@ impl VirtualTouchDevice {
         Ok(())
     }
 
-    fn write_raw_events(&self, raw: &[RawEvent]) -> Result<()> {
-        if raw.is_empty() {
-            return Ok(());
-        }
-        let mut tv = libc::timeval {
-            tv_sec: 0,
-            tv_usec: 0,
-        };
-        unsafe {
-            libc::gettimeofday(&mut tv, std::ptr::null_mut());
-        }
-        let events: Vec<InputEvent> = raw
-            .iter()
-            .map(|r| InputEvent {
-                time: tv,
-                type_: r.type_,
-                code: r.code,
-                value: r.value,
-            })
-            .collect();
+    fn write_input_events_slice(&self, events: &[InputEvent]) -> Result<()> {
         let byte_ptr = events.as_ptr() as *const u8;
-        let byte_len = std::mem::size_of_val(events.as_slice());
+        let byte_len = std::mem::size_of_val(events);
         let mut offset = 0usize;
         let mut would_block_retries = 0u32;
         while offset < byte_len {
@@ -1150,6 +1134,43 @@ impl VirtualTouchDevice {
             }
         }
         Ok(())
+    }
+
+    fn write_raw_events(&self, raw: &[RawEvent]) -> Result<()> {
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let mut tv = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        unsafe {
+            libc::gettimeofday(&mut tv, std::ptr::null_mut());
+        }
+        if raw.len() <= 64 {
+            let mut stack_buf = [InputEvent {
+                time: tv,
+                type_: 0,
+                code: 0,
+                value: 0,
+            }; 64];
+            for (dst, r) in stack_buf[..raw.len()].iter_mut().zip(raw.iter()) {
+                dst.type_ = r.type_;
+                dst.code = r.code;
+                dst.value = r.value;
+            }
+            return self.write_input_events_slice(&stack_buf[..raw.len()]);
+        }
+        let events: Vec<InputEvent> = raw
+            .iter()
+            .map(|r| InputEvent {
+                time: tv,
+                type_: r.type_,
+                code: r.code,
+                value: r.value,
+            })
+            .collect();
+        self.write_input_events_slice(&events)
     }
 
     pub fn execute(&mut self, cmd: &UinputCommand) -> Result<bool> {
