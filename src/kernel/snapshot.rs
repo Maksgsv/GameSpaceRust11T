@@ -11,7 +11,9 @@ use crate::kernel::fpsgo::{
     STOCK_FBT_ULTRA_RESCUE, STOCK_FPSGO_ENABLE, STOCK_FPSGO_FORCE_ONOFF, STOCK_FSTB_MARGIN_MODE,
     STOCK_FSTB_MARGIN_MODE_GPU, STOCK_GBE_ENABLE, STOCK_GPU_BLOCK_BOOST,
 };
-use crate::kernel::io::{node_exists, read_node, set_mode_and_owner, write_if_exists};
+use crate::kernel::io::{
+    node_exists, read_node, set_mode_and_owner, write_atomic_secure, write_if_exists,
+};
 use crate::kernel::power::INPUT_SUSPEND_NODE;
 use crate::kernel::ppm::{
     PPM_ENABLED, PPM_HARD_USERLIMIT_MAX_CPU_FREQ, PPM_HARD_USERLIMIT_MIN_CPU_FREQ,
@@ -221,10 +223,7 @@ impl KernelSnapshot {
         Self::ensure_secure_dir(dir)?;
         let snapshot_path = dir.join("baseline.json");
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(&snapshot_path, json).map_err(|e| {
-            GameSpaceError::KernelIo(snapshot_path.to_string_lossy().into_owned(), e)
-        })?;
-        let _ = set_mode_and_owner(&snapshot_path.to_string_lossy(), Some(0o600), None, None);
+        write_atomic_secure(&snapshot_path, &json, 0o600)?;
         Ok(())
     }
 
@@ -343,9 +342,7 @@ done\n",
             agate_dir = DEFAULT_AGATE_DIR,
         );
 
-        fs::write(&script_path, content)
-            .map_err(|e| GameSpaceError::KernelIo(script_path.to_string_lossy().into_owned(), e))?;
-        let _ = set_mode_and_owner(&script_path.to_string_lossy(), Some(0o700), None, None);
+        write_atomic_secure(&script_path, &content, 0o700)?;
         Ok(script_path)
     }
 }

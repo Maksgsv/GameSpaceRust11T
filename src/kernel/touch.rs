@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::error::{GameSpaceError, Result};
-use crate::kernel::io::{node_exists, set_mode_and_owner};
+use crate::kernel::io::{node_exists, set_mode_and_owner, write_atomic_secure};
 
 pub const TOUCH_DEV_PATH: &str = "/dev/xiaomi-touch";
 pub const DEFAULT_TOUCH_SNAPSHOT_PATH: &str = "/data/adb/agate/touch_snapshot.json";
@@ -178,15 +178,7 @@ impl TouchController {
                 let _ = set_mode_and_owner(&parent.to_string_lossy(), Some(0o700), None, None);
             }
             let json = serde_json::to_string_pretty(&snap)?;
-            fs::write(&self.snapshot_path, json).map_err(|e| {
-                GameSpaceError::KernelIo(self.snapshot_path.to_string_lossy().into_owned(), e)
-            })?;
-            let _ = set_mode_and_owner(
-                &self.snapshot_path.to_string_lossy(),
-                Some(0o600),
-                None,
-                None,
-            );
+            write_atomic_secure(&self.snapshot_path, &json, 0o600)?;
         }
         Ok(())
     }

@@ -7,7 +7,7 @@ use crate::error::Result;
 #[cfg(unix)]
 use crate::kernel::io::signal_cli_subcommand;
 use crate::kernel::io::{
-    is_package_process_alive, is_pid_alive, set_mode_and_owner, set_process_oom_score_adj,
+    is_package_process_alive, is_pid_alive, set_process_oom_score_adj, write_atomic_secure,
 };
 use crate::kernel::power::PowerSafetyConfig;
 use crate::kernel::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
@@ -188,20 +188,14 @@ impl WatchdogDaemon {
         KernelSnapshot::ensure_secure_dir(dir)?;
         let path = Self::heartbeat_path(dir);
         let now = current_epoch_secs();
-        fs::write(&path, format!("{}\n", now)).map_err(|e| {
-            crate::error::GameSpaceError::KernelIo(path.to_string_lossy().into_owned(), e)
-        })?;
-        let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+        write_atomic_secure(&path, &format!("{}\n", now), 0o600)?;
         Ok(())
     }
 
     pub fn request_stop(dir: &Path) -> Result<()> {
         KernelSnapshot::ensure_secure_dir(dir)?;
         let path = Self::stop_path(dir);
-        fs::write(&path, "1\n").map_err(|e| {
-            crate::error::GameSpaceError::KernelIo(path.to_string_lossy().into_owned(), e)
-        })?;
-        let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+        write_atomic_secure(&path, "1\n", 0o600)?;
         Ok(())
     }
 
@@ -212,8 +206,7 @@ impl WatchdogDaemon {
         let _ = fs::remove_file(&stop_path);
 
         let my_pid = std::process::id();
-        let _ = fs::write(&pid_path, format!("{}\n", my_pid));
-        let _ = set_mode_and_owner(&pid_path.to_string_lossy(), Some(0o600), None, None);
+        let _ = write_atomic_secure(&pid_path, &format!("{}\n", my_pid), 0o600);
 
         let started_epoch = current_epoch_secs();
         log::info!(

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{GameSpaceError, Result};
 use crate::kernel::io::{
-    node_exists, parse_battery_temp_c, read_node, set_mode_and_owner, write_node,
+    node_exists, parse_battery_temp_c, read_node, set_mode_and_owner, write_atomic_secure,
+    write_node,
 };
 
 pub const INPUT_SUSPEND_NODE: &str = "/sys/class/power_supply/battery/input_suspend";
@@ -27,6 +28,64 @@ pub struct PowerSafetyConfig {
     pub hysteresis_percent: u8,
 
     pub max_battery_temp_c: f32,
+}
+
+impl PowerSafetyConfig {
+    pub fn sanitized(mut self) -> Self {
+        self.floor_percent = self.floor_percent.clamp(10, 50);
+        self.hysteresis_percent = self.hysteresis_percent.min(30);
+        self.max_battery_temp_c = if self.max_battery_temp_c.is_finite() {
+            self.max_battery_temp_c.clamp(45.0, 55.0)
+        } else {
+            48.0
+        };
+        self
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChargeStopSafetyAction {
+    KeepCurrent,
+    TripFloorAndRestore,
+    TripSafetyAndRestore,
+    ClearHysteresis,
+}
+
+pub fn evaluate_charge_stop_safety(
+    currently_suspended: bool,
+    is_tripped: bool,
+    capacity: Option<u8>,
+    temp_c: Option<f32>,
+    config: &PowerSafetyConfig,
+) -> ChargeStopSafetyAction {
+    if currently_suspended {
+        let Some(cap) = capacity else {
+            return ChargeStopSafetyAction::TripSafetyAndRestore;
+        };
+        if cap <= config.floor_percent {
+            return ChargeStopSafetyAction::TripFloorAndRestore;
+        }
+        return match temp_c {
+            Some(t) if t.is_finite() && t < config.max_battery_temp_c => {
+                ChargeStopSafetyAction::KeepCurrent
+            }
+            _ => ChargeStopSafetyAction::TripSafetyAndRestore,
+        };
+    }
+
+    if is_tripped {
+        if let Some(cap) = capacity {
+            if cap
+                >= config
+                    .floor_percent
+                    .saturating_add(config.hysteresis_percent)
+            {
+                return ChargeStopSafetyAction::ClearHysteresis;
+            }
+        }
+    }
+
+    ChargeStopSafetyAction::KeepCurrent
 }
 
 impl Default for PowerSafetyConfig {
@@ -58,7 +117,7 @@ impl PowerController {
 
     pub fn with_state_dir(config: PowerSafetyConfig, state_dir: &Path) -> Self {
         Self {
-            config,
+            config: config.sanitized(),
             state_dir: state_dir.to_path_buf(),
             tripped_in_memory: false,
         }
@@ -136,8 +195,7 @@ impl PowerController {
                 let _ = fs::create_dir_all(parent);
                 let _ = set_mode_and_owner(&parent.to_string_lossy(), Some(0o700), None, None);
             }
-            let _ = fs::write(&path, "1\n");
-            let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+            let _ = write_atomic_secure(&path, "1\n", 0o600);
         } else if path.exists() {
             let _ = fs::remove_file(&path);
         }
@@ -240,12 +298,21 @@ impl PowerController {
     }
 
     pub fn tick_safety_monitor(&mut self) -> Result<bool> {
-        let cap = self.read_battery_capacity()?;
-        let temp_opt = self.read_battery_temperature();
+        let cap_res = self.read_battery_capacity();
+        let temp_res = self.read_battery_temperature();
         let currently_suspended = self.is_suspended();
 
-        if currently_suspended {
-            if cap <= self.config.floor_percent {
+        let action = evaluate_charge_stop_safety(
+            currently_suspended,
+            self.is_tripped(),
+            cap_res.as_ref().ok().copied(),
+            temp_res.as_ref().ok().copied(),
+            &self.config,
+        );
+
+        match action {
+            ChargeStopSafetyAction::TripFloorAndRestore => {
+                let cap = cap_res.unwrap_or(0);
                 log::warn!(
                     "SAFETY TRIP: Battery reached {}% (floor {}%), re-enabling charging",
                     cap,
@@ -253,39 +320,37 @@ impl PowerController {
                 );
                 self.set_tripped(true);
                 self.disable_charge_stop()?;
-                return Ok(true);
+                Ok(true)
             }
-
-            match temp_opt {
-                Ok(temp_c) if temp_c >= self.config.max_battery_temp_c => {
-                    log::warn!(
+            ChargeStopSafetyAction::TripSafetyAndRestore => {
+                match (&cap_res, &temp_res) {
+                    (Err(e), _) => log::warn!(
+                        "SAFETY TRIP (fail-closed): Battery capacity unreadable while charge-stop active ({}), re-enabling charging",
+                        e
+                    ),
+                    (_, Err(e)) => log::warn!(
+                        "SAFETY TRIP (fail-closed): Battery temperature unreadable while charge-stop active ({}), re-enabling charging",
+                        e
+                    ),
+                    (_, Ok(temp_c)) => log::warn!(
                         "SAFETY TRIP: Battery temperature {:.1}C exceeded {:.1}C, re-enabling charging",
                         temp_c,
                         self.config.max_battery_temp_c
-                    );
-                    self.disable_charge_stop()?;
-                    return Ok(true);
+                    ),
                 }
-                Err(e) => {
-                    log::warn!(
-                        "SAFETY TRIP (fail-closed): Battery temperature unreadable while charge-stop active ({}), re-enabling charging",
-                        e
-                    );
-                    self.disable_charge_stop()?;
-                    return Ok(true);
-                }
-                _ => {}
+                self.disable_charge_stop()?;
+                Ok(true)
             }
-        } else if self.is_tripped()
-            && cap
-                >= self
-                    .config
-                    .floor_percent
-                    .saturating_add(self.config.hysteresis_percent)
-        {
-            self.set_tripped(false);
+            ChargeStopSafetyAction::ClearHysteresis => {
+                self.set_tripped(false);
+                Ok(false)
+            }
+            ChargeStopSafetyAction::KeepCurrent => {
+                if !currently_suspended {
+                    cap_res?;
+                }
+                Ok(false)
+            }
         }
-
-        Ok(false)
     }
 }

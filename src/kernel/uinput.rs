@@ -1234,6 +1234,7 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
             unsafe { libc::fcntl(stdin_fd, libc::F_SETFL, orig_flags | libc::O_NONBLOCK) };
         }
 
+        const MAX_STDIN_LINE_BYTES: usize = 8192;
         let mut stdin_buf = Vec::<u8>::with_capacity(512);
         let mut phys_frame = Vec::<RawEvent>::with_capacity(32);
         let ev_size = std::mem::size_of::<InputEvent>();
@@ -1299,7 +1300,15 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
                                 raw_evs.len() * ev_size,
                             )
                         };
-                        if read_bytes <= 0 {
+                        if read_bytes == 0 {
+                            break;
+                        }
+                        if read_bytes < 0 {
+                            if std::io::Error::last_os_error().kind()
+                                == std::io::ErrorKind::Interrupted
+                            {
+                                continue;
+                            }
                             break;
                         }
                         let count = (read_bytes as usize) / ev_size;
@@ -1333,11 +1342,21 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
                     };
                     if n > 0 {
                         stdin_buf.extend_from_slice(&chunk[..n as usize]);
+                        if stdin_buf.len() > MAX_STDIN_LINE_BYTES && !stdin_buf.contains(&b'\n') {
+                            log::warn!(
+                                "uinput stdin exceeded {} bytes without newline; discarding buffer",
+                                MAX_STDIN_LINE_BYTES
+                            );
+                            stdin_buf.clear();
+                        }
                     } else if n == 0 {
                         eof = true;
                         break;
                     } else {
                         let err = std::io::Error::last_os_error();
+                        if err.kind() == std::io::ErrorKind::Interrupted {
+                            continue;
+                        }
                         if err.kind() == std::io::ErrorKind::WouldBlock {
                             break;
                         }

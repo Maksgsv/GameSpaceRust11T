@@ -3,6 +3,7 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::error::{GameSpaceError, Result};
+use crate::kernel::io::write_atomic_secure;
 use crate::kernel::snapshot::DEFAULT_AGATE_DIR;
 
 pub const EXTREME_RR_BASELINE_NAME: &str = "display_extreme_rr.baseline";
@@ -72,28 +73,35 @@ impl DisplayController {
         }
     }
 
-    fn capture_baseline_once(file_name: &str, setting_key: &str, allowed: Option<&[&str]>) {
+    fn capture_baseline_once(
+        file_name: &str,
+        setting_key: &str,
+        allowed: Option<&[&str]>,
+        require_int: bool,
+    ) {
         let path = Self::baseline_path(file_name);
         if path.exists() {
             return;
         }
         match Self::read_system_setting(setting_key) {
             Ok(Some(val)) => {
-                let valid = allowed
-                    .map(|a| a.contains(&val.as_str()))
-                    .unwrap_or_else(|| {
-                        val.parse::<f32>()
-                            .map(|v| v.is_finite() && v > 0.0)
-                            .unwrap_or(false)
-                    });
+                let valid = if let Some(a) = allowed {
+                    a.contains(&val.as_str())
+                } else if require_int {
+                    val.parse::<u32>().map(|v| v > 0).unwrap_or(false)
+                } else {
+                    val.parse::<f32>()
+                        .map(|v| v.is_finite() && v > 0.0)
+                        .unwrap_or(false)
+                };
                 if valid {
                     let _ = fs::create_dir_all(DEFAULT_AGATE_DIR);
-                    let _ = fs::write(&path, val);
+                    let _ = write_atomic_secure(&path, &val, 0o600);
                 }
             }
             Ok(None) => {
                 let _ = fs::create_dir_all(DEFAULT_AGATE_DIR);
-                let _ = fs::write(&path, UNSET_SENTINEL);
+                let _ = write_atomic_secure(&path, UNSET_SENTINEL, 0o600);
             }
             Err(()) => {}
         }
@@ -126,9 +134,10 @@ impl DisplayController {
             EXTREME_RR_BASELINE_NAME,
             "extreme_refresh_rate",
             Some(&["0", "1"]),
+            false,
         );
-        Self::capture_baseline_once(PEAK_RR_BASELINE_NAME, "peak_refresh_rate", None);
-        Self::capture_baseline_once(USER_RR_BASELINE_NAME, "user_refresh_rate", None);
+        Self::capture_baseline_once(PEAK_RR_BASELINE_NAME, "peak_refresh_rate", None, false);
+        Self::capture_baseline_once(USER_RR_BASELINE_NAME, "user_refresh_rate", None, true);
 
         let rate_str = format!("{}.0", hz);
         Self::run_settings(&["put", "system", "min_refresh_rate", &rate_str])?;
@@ -177,23 +186,44 @@ impl DisplayController {
     }
 
     pub fn restore_default_refresh_rate() -> Result<()> {
-        Self::run_settings(&["delete", "system", "min_refresh_rate"])?;
+        let results = [
+            Self::run_settings(&["delete", "system", "min_refresh_rate"]),
+            Self::restore_setting_from_baseline(
+                PEAK_RR_BASELINE_NAME,
+                "peak_refresh_rate",
+                None,
+                false,
+            ),
+            Self::restore_setting_from_baseline(
+                USER_RR_BASELINE_NAME,
+                "user_refresh_rate",
+                None,
+                true,
+            ),
+            Self::restore_setting_from_baseline(
+                EXTREME_RR_BASELINE_NAME,
+                "extreme_refresh_rate",
+                Some(&["0", "1"]),
+                false,
+            ),
+        ];
 
-        Self::restore_setting_from_baseline(PEAK_RR_BASELINE_NAME, "peak_refresh_rate", None, false)?;
-        let _ = Self::restore_setting_from_baseline(
-            USER_RR_BASELINE_NAME,
-            "user_refresh_rate",
-            None,
-            true,
-        );
-        let _ = Self::restore_setting_from_baseline(
-            EXTREME_RR_BASELINE_NAME,
-            "extreme_refresh_rate",
-            Some(&["0", "1"]),
-            false,
-        );
+        let mut first_err = None;
+        for res in results {
+            if let Err(e) = res {
+                log::warn!("Display refresh restore warning: {}", e);
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
 
-        log::info!("Restored stock display adaptive refresh rate");
-        Ok(())
+        match first_err {
+            Some(e) => Err(e),
+            None => {
+                log::info!("Restored stock display adaptive refresh rate");
+                Ok(())
+            }
+        }
     }
 }

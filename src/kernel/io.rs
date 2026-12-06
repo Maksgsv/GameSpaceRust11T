@@ -3,8 +3,43 @@ use std::ffi::CString;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::error::{GameSpaceError, Result};
+
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+pub fn write_atomic_secure(path: &Path, content: &str, mode: u32) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() && !parent.exists() {
+            fs::create_dir_all(parent)
+                .map_err(|e| GameSpaceError::KernelIo(parent.to_string_lossy().into_owned(), e))?;
+        }
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("state");
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
+
+    if let Err(e) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(GameSpaceError::KernelIo(
+            tmp_path.to_string_lossy().into_owned(),
+            e,
+        ));
+    }
+    let _ = set_mode_and_owner(&tmp_path.to_string_lossy(), Some(mode), None, None);
+    if let Err(e) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(GameSpaceError::KernelIo(
+            path.to_string_lossy().into_owned(),
+            e,
+        ));
+    }
+    Ok(())
+}
 
 pub fn node_exists(path: &str) -> bool {
     Path::new(path).exists()
@@ -362,9 +397,7 @@ impl ThermalZones {
                 discovered.cpu_zone_temp_path.as_deref().unwrap_or(""),
                 discovered.ap_zone_temp_path.as_deref().unwrap_or("")
             );
-            if fs::write(&cache_path, payload).is_ok() {
-                let _ = set_mode_and_owner(&cache_path.to_string_lossy(), Some(0o600), None, None);
-            }
+            let _ = write_atomic_secure(&cache_path, &payload, 0o600);
         }
         discovered
     }

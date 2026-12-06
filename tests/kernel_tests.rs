@@ -7,8 +7,11 @@ use gamespace_agate::kernel::fpsgo::{
 };
 use gamespace_agate::kernel::io::{
     cmdline_matches_cli_subcommand, parse_battery_temp_c, parse_thermal_zone_temp_c,
+    write_atomic_secure,
 };
-use gamespace_agate::kernel::power::PowerController;
+use gamespace_agate::kernel::power::{
+    evaluate_charge_stop_safety, ChargeStopSafetyAction, PowerController, PowerSafetyConfig,
+};
 use gamespace_agate::kernel::snapshot::KernelSnapshot;
 use gamespace_agate::kernel::thermal::{
     BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF, BYPASS_CLBCCT, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF,
@@ -427,4 +430,93 @@ fn test_non_finite_temp_strings_rejected_fail_closed() {
             bad
         );
     }
+}
+
+#[test]
+fn test_power_controller_with_state_dir_sanitizes_invalid_and_nan_config() {
+    let dir = temp_test_dir("power_cfg");
+    let power = PowerController::with_state_dir(
+        PowerSafetyConfig {
+            floor_percent: 3,
+            hysteresis_percent: 99,
+            max_battery_temp_c: f32::NAN,
+        },
+        &dir,
+    );
+    assert_eq!(power.config().floor_percent, 10);
+    assert_eq!(power.config().hysteresis_percent, 30);
+    assert!((power.config().max_battery_temp_c - 48.0).abs() < 0.01);
+
+    let clamped_hi = PowerController::with_state_dir(
+        PowerSafetyConfig {
+            floor_percent: 90,
+            hysteresis_percent: 5,
+            max_battery_temp_c: 80.0,
+        },
+        &dir,
+    );
+    assert_eq!(clamped_hi.config().floor_percent, 50);
+    assert_eq!(clamped_hi.config().hysteresis_percent, 5);
+    assert!((clamped_hi.config().max_battery_temp_c - 55.0).abs() < 0.01);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_charge_stop_safety_evaluator_fails_closed_on_missing_capacity_and_temp() {
+    let cfg = PowerSafetyConfig::default();
+
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, None, Some(35.0), &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), None, &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), Some(f32::NAN), &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(20), Some(35.0), &cfg),
+        ChargeStopSafetyAction::TripFloorAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), Some(48.0), &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), Some(42.5), &cfg),
+        ChargeStopSafetyAction::KeepCurrent
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(false, true, Some(24), Some(35.0), &cfg),
+        ChargeStopSafetyAction::KeepCurrent
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(false, true, Some(25), Some(35.0), &cfg),
+        ChargeStopSafetyAction::ClearHysteresis
+    );
+}
+
+#[test]
+fn test_atomic_secure_file_write_replaces_existing_without_leaving_temp() {
+    let dir = temp_test_dir("atomic_write");
+    let target = dir.join("state.json");
+
+    write_atomic_secure(&target, "{\"step\":1}\n", 0o600).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"step\":1}\n");
+
+    write_atomic_secure(&target, "{\"step\":2}\n", 0o600).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"step\":2}\n");
+
+    let names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(names, vec!["state.json".to_string()]);
+
+    let _ = fs::remove_dir_all(dir);
 }
