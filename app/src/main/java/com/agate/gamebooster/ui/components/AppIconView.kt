@@ -32,6 +32,24 @@ internal fun clearAppIconBitmapCache() {
     AppIconBitmapCache.clear()
 }
 
+internal fun computeCappedIconDimensions(
+    intrinsicW: Int,
+    intrinsicH: Int,
+    maxPx: Int = 128
+): Pair<Int, Int> {
+    val cap = maxPx.coerceAtLeast(1)
+    val rawW = if (intrinsicW > 0) intrinsicW else cap
+    val rawH = if (intrinsicH > 0) intrinsicH else cap
+    val maxDim = maxOf(rawW, rawH)
+    if (maxDim <= cap) {
+        return rawW.coerceAtLeast(1) to rawH.coerceAtLeast(1)
+    }
+    val scale = cap.toFloat() / maxDim.toFloat()
+    val w = (rawW * scale).toInt().coerceAtLeast(1)
+    val h = (rawH * scale).toInt().coerceAtLeast(1)
+    return w to h
+}
+
 private object AppIconBitmapCache {
     private const val MAX_ICON_PX = 128
     private val cache = LruCache<String, ImageBitmap>(64)
@@ -48,7 +66,7 @@ private object AppIconBitmapCache {
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         cache.get(packageName)?.let { return@withContext it }
         try {
-            val drawable = context.packageManager.getApplicationIcon(packageName)
+            val drawable = context.applicationContext.packageManager.getApplicationIcon(packageName)
             val bm = rasterizeCapped(drawable)?.asImageBitmap()
             if (bm != null) {
                 cache.put(packageName, bm)
@@ -66,28 +84,30 @@ private object AppIconBitmapCache {
     fun rasterizeCapped(drawable: Drawable): Bitmap? {
         return try {
             if (drawable is BitmapDrawable) {
-                val src = drawable.bitmap
-                if (src.width <= MAX_ICON_PX && src.height <= MAX_ICON_PX) {
+                val src: Bitmap = drawable.bitmap ?: return null
+                if (src.isRecycled || src.width <= 0 || src.height <= 0) {
+                    return null
+                }
+                val (w, h) = computeCappedIconDimensions(src.width, src.height, MAX_ICON_PX)
+                if (w == src.width && h == src.height) {
                     return src
                 }
-                val scale = MAX_ICON_PX.toFloat() / maxOf(src.width, src.height)
-                val w = (src.width * scale).toInt().coerceAtLeast(1)
-                val h = (src.height * scale).toInt().coerceAtLeast(1)
                 return Bitmap.createScaledBitmap(src, w, h, true)
             }
-            val rawW = drawable.intrinsicWidth.coerceAtLeast(1)
-            val rawH = drawable.intrinsicHeight.coerceAtLeast(1)
-            val scale = if (maxOf(rawW, rawH) > MAX_ICON_PX) {
-                MAX_ICON_PX.toFloat() / maxOf(rawW, rawH)
-            } else {
-                1f
-            }
-            val w = (rawW * scale).toInt().coerceAtLeast(1)
-            val h = (rawH * scale).toInt().coerceAtLeast(1)
+            val (w, h) = computeCappedIconDimensions(
+                drawable.intrinsicWidth,
+                drawable.intrinsicHeight,
+                MAX_ICON_PX
+            )
             val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bm)
-            drawable.setBounds(0, 0, canvas.width, canvas.height)
-            drawable.draw(canvas)
+            val prevBounds = drawable.copyBounds()
+            try {
+                drawable.setBounds(0, 0, canvas.width, canvas.height)
+                drawable.draw(canvas)
+            } finally {
+                drawable.bounds = prevBounds
+            }
             bm
         } catch (_: Exception) {
             null
@@ -103,7 +123,7 @@ fun AppIconView(
     modifier: Modifier = Modifier,
     packageName: String? = null
 ) {
-    val context = LocalContext.current
+    val appContext = LocalContext.current.applicationContext
     val initialBitmap = remember(packageName, drawable) {
         if (drawable == null) packageName?.let { AppIconBitmapCache.getCached(it) } else null
     }
@@ -115,7 +135,7 @@ fun AppIconView(
                 drawable != null -> withContext(Dispatchers.Default) {
                     AppIconBitmapCache.rasterizeCapped(drawable)?.asImageBitmap()
                 }
-                packageName != null -> AppIconBitmapCache.loadOrGet(context, packageName)
+                packageName != null -> AppIconBitmapCache.loadOrGet(appContext, packageName)
                 else -> null
             }
         }

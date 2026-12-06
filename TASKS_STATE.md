@@ -297,14 +297,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): guard GyroBoostController null looper and rollback failed lock requests` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-29 — Harden AppIconView recycled/zero-dim BitmapDrawable, intrinsicless icons, bounds restore & appContext
+### [DONE] N-29 — Harden AppIconView recycled/zero-dim BitmapDrawable, intrinsicless icons, bounds restore & appContext
 - **Prioritas:** P1
 - **Kategori:** Error Handling | Memory Leak | UI/FPS
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/ui/components/AppIconView.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
-- **Temuan & Rencana Perbaikan:** `AppIconView` menangkap `Context` UI bukan `applicationContext` ke `loadOrGet`, `rasterizeCapped` tidak memeriksa `bitmap == null` / `isRecycled` / dimensi `<= 0` pada `BitmapDrawable`, fallback drawable tanpa `intrinsicWidth`/`intrinsicHeight` (`<= 0`) menciut jadi 1x1 piksel akibat `coerceAtLeast(1)`, dan `setBounds` memutasi `Drawable` bersama tanpa mengembalikan bounds semula. Ditambahkan helper `computeCappedIconDimensions`, pemakaian `applicationContext`, validasi `isRecycled`/ukuran, pemulihan `prevBounds` di `try/finally`, serta test di `SafetySanitizationTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `AppIconView` menangkap `Context` UI bukan `applicationContext` ke `loadOrGet`, `rasterizeCapped` tidak memeriksa `bitmap == null` / `isRecycled` / dimensi `<= 0` pada `BitmapDrawable`, fallback drawable tanpa `intrinsicWidth`/`intrinsicHeight` (`<= 0`) menciut jadi 1x1 piksel akibat `coerceAtLeast(1)`, dan `setBounds` memutasi `Drawable` bersama tanpa mengembalikan bounds semula. Ditambahkan helper `computeCappedIconDimensions`, pemakaian `applicationContext`, validasi `isRecycled`/ukuran, pemulihan `prevBounds` di `try/finally`, serta test `appIconComputeCappedDimensionsHandlesIntrinsiclessAndOversizedIcons` di `SafetySanitizationTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): harden AppIconView recycled bitmap, intrinsicless icon sizing, and appContext` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-30 — Bound MacroScriptParser line allocation & harden SidebarToolsController screenshot/screenrecord/am-start checks
 - **Prioritas:** P1

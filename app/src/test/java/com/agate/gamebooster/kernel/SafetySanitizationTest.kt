@@ -2,6 +2,7 @@ package com.agate.gamebooster.kernel
 
 import com.agate.gamebooster.mapping.TouchOverlayManager
 import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.ui.components.computeCappedIconDimensions
 import com.agate.gamebooster.ui.components.snapToRange
 import com.agate.gamebooster.ui.screens.sidebar.computeSliderValue
 import org.junit.Assert.assertEquals
@@ -108,5 +109,13 @@ class SafetySanitizationTest {
         assertEquals(0.525f, computeSliderValue(100f, 200f, range), 0.0001f)
         assertEquals(1.0f, computeSliderValue(400f, 200f, range), 0.0001f)
         assertEquals(0.05f, computeSliderValue(-20f, 200f, range), 0.0001f)
+    }
+
+    @Test
+    fun appIconComputeCappedDimensionsHandlesIntrinsiclessAndOversizedIcons() {
+        assertEquals(128 to 128, computeCappedIconDimensions(-1, -1))
+        assertEquals(128 to 64, computeCappedIconDimensions(0, 64))
+        assertEquals(128 to 64, computeCappedIconDimensions(512, 256))
+        assertEquals(96 to 96, computeCappedIconDimensions(96, 96))
     }
 }
