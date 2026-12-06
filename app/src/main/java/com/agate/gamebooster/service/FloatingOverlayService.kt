@@ -54,6 +54,7 @@ import com.agate.gamebooster.ui.screens.SidebarControlState
 import com.agate.gamebooster.ui.screens.SidebarShortcutApp
 import com.agate.gamebooster.ui.theme.GameBoosterTheme
 import com.agate.gamebooster.ui.theme.ThemeManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +120,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     @Volatile
     private var boundGamePackage: String? = null
+
+    @Volatile
+    private var isOverlayInitialized = false
 
     private lateinit var touchInjector: TouchInjector
     private lateinit var touchEngine: TouchEngine
@@ -188,6 +192,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         controlState.value = controlState.value.copy(edgeSide = savedEdge)
 
         attachEdgeHandleWindow()
+        isOverlayInitialized = true
         reloadShortcutsAsync()
         loadInitialMappingProfileAsync()
         refreshLiveControlStateAsync()
@@ -205,6 +210,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!isOverlayInitialized) return START_NOT_STICKY
         val extraPkg = intent?.getStringExtra(EXTRA_GAME_PACKAGE)?.trim()?.takeIf { it.isNotEmpty() }
         if (extraPkg != null) {
             boundGamePackage = extraPkg
@@ -218,6 +224,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (!isOverlayInitialized) return
         repositionEdgeHandleForCurrentDisplay()
         touchOverlayManager.onConfigurationChanged()
     }
@@ -376,8 +383,19 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun expandSidebar() {
+        if (!isOverlayInitialized) return
         collapseJob?.cancel()
         collapseJob = null
+
+        if (!isDualPanelAttached && !attachDualPanelWindow()) {
+            edgeHandleView?.visibility = View.VISIBLE
+            telemetryCollector.stop()
+            if (::touchOverlayManager.isInitialized) {
+                touchOverlayManager.setSidebarExpanded(false)
+            }
+            isExpandedVisibleState.value = false
+            return
+        }
 
         if (::touchOverlayManager.isInitialized) {
             touchOverlayManager.setSidebarExpanded(true)
@@ -385,14 +403,14 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         edgeHandleView?.visibility = View.GONE
         telemetryCollector.start(intervalMs = 1000L)
         refreshLiveControlStateAsync()
-
-        if (!isDualPanelAttached) {
-            attachDualPanelWindow()
-        }
         isExpandedVisibleState.value = true
     }
 
     private fun collapseSidebar(afterCollapsed: (() -> Unit)? = null) {
+        if (!isOverlayInitialized) {
+            afterCollapsed?.invoke()
+            return
+        }
         if (!isDualPanelAttached && !isExpandedVisibleState.value) {
             afterCollapsed?.invoke()
             if (::touchOverlayManager.isInitialized) {
@@ -416,7 +434,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         }
     }
 
-    private fun attachDualPanelWindow() {
+    private fun attachDualPanelWindow(): Boolean {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -496,7 +514,6 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             }
         }
 
-        dualPanelComposeView = composePanel
         backInterceptWrapper.addView(
             composePanel,
             FrameLayout.LayoutParams(
@@ -505,13 +522,20 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             )
         )
 
-        try {
+        return try {
             windowManager.addView(backInterceptWrapper, params)
+            dualPanelComposeView = composePanel
             dualPanelContainer = backInterceptWrapper
             isDualPanelAttached = true
             backInterceptWrapper.requestFocus()
+            true
         } catch (e: Exception) {
+            composePanel.disposeComposition()
+            dualPanelComposeView = null
+            dualPanelContainer = null
+            isDualPanelAttached = false
             Log.e(TAG, "Failed attaching dual-panel overlay: ${e.message}")
+            false
         }
     }
 
@@ -541,6 +565,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun refreshLiveControlStateAsync() {
+        if (!isOverlayInitialized) return
         scope.launch(Dispatchers.IO) {
             val appCtx = this@FloatingOverlayService
             val activePkg = resolveActiveGamePackage(appCtx)
@@ -571,6 +596,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             val activeMapProf = mappingStore.activeProfile()
 
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) {
+                    return@withContext
+                }
                 brightnessFlow.value = toolsSnap.brightnessFraction
                 volumeFlow.value = toolsSnap.volumeFraction
                 controlState.value = controlState.value.copy(
@@ -597,6 +625,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun reloadShortcutsAsync() {
+        if (!isOverlayInitialized) return
         scope.launch(Dispatchers.IO) {
             val shortcuts = loadShortcutAppsSync()
             withContext(Dispatchers.Main) {
@@ -987,6 +1016,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun applyEdgeSideFromConfig() {
+        if (!isOverlayInitialized) return
         scope.launch(Dispatchers.Main) {
             val edge = GameConfigManager.getSidebarEdge(this@FloatingOverlayService)
             val isLeft = (edge != "right")
@@ -997,6 +1027,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun applyEdgeHandleThemeColors() {
+        if (!isOverlayInitialized) return
         scope.launch(Dispatchers.Main) {
             val colorScheme = ThemeManager.buildM3DarkColorScheme(
                 this@FloatingOverlayService,
@@ -1070,6 +1101,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     override fun onDestroy() {
+        isOverlayInitialized = false
         super.onDestroy()
         _isRunningFlow.value = false
         if (activeInstance === this) {
@@ -1118,19 +1150,37 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         if (pendingEditSave != null || shouldStopRecording || shouldRestoreCharging) {
             CoroutineScope(Dispatchers.IO).launch {
                 if (pendingEditSave != null) {
-                    JsonProfileManager.saveNodesToActiveProfile(
-                        appCtx,
-                        pendingEditSave.first,
-                        pendingEditSave.second,
-                        pendingEditSave.third.first,
-                        pendingEditSave.third.second
-                    )
+                    try {
+                        JsonProfileManager.saveNodesToActiveProfile(
+                            appCtx,
+                            pendingEditSave.first,
+                            pendingEditSave.second,
+                            pendingEditSave.third.first,
+                            pendingEditSave.third.second
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onDestroy profile save warning: ${e.message}")
+                    }
                 }
                 if (shouldStopRecording) {
-                    SidebarToolsController.stopScreenRecord(appCtx)
+                    try {
+                        SidebarToolsController.stopScreenRecord(appCtx)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onDestroy stopScreenRecord warning: ${e.message}")
+                    }
                 }
                 if (shouldRestoreCharging) {
-                    kernelTuner.power.restoreNormalCharging()
+                    try {
+                        kernelTuner.power.restoreNormalCharging()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onDestroy restoreNormalCharging warning: ${e.message}")
+                    }
                 }
             }
         }

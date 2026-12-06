@@ -31,14 +31,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ## ANTREAN TUGAS MALAM INI
 
-### [TODO] N-01 — Guard FloatingOverlayService initialization & overlay attach failures
+### [DONE] N-01 — Guard FloatingOverlayService initialization & overlay attach failures
 - **Prioritas:** P0
 - **Kategori:** Memory Leak | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
-- **Temuan & Rencana Perbaikan:** `onCreate()` dapat keluar lebih awal saat izin `SYSTEM_ALERT_WINDOW` belum ada sehingga `lateinit` property belum diinisialisasi namun `onStartCommand`/`onConfigurationChanged`/helper dapat mengaksesnya. Selain itu `attachDualPanelWindow()` gagal melepas `ComposeView` saat `windowManager.addView` gagal dan meninggalkan `edgeHandleView` tersembunyi, serta korutin cleanup `onDestroy()` tidak menangkis exception non-pembatalan. Tambahkan guard `isOverlayInitialized`, ubah `attachDualPanelWindow()` mengembalikan `Boolean` dengan cleanup `disposeComposition()` bila gagal, perbaiki fallback `expandSidebar()`, dan amankan cleanup `onDestroy()`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `onCreate()` dapat keluar lebih awal saat izin `SYSTEM_ALERT_WINDOW` belum ada sehingga `lateinit` property belum diinisialisasi namun `onStartCommand`/`onConfigurationChanged`/helper dapat mengaksesnya. Selain itu `attachDualPanelWindow()` gagal melepas `ComposeView` saat `windowManager.addView` gagal dan meninggalkan `edgeHandleView` tersembunyi, serta korutin cleanup `onDestroy()` tidak menangkis exception non-pembatalan. Ditambahkan guard `isOverlayInitialized`, ubah `attachDualPanelWindow()` mengembalikan `Boolean` dengan cleanup `disposeComposition()` bila gagal, fallback `expandSidebar()`, serta pengamanan `CancellationException` dan `Exception` pada cleanup `onDestroy()`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): guard FloatingOverlayService init lifecycle and overlay attach failures` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-02 — Serialize GameDetectorService session transitions & harden watchdog
 - **Prioritas:** P0
