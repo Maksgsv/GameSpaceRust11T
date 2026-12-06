@@ -46,6 +46,10 @@ object UsageMonitorHelper {
             if (!force && lastSetupUptimeMs >= 0L && (now - lastSetupUptimeMs) < SETUP_DEBOUNCE_MS) {
                 return
             }
+            if (!RootManager.isRootGranted()) {
+                Log.w(TAG, "Skipping permission setup: root not granted yet")
+                return
+            }
 
             val pkg = context?.packageName ?: "com.agate.gamebooster"
             val qPkg = RootManager.quoteShellArg(pkg)
@@ -78,16 +82,22 @@ object UsageMonitorHelper {
                         ;;
                 esac
 
-                cmd appops set $qPkg GET_USAGE_STATS allow 2>/dev/null
-                cmd appops set $qPkg SYSTEM_ALERT_WINDOW allow 2>/dev/null
-                cmd appops set $qPkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null
-                dumpsys deviceidle whitelist +$qPkg >/dev/null 2>&1
-                pm grant $qPkg android.permission.POST_NOTIFICATIONS 2>/dev/null
+                CORE_OK=0
+                cmd appops set $qPkg GET_USAGE_STATS allow 2>/dev/null || CORE_OK=1
+                cmd appops set $qPkg SYSTEM_ALERT_WINDOW allow 2>/dev/null || CORE_OK=1
+                cmd appops set $qPkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null || true
+                dumpsys deviceidle whitelist +$qPkg >/dev/null 2>&1 || true
+                pm grant $qPkg android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+                [ "${'$'}CORE_OK" -eq 0 ]
             """.trimIndent()
 
-            RootManager.execute(cmds)
-            lastSetupUptimeMs = SystemClock.uptimeMillis()
-            Log.i(TAG, "UsageStats/overlay permissions enforced cleanly; legacy Accessibility watchdog removed")
+            val ok = RootManager.execute(cmds)
+            if (ok) {
+                lastSetupUptimeMs = SystemClock.uptimeMillis()
+                Log.i(TAG, "UsageStats/overlay permissions enforced cleanly; legacy Accessibility watchdog removed")
+            } else {
+                Log.w(TAG, "UsageStats/overlay permission setup failed; retry remains unlocked")
+            }
         }
     }
 }

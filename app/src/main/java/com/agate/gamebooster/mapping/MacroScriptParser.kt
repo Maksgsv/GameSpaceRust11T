@@ -43,6 +43,9 @@ data class MacroVisualOverlay(
 
 object MacroScriptParser {
 
+    const val MAX_SCRIPT_LINES = 500
+    const val MAX_LOOP_COUNT = 1000
+
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     private fun parseFiniteFloat(token: String?): Float? =
@@ -66,7 +69,13 @@ object MacroScriptParser {
             else -> pressTop
         }
 
-        val lines = script.lines()
+        val allLines = script.lines()
+        val lines = if (allLines.size > MAX_SCRIPT_LINES) {
+            errors.add("Script exceeds maximum of $MAX_SCRIPT_LINES lines (truncated)")
+            allLines.take(MAX_SCRIPT_LINES)
+        } else {
+            allLines
+        }
         for ((rawIdx, rawLine) in lines.withIndex()) {
             val lineNo = rawIdx + 1
             val stripped = rawLine.substringBefore('#').trim()
@@ -120,8 +129,8 @@ object MacroScriptParser {
                     val count = parts.getOrNull(1)?.toIntOrNull()
                     if (activeLoopCount != null) {
                         errors.add("Line $lineNo: nested loops are not supported")
-                    } else if (parts.size != 2 || count == null || count == 0 || count < -2) {
-                        errors.add("Line $lineNo: loop count must be >= 1, -1 (hold), or -2 (hold-finish)")
+                    } else if (parts.size != 2 || count == null || count == 0 || count < -2 || count > MAX_LOOP_COUNT) {
+                        errors.add("Line $lineNo: loop count must be 1..$MAX_LOOP_COUNT, -1 (hold), or -2 (hold-finish)")
                     } else {
                         activeLoopCount = count
                         loopBuffer.clear()

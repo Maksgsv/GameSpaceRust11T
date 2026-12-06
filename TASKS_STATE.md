@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `874baf2 fix(nightly): guard TouchEngine post-destroy calls, nested hold loops, and swipe steps`
+- **Commit Terakhir:** `ca9dd3c fix(nightly): fix UinputTouchInjector listener leak/overflow and empty profile/ID guards`
 
 ---
 
@@ -192,14 +192,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): fix UinputTouchInjector listener leak/overflow and empty profile/ID guards` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-18 — Fix UsageMonitorHelper failed-root retry debounce & cap MacroScriptParser loop/line bounds
+### [DONE] N-18 — Fix UsageMonitorHelper failed-root retry debounce & cap MacroScriptParser loop/line bounds
 - **Prioritas:** P1
 - **Kategori:** Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/root/UsageMonitorHelper.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MacroScriptParser.kt`, `app/src/test/java/com/agate/gamebooster/mapping/MacroScriptParserTest.kt`
 - **Temuan & Rencana Perbaikan:** `UsageMonitorHelper.ensurePermissionsAndCleanLegacy()` tetap menyetel timestamp debounce `60 detik` meski root belum tersedia atau eksekusi shell gagal sehingga pemanggilan berikutnya terblokir; serta `MacroScriptParser.parse()` menerima jumlah baris tak terbatas dan `loop <count>` sangat besar tanpa batas wajar. Hanya perbarui debounce saat root aktif & eksekusi sukses, batasi `MAX_SCRIPT_LINES = 500` & `MAX_LOOP_COUNT = 1000`, serta tambah unit test di `MacroScriptParserTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): fix UsageMonitorHelper retry debounce and cap MacroScriptParser bounds` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
