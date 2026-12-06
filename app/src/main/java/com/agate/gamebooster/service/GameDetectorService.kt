@@ -89,6 +89,64 @@ internal class SessionTransitionCoordinator {
     }
 }
 
+internal enum class ThermalSafetyDecision {
+    NONE,
+    TRIP_HOT,
+    TRIP_UNREADABLE
+}
+
+internal class ThermalSafetyTracker(
+    private val hotLimit: Int = 2,
+    private val unreadableLimit: Int = 3
+) {
+    @Volatile
+    var consecutiveHotReadings: Int = 0
+        private set
+
+    @Volatile
+    var consecutiveUnreadableReadings: Int = 0
+        private set
+
+    fun reset() {
+        consecutiveHotReadings = 0
+        consecutiveUnreadableReadings = 0
+    }
+
+    fun recordReading(
+        batTempC: Float,
+        maxSocTempC: Float,
+        batThreshC: Float,
+        socThreshC: Float
+    ): ThermalSafetyDecision {
+        val isBatHot = GameDetectorService.isThermalThresholdExceeded(batTempC, batThreshC)
+        val isSocHot = GameDetectorService.isThermalThresholdExceeded(maxSocTempC, socThreshC)
+        if (isBatHot || isSocHot) {
+            consecutiveUnreadableReadings = 0
+            consecutiveHotReadings++
+            return if (consecutiveHotReadings >= hotLimit) {
+                ThermalSafetyDecision.TRIP_HOT
+            } else {
+                ThermalSafetyDecision.NONE
+            }
+        }
+
+        val hasAnyValidTemp = GameDetectorService.isThermalReadingValid(batTempC) ||
+            GameDetectorService.isThermalReadingValid(maxSocTempC)
+        if (!hasAnyValidTemp) {
+            consecutiveHotReadings = 0
+            consecutiveUnreadableReadings++
+            return if (consecutiveUnreadableReadings >= unreadableLimit) {
+                ThermalSafetyDecision.TRIP_UNREADABLE
+            } else {
+                ThermalSafetyDecision.NONE
+            }
+        }
+
+        reset()
+        return ThermalSafetyDecision.NONE
+    }
+}
+
 class GameDetectorService : Service() {
 
     private val kernelTuner = KernelTuner()
@@ -118,8 +176,8 @@ class GameDetectorService : Service() {
     @Volatile
     private var isThermalBypassTripped = false
 
-    @Volatile
-    private var consecutiveHotReadings = 0
+    private val thermalSafetyTracker = ThermalSafetyTracker()
+    private val orientationHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var lastEventTimestampMs: Long = 0L
@@ -264,7 +322,11 @@ class GameDetectorService : Service() {
 
         fun stopMonitoring(context: Context) {
             if (isRunning) {
-                context.stopService(Intent(context, GameDetectorService::class.java))
+                try {
+                    context.stopService(Intent(context, GameDetectorService::class.java))
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to stop GameDetectorService: ${e.message}")
+                }
             }
         }
 
@@ -753,7 +815,7 @@ class GameDetectorService : Service() {
             val wasManualOnly = (manualSessionPackage != null) && !GameConfigManager.isAutoDetectEnabled(applicationContext)
             manualSessionPackage = null
 
-            stopService(Intent(this, FloatingOverlayService::class.java))
+            stopOverlayServiceSafely()
 
             val appCtx = applicationContext
             withContext(Dispatchers.IO) {
@@ -767,10 +829,28 @@ class GameDetectorService : Service() {
         }
     }
 
+    private fun stopOverlayServiceSafely() {
+        try {
+            stopService(Intent(this, FloatingOverlayService::class.java))
+        } catch (e: Exception) {
+            Log.w(TAG, "stopOverlayServiceSafely warning: ${e.message}")
+        }
+    }
+
+    private fun revertBypassTuningForSafety(appCtx: Context, restoreCharging: Boolean) {
+        kernelTuner.thermal.restoreThermalDefaults(appCtx)
+        kernelTuner.cpuPpm.restoreDefaultGovernor(appCtx)
+        RustEngineBridge.execCliArgs("fpsgo", "restore", context = appCtx)
+        if (restoreCharging) {
+            kernelTuner.power.restoreNormalCharging()
+        }
+        isThermalBypassTripped = true
+    }
+
     private fun startSafetyNetWatchdog() {
         safetyNetJob?.cancel()
         isThermalBypassTripped = false
-        consecutiveHotReadings = 0
+        thermalSafetyTracker.reset()
 
         val appCtx = applicationContext
         val myPid = Process.myPid()
@@ -827,38 +907,48 @@ class GameDetectorService : Service() {
                         }
 
                         val isBatHot = isThermalThresholdExceeded(batTempC, batThreshC)
-                        val isSocHot = isThermalThresholdExceeded(maxSocTempC, socThreshC)
+                        val safeBatLog = (if (batTempC.isFinite()) batTempC else 0.0f).coerceAtLeast(0.0f)
+                        val safeSocLog = (if (maxSocTempC.isFinite()) maxSocTempC else 0.0f).coerceAtLeast(0.0f)
 
-                        if (isBatHot || isSocHot) {
-                            consecutiveHotReadings++
-                            val safeBatLog = (if (batTempC.isFinite()) batTempC else 0.0f).coerceAtLeast(0.0f)
-                            val safeSocLog = (if (maxSocTempC.isFinite()) maxSocTempC else 0.0f).coerceAtLeast(0.0f)
-                            Log.w(
-                                TAG,
-                                String.format(
-                                    Locale.US,
-                                    "High temperature reading #%d: Bat=%.1f°C, SoC=%.1f°C",
-                                    consecutiveHotReadings,
-                                    safeBatLog,
-                                    safeSocLog
+                        when (thermalSafetyTracker.recordReading(batTempC, maxSocTempC, batThreshC, socThreshC)) {
+                            ThermalSafetyDecision.TRIP_HOT -> {
+                                Log.w(
+                                    TAG,
+                                    String.format(
+                                        Locale.US,
+                                        "Thermal Safety Net TRIPPED (#%d): Bat=%.1f°C, SoC=%.1f°C. Restoring stock limits.",
+                                        thermalSafetyTracker.consecutiveHotReadings,
+                                        safeBatLog,
+                                        safeSocLog
+                                    )
                                 )
-                            )
-                            if (consecutiveHotReadings >= 2) {
-                                Log.w(TAG, "Thermal Safety Net TRIPPED! Reverting thermal daemons, frequency locks, and FPSGO.")
-                                kernelTuner.thermal.restoreThermalDefaults(appCtx)
-                                kernelTuner.cpuPpm.restoreDefaultGovernor(appCtx)
-                                RustEngineBridge.execCliArgs("fpsgo", "restore", context = appCtx)
-                                if (isBatHot) {
-                                    kernelTuner.power.restoreNormalCharging()
-                                }
-                                isThermalBypassTripped = true
+                                revertBypassTuningForSafety(appCtx, restoreCharging = isBatHot)
                                 val peakC = maxOf(safeBatLog, safeSocLog).toInt()
                                 withContext(Dispatchers.Main) {
                                     showThermalSafetyNotification(peakC)
                                 }
                             }
-                        } else {
-                            consecutiveHotReadings = 0
+                            ThermalSafetyDecision.TRIP_UNREADABLE -> {
+                                Log.w(
+                                    TAG,
+                                    "Thermal Safety Net TRIPPED (fail-closed): sensors unreadable for ${thermalSafetyTracker.consecutiveUnreadableReadings} consecutive readings; restoring stock limits."
+                                )
+                                revertBypassTuningForSafety(appCtx, restoreCharging = true)
+                            }
+                            ThermalSafetyDecision.NONE -> {
+                                if (thermalSafetyTracker.consecutiveHotReadings > 0) {
+                                    Log.w(
+                                        TAG,
+                                        String.format(
+                                            Locale.US,
+                                            "High temperature reading #%d: Bat=%.1f°C, SoC=%.1f°C",
+                                            thermalSafetyTracker.consecutiveHotReadings,
+                                            safeBatLog,
+                                            safeSocLog
+                                        )
+                                    )
+                                }
+                            }
                         }
                     }
                 } catch (ce: CancellationException) {
@@ -891,7 +981,7 @@ class GameDetectorService : Service() {
         if (isDisplayListenerRegistered) return
         val dm = displayManager ?: (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)
             ?.also { displayManager = it } ?: return
-        dm.registerDisplayListener(displayListener, Handler(Looper.getMainLooper()))
+        dm.registerDisplayListener(displayListener, orientationHandler)
         isDisplayListenerRegistered = true
     }
 
@@ -905,6 +995,7 @@ class GameDetectorService : Service() {
             } catch (_: Exception) {}
             isDisplayListenerRegistered = false
         }
+        orientationHandler.removeCallbacksAndMessages(null)
     }
 
     private fun syncPanelOrientationDebounced(force: Boolean = false, delayMs: Long = 150L) {
@@ -942,7 +1033,7 @@ class GameDetectorService : Service() {
         screenWakeSignal.close()
         serviceScope.cancel()
         GyroBoostController.stopGameSession()
-        stopService(Intent(this, FloatingOverlayService::class.java))
+        stopOverlayServiceSafely()
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 GameConfigManager.clearActiveSession(appCtx)

@@ -337,14 +337,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): fix RustEngineBridge shell grouping, fail-closed PowerController, and refresh rate validation` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-33 — Harden GameDetectorService thermal safety net fail-closed on blind sensors, reuse orientationHandler & guard stopService
+### [DONE] N-33 — Harden GameDetectorService thermal safety net fail-closed on blind sensors, reuse orientationHandler & guard stopService
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management | Memory Leak
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorParserTest.kt`
-- **Temuan & Rencana Perbaikan:** `startSafetyNetWatchdog()` me-reset counter panas jika kedua sensor suhu terbaca invalid/NaN berulang kali sehingga thermal bypass tetap aktif dalam kondisi buta sensor; `startOrientationSync()` mengalokasikan `Handler(Looper.getMainLooper())` baru tanpa pembersihan; dan panggilan `stopService()` belum dilindungi `try/catch`. Ditambahkan `ThermalSafetyTracker` (trip setelah 2 pembacaan panas atau 3 pembacaan buta berturut-turut), field `orientationHandler` + `removeCallbacksAndMessages(null)`, guard `stopService`, serta test di `GameDetectorParserTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `startSafetyNetWatchdog()` me-reset counter panas jika kedua sensor suhu terbaca invalid/NaN berulang kali sehingga thermal bypass tetap aktif dalam kondisi buta sensor; `startOrientationSync()` mengalokasikan `Handler(Looper.getMainLooper())` baru tanpa pembersihan; dan panggilan `stopService()` belum dilindungi `try/catch`. Ditambahkan `ThermalSafetyTracker` (trip setelah 2 pembacaan panas atau 3 pembacaan buta berturut-turut), field `orientationHandler` + `removeCallbacksAndMessages(null)`, guard `stopService` via `stopOverlayServiceSafely`, serta test `thermalSafetyTrackerTripsOnTwoHotReadingsAndThreeBlindReadings` di `GameDetectorParserTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): fail-closed GameDetectorService thermal safety on blind sensors and clean orientation handler` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-34 — Fix FloatingOverlayService premature markTuningApplied, bypass error state recovery, appContext & NaN slider flow guards
 - **Prioritas:** P1
