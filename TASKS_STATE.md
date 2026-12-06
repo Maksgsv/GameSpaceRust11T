@@ -212,14 +212,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): harden Rust watchdog heartbeat/PID, CLI restore snapshot, and touch snapshot retention` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (6 + 21 = 27 passed) -> EXIT 0
 
-### [TODO] N-20 — Enforce fail-closed charge-stop safety in PowerController & verify guard PID before root kill in RustEngineBridge
+### [DONE] N-20 — Enforce fail-closed charge-stop safety in PowerController & verify guard PID before root kill in RustEngineBridge
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/PowerController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/RustEngineBridge.kt`, `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
-- **Temuan & Rencana Perbaikan:** `PowerController.checkAndEnforceFloor()` hanya mengecek `batNative in 0..100` pada jalur JNI tanpa memastikan `batTempNative` valid, serta jalur CLI fallback tidak fail-closed saat kapasitas atau suhu baterai tak terbaca ketika `chargeStop == true`. `RustEngineBridge.startGuardDaemon()` membunuh `OLD_PID` dari `guard.pid` secara buta tanpa verifikasi cmdline proses, dan `KernelTuner.applyExtremeMode()` memanggil `markTuningApplied()` sebelum `apply-json` berhasil serta belum menyaring refresh rate selain 60/90/120. Tambahkan `shouldTripChargeStopFailClosed`, `buildStopOldGuardPidSnippet`, sanitasi refresh rate, dan unit test baru.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `PowerController.checkAndEnforceFloor()` hanya mengecek `batNative in 0..100` pada jalur JNI tanpa memastikan `batTempNative` valid, serta jalur CLI fallback tidak fail-closed saat kapasitas atau suhu baterai tak terbaca ketika `chargeStop == true`. `RustEngineBridge.startGuardDaemon()` membunuh `OLD_PID` dari `guard.pid` secara buta tanpa verifikasi cmdline proses, dan `KernelTuner.applyExtremeMode()` memanggil `markTuningApplied()` sebelum `apply-json` berhasil serta belum menyaring refresh rate selain 60/90/120. Ditambahkan `shouldTripChargeStopFailClosed`, `buildStopOldGuardPidSnippet`, sanitasi refresh rate, dan 2 unit test baru di `SafetySanitizationTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): enforce fail-closed PowerController safety and verified guard PID kill` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-21 — Fix GameDetectorService multi-line `dumpsys` truncation & clock-skew freeze, and fix TelemetryCollector POSIX ERE regex + cross-game FPS state reset
 - **Prioritas:** P0

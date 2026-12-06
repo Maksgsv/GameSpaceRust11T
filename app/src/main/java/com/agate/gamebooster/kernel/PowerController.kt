@@ -59,10 +59,9 @@ class PowerController {
         if (!directJniBlockedBySelinux && GameSpaceNative.isLoaded) {
             val batNative = GameSpaceNative.nativeReadBatteryCapacity()
             val batTempNative = GameSpaceNative.nativeReadBatteryTemp()
-            if (batNative in 0..100) {
+            if (batNative in 0..100 && batTempNative.isFinite() && batTempNative > 0.0f) {
                 val tripped = GameSpaceNative.nativeTickSafetyMonitor(safeFloor, safeBatMax)
-                val overTemp = batTempNative.isFinite() && batTempNative > 0.0f && batTempNative >= safeBatMax
-                if (tripped || ((batNative <= safeFloor || overTemp) && isBypassActive())) {
+                if (tripped || shouldTripChargeStopFailClosed(isBypassActive(), batNative, batTempNative, safeFloor, safeBatMax)) {
                     restoreNormalCharging()
                     return true
                 }
@@ -74,9 +73,7 @@ class PowerController {
         val cap = status.optInt("batteryPct", -1)
         val batTempC = status.optDouble("batTempC", -1.0).toFloat()
         val stopActive = status.optBoolean("chargeStop", false)
-        val lowCap = cap in 0..safeFloor
-        val hotBat = batTempC.isFinite() && batTempC > 0.0f && batTempC >= safeBatMax
-        if (stopActive && (lowCap || hotBat)) {
+        if (shouldTripChargeStopFailClosed(stopActive, cap, batTempC, safeFloor, safeBatMax)) {
             restoreNormalCharging()
             return true
         }
@@ -105,6 +102,21 @@ class PowerController {
 
         internal fun sanitizeMaxBatteryTempC(maxBatteryTempC: Float): Float {
             return if (maxBatteryTempC.isFinite()) maxBatteryTempC.coerceIn(45.0f, 55.0f) else 48.0f
+        }
+
+        internal fun shouldTripChargeStopFailClosed(
+            stopActive: Boolean,
+            batteryPct: Int,
+            batTempC: Float,
+            floor: Int,
+            maxBatteryTempC: Float
+        ): Boolean {
+            if (!stopActive) return false
+            val safeFloor = floor.coerceIn(10, 50)
+            val safeBatMax = sanitizeMaxBatteryTempC(maxBatteryTempC)
+            val capInvalidOrLow = batteryPct !in 0..100 || batteryPct <= safeFloor
+            val tempInvalidOrHot = !batTempC.isFinite() || batTempC <= 0.0f || batTempC >= safeBatMax
+            return capInvalidOrLow || tempInvalidOrHot
         }
     }
 }

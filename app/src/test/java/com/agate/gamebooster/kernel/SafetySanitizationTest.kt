@@ -2,6 +2,8 @@ package com.agate.gamebooster.kernel
 
 import com.agate.gamebooster.model.GameConfigManager
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SafetySanitizationTest {
@@ -43,5 +45,28 @@ class SafetySanitizationTest {
             0L,
             TelemetryAndBackgroundController.parseMemAvailableMb(sequenceOf("MemTotal: 1000 kB", "MemAvailable: bad"))
         )
+    }
+
+    @Test
+    fun powerControllerFailClosedTripsOnMissingOrOutOfBoundsReadingsWhenActive() {
+        assertFalse(PowerController.shouldTripChargeStopFailClosed(false, -1, Float.NaN, 20, 48.0f))
+        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, -1, 35.0f, 20, 48.0f))
+        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 105, 35.0f, 20, 48.0f))
+        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 20, 35.0f, 20, 48.0f))
+        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 60, Float.NaN, 20, 48.0f))
+        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 60, 0.0f, 20, 48.0f))
+        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 60, 48.0f, 20, 48.0f))
+        assertFalse(PowerController.shouldTripChargeStopFailClosed(true, 60, 42.5f, 20, 48.0f))
+    }
+
+    @Test
+    fun rustEngineBridgeGuardStopSnippetVerifiesNumericPidAndCmdline() {
+        val snippet = RustEngineBridge.buildStopOldGuardPidSnippet("/data/adb/agate")
+        assertTrue(snippet.contains("'/data/adb/agate/guard.pid'"))
+        assertTrue(snippet.contains("''|*[!0-9]*"))
+        assertTrue(snippet.contains("-gt 1"))
+        assertTrue(snippet.contains("/proc/\$OLD_PID/cmdline"))
+        assertTrue(snippet.contains("*gamespace_cli*guard-daemon*"))
+        assertTrue(snippet.contains("kill -TERM"))
     }
 }
