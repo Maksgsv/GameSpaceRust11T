@@ -19,7 +19,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 class TouchEngine(
@@ -42,6 +41,7 @@ class TouchEngine(
     private val slotLock = Any()
     private val slotInUse = BooleanArray(injector.maxSlots.coerceIn(1, 10)) { false }
     private val slotGeneration = AtomicLong(0L)
+    private val isDestroyed = AtomicBoolean(false)
 
     private val activePressJobs = ConcurrentHashMap<String, Job>()
     private val activeReleaseJobs = ConcurrentHashMap<String, Job>()
@@ -62,12 +62,14 @@ class TouchEngine(
     }
 
     fun prepareAsync() {
+        if (isDestroyed.get()) return
         engineScope.launch(ioDispatcher) {
             injector.prepare()
         }
     }
 
     fun pauseInjection() {
+        if (isDestroyed.get()) return
         cancelAll()
         engineScope.launch(ioDispatcher) {
             injector.shutdown()
@@ -75,6 +77,7 @@ class TouchEngine(
     }
 
     fun onTriggerTouch(node: MappingNodeConfig, actionMasked: Int) {
+        if (isDestroyed.get()) return
         when (actionMasked) {
             MotionEvent.ACTION_DOWN -> handleTriggerDown(node)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handleTriggerRelease(node)
@@ -204,8 +207,10 @@ class TouchEngine(
         }
     }
 
-    private fun hasImmediateHoldLoop(ops: List<MacroOp>): Boolean {
-        return ops.any { it is MacroOp.Loop && it.count == -1 }
+    internal fun hasImmediateHoldLoop(ops: List<MacroOp>): Boolean {
+        return ops.any { op ->
+            op is MacroOp.Loop && (op.count == -1 || hasImmediateHoldLoop(op.body))
+        }
     }
 
     private suspend fun runMacroOps(ops: List<MacroOp>, heldFlag: AtomicBoolean): Boolean {
@@ -323,7 +328,7 @@ class TouchEngine(
         y2: Float,
         durationMs: Long
     ) {
-        val steps = max(4, (durationMs / SWIPE_FRAME_INTERVAL_MS).toInt())
+        val steps = (durationMs / SWIPE_FRAME_INTERVAL_MS).toInt().coerceIn(4, 500)
         val stepDelay = (durationMs.toFloat() / steps.toFloat()).roundToInt().toLong().coerceAtLeast(4L)
 
         withContext(ioDispatcher) {
@@ -413,7 +418,9 @@ class TouchEngine(
     }
 
     fun cancelAll() {
+        if (isDestroyed.get()) return
         heldFlags.values.forEach { it.set(false) }
+        heldFlags.clear()
         activePressJobs.keys.toList().forEach { id -> activePressJobs.remove(id)?.cancel() }
         activeReleaseJobs.keys.toList().forEach { id -> activeReleaseJobs.remove(id)?.cancel() }
         heldRemapSlots.clear()
@@ -427,10 +434,13 @@ class TouchEngine(
     }
 
     fun destroy() {
+        if (!isDestroyed.compareAndSet(false, true)) return
         heldFlags.values.forEach { it.set(false) }
+        heldFlags.clear()
         activePressJobs.keys.toList().forEach { id -> activePressJobs.remove(id)?.cancel() }
         activeReleaseJobs.keys.toList().forEach { id -> activeReleaseJobs.remove(id)?.cancel() }
         heldRemapSlots.clear()
+        orderIndices.clear()
         macroProgramCache.clear()
         synchronized(slotLock) {
             slotGeneration.incrementAndGet()

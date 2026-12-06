@@ -2,6 +2,7 @@ package com.agate.gamebooster.mapping
 
 import android.view.MotionEvent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
@@ -157,6 +158,49 @@ class TouchEngineTest {
             assertTrue(injector.events.any { it.endsWith(":0:0") })
             engine.onTriggerTouch(node, MotionEvent.ACTION_UP)
             assertTrue(waitUntil { injector.events.any { it.startsWith("UP:") } })
+        } finally {
+            engine.destroy()
+        }
+    }
+
+    @Test
+    fun ignoresTouchEventsAfterDestroy() {
+        val injector = RecordingInjector()
+        val engine = TouchEngine(
+            injector = injector,
+            screenBoundsProvider = { 2400 to 1080 }
+        )
+        engine.destroy()
+        assertTrue(waitUntil { injector.events.contains("SHUTDOWN") })
+
+        val node = MappingNodeConfig(
+            id = "dead1",
+            mode = ActionMode.TOUCH_REMAP,
+            targets = listOf(TargetPoint(x = 0.5f, y = 0.5f))
+        )
+        engine.onTriggerTouch(node, MotionEvent.ACTION_DOWN)
+        engine.cancelAll()
+        Thread.sleep(60L)
+        assertTrue(injector.events.none { it.startsWith("DOWN:") || it == "RELEASE_ALL" })
+    }
+
+    @Test
+    fun hasImmediateHoldLoopDetectsTopLevelAndNestedHoldLoops() {
+        val injector = RecordingInjector()
+        val engine = TouchEngine(
+            injector = injector,
+            screenBoundsProvider = { 1000 to 1000 }
+        )
+        try {
+            val clickOp = MacroOp.Click(100f, 100f)
+            assertTrue(engine.hasImmediateHoldLoop(listOf(MacroOp.Loop(-1, listOf(clickOp)))))
+            assertTrue(
+                engine.hasImmediateHoldLoop(
+                    listOf(MacroOp.Loop(2, listOf(MacroOp.Loop(-1, listOf(clickOp)))))
+                )
+            )
+            assertFalse(engine.hasImmediateHoldLoop(listOf(MacroOp.Loop(2, listOf(clickOp)))))
+            assertFalse(engine.hasImmediateHoldLoop(listOf(MacroOp.Loop(-2, listOf(clickOp)))))
         } finally {
             engine.destroy()
         }

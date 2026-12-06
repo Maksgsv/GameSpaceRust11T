@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `0365362 fix(nightly): harden GameDetectorService thermal NaN guard, monitor loop, and exitJob`
+- **Commit Terakhir:** `dc8e7c4 fix(nightly): serialize FloatingOverlayService jobs, fix stuck RAM clean, and add destroy guards`
 
 ---
 
@@ -174,14 +174,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): serialize FloatingOverlayService jobs, fix stuck RAM clean, and add destroy guards` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-16 — Guard TouchEngine post-destroy calls, nested hold loops & swipe step bounds
+### [DONE] N-16 — Guard TouchEngine post-destroy calls, nested hold loops & swipe step bounds
 - **Prioritas:** P1
 - **Kategori:** State Management | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchEngine.kt`, `app/src/test/java/com/agate/gamebooster/mapping/TouchEngineTest.kt`
-- **Temuan & Rencana Perbaikan:** `TouchEngine` tidak memiliki flag `isDestroyed` sehingga `prepareAsync`/`pauseInjection`/`onTriggerTouch`/`cancelAll` setelah `destroy()` tetap bisa menjadwalkan job atau menyentuh injector yang sudah mati; `hasImmediateHoldLoop` hanya memeriksa level teratas tanpa rekursi ke loop bersarang; `destroy()` tidak membersihkan `heldFlags`/`orderIndices`; dan `executeRawSwipeOnSlot` belum membatasi batas atas `steps`. Tambahkan `AtomicBoolean isDestroyed`, rekursi `hasImmediateHoldLoop`, cleanup map lengkap, batas `steps.coerceIn(4, 500)`, serta 2 unit test di `TouchEngineTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `TouchEngine` tidak memiliki flag `isDestroyed` sehingga `prepareAsync`/`pauseInjection`/`onTriggerTouch`/`cancelAll` setelah `destroy()` tetap bisa menjadwalkan job atau menyentuh injector yang sudah mati; `hasImmediateHoldLoop` hanya memeriksa level teratas tanpa rekursi ke loop bersarang; `destroy()` tidak membersihkan `heldFlags`/`orderIndices`; dan `executeRawSwipeOnSlot` belum membatasi batas atas `steps`. Ditambahkan `AtomicBoolean isDestroyed` + idempoten `destroy()`, rekursi `hasImmediateHoldLoop`, cleanup `heldFlags`/`orderIndices`, batas `steps.coerceIn(4, 500)`, serta 2 unit test baru di `TouchEngineTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): guard TouchEngine post-destroy calls, nested hold loops, and swipe steps` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-17 — Fix UinputTouchInjector listener leak/overflow & empty profile/ID guards
 - **Prioritas:** P1
