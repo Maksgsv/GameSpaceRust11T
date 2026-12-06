@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; lanjut audit Wave 2 karena waktu `02:04 WIB < 05:00 WIB`)
+- **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; Wave 2 aktif 6 item: `N-07` s.d. `N-12`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `78c33a7 fix(nightly): isolate TelemetryCollector per-run state and harden polling loop`
+- **Commit Terakhir:** `a0fde95 chore(nightly): record wave 1 verification summary`
 
 ---
 
@@ -85,6 +85,64 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): isolate TelemetryCollector per-run state and harden polling loop` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
+---
+
+### Wave 2 (Antrean Aktif)
+
+### [TODO] N-07 — Harden Rust power fail-closed safety, atomic state persistence & uinput EINTR/OOM guards
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management
+- **Stack:** Rust
+- **Target File:** `src/kernel/io.rs`, `src/kernel/power.rs`, `src/kernel/display.rs`, `src/kernel/snapshot.rs`, `src/kernel/touch.rs`, `src/guard/daemon.rs`, `src/kernel/uinput.rs`, `tests/kernel_tests.rs`
+- **Temuan & Rencana Perbaikan:** `PowerController::tick_safety_monitor()` gagal fail-closed ketika kapasitas baterai tak terbaca saat charge-stop aktif; penulisan file state (`baseline.json`, `revert_emergency.sh`, `touch_snapshot.json`, `thermal_zones.cache`, `battery_floor.tripped`, `guard.*`, baseline display) memakai `fs::write` non-atomik; `DisplayController::restore_default_refresh_rate()` berhenti dini pada `?`; serta `uinput` daemon memperlakukan `EINTR` sebagai EOF dan membiarkan `stdin_buf` tumbuh tanpa batas. Tambahkan `write_atomic_secure`, `ChargeStopSafetyAction` / `evaluate_charge_stop_safety`, best-effort full restore display, guard `EINTR`/`MAX_STDIN_LINE_BYTES`, dan unit test baru di `tests/kernel_tests.rs`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-08 — Move startup root binary init off Main thread & harden Activity root callback
+- **Prioritas:** P0
+- **Kategori:** UI/FPS | Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/main/java/com/agate/gamebooster/GameBoosterApp.kt`, `app/src/main/java/com/agate/gamebooster/ui/MainActivity.kt`
+- **Temuan & Rencana Perbaikan:** `KernelTuner.setAppContext()` memanggil `RustEngineBridge.ensureBinariesReady()` yang menjalankan I/O JNI + root shell blocking di Main thread saat startup `GameBoosterApp.onCreate()`. Selain itu callback `requestRootAsync` di `MainActivity` tidak mengecek lifecycle (`!isFinishing && !isDestroyed`) maupun memakai `applicationContext`, dan korutin `onRootAvailable` / `appScope` tidak menjaga `CancellationException`/exception startup. Pindahkan `ensureBinariesReady()` ke korutin `Dispatchers.IO` pada `GameBoosterApp`, bersihkan `setAppContext()`, dan amankan callback serta exception di `MainActivity`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-09 — Fix GyroBoostController HandlerThread leak, visibility & post-unlock ghost Hz
+- **Prioritas:** P0
+- **Kategori:** Memory Leak | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/GyroBoostController.kt`, `app/src/test/java/com/agate/gamebooster/kernel/GyroRateEstimatorTest.kt`
+- **Temuan & Rencana Perbaikan:** Callback `SensorEventListener` singleton berbagi state `windowStartNs`/`sampleCount` tanpa sinkronisasi terhadap `unregisterListenerLocked()`, sehingga event yang telat datang setelah unlock atau register ulang dapat menimpa `_measuredHz` kembali menjadi nilai lama/ghost Hz, serta `registerListener` belum diproteksi `try/catch` atau pembersihan handler callback saat gagal/unregister. Pisahkan logika estimasi ke `GyroRateEstimator`, tambahkan generation token `@Volatile activeGeneration` + listener per-sesi, bersihkan callback & `HandlerThread` dengan aman, dan tambahkan unit test `GyroRateEstimatorTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-10 — Serialize DashboardStateHolder concurrent refreshes & harden launch/dialog state
+- **Prioritas:** P1
+- **Kategori:** State Management | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolder.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardDialogs.kt`, `app/src/test/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolderTest.kt`
+- **Temuan & Rencana Perbaikan:** `refreshLibrary()`, `readMiniTelemetry()`, `toggleTelemetryShield()`, dan `refreshTouchProfiles()` dapat berjalan tumpang tindih dan menimpa UI state secara out-of-order; `auditTelemetry`/`cleanBackgroundApps` tidak menangkap exception non-pembatalan sehingga flag loading tersangkut atau scope crash; `launchGame()` dapat double-tap dan melempar exception ke UI jika launch intent gagal; serta `SidebarShortcutsDialog`/`AddGameDialog` bisa menulis/menimpa state secara out-of-order. Serialisasi/batalkan job stale, amankan exception & launch rollback, sanitasi finite values di mini telemetry, dan tambah 4 test baru di `DashboardStateHolderTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-11 — Fix TouchOverlayManager & MappingEditorUi leaks, attach rollback & zero-screen guard
+- **Prioritas:** P1
+- **Kategori:** Memory Leak | Error Handling | UI/FPS
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchOverlayManager.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MappingInspectorView.kt`, `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
+- **Temuan & Rencana Perbaikan:** `TouchOverlayManager.destroy()` meninggalkan `listener`, `liveMacroDrafts`, dan state mode aktif; kegagalan `windowManager.addView` di `attachEditCanvasWindow()` menyisakan referensi `connectionCanvas`/`editToolbar`/`inspectorView` dan state `isEditingMode = true`; `attachMovableNodeInspector()` bisa melempar `IllegalArgumentException` saat `screenW == 0`; `macroVisualCache` tidak memangkas entry node terhapus dan `opacity` non-finite belum dijaga; `MappingInspectorView` tidak melepas `resetClearRunnable` saat toolbar detach; dan `FloatingOverlayService` mengalokasikan `listOf(Rect(...))` tiap layout pass.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-12 — Fix AppIconView stale icon / cancellation, NaN guards & UI/IO hot-path allocs
+- **Prioritas:** P1
+- **Kategori:** State Management | Error Handling | UI/FPS
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/ui/components/AppIconView.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/AdvancedGameProfileDialog.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/GamesTab.kt`, `app/src/main/java/com/agate/gamebooster/kernel/PowerController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/RustEngineBridge.kt`, `app/src/main/java/com/agate/gamebooster/model/GameConfigManager.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/sidebar/SidebarPrimitives.kt`, `app/src/main/java/com/agate/gamebooster/kernel/SidebarToolsController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/TelemetryAndBackgroundController.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `AppIconView` menelan `CancellationException` di `loadOrGet` dan menyimpan bitmap lama saat `packageName`/`drawable` berubah; `AdvancedGameProfileDialog` tidak me-reset `remember` state saat `app.packageName` berganti; `GamesTab` mengalokasikan `PathEffect` berulang di `drawBehind`; nilai `Float.NaN`/`Infinity` dapat menembus `coerceIn` pada `PowerController`, `RustEngineBridge`, `GameConfigManager`, `SidebarPrimitives`, dan `SidebarToolsController`; `startScreenRecord`/`stopScreenRecord` belum tersinkronisasi; dan `TelemetryAndBackgroundController.getAvailableRamMb()` membaca seluruh `/proc/meminfo` ke list serta mengkompilasi regex setiap panggilan.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
 ```markdown
@@ -107,6 +165,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md`, `.agents/skills/lanjut-build/SKILL.md` | Clean | Siap untuk jadwal tunggal `00:00–06:00 WIB` dan `/lanjut-build` |
 | 2026-12-07 01:32 WIB | Nightly Autonomous | Rencana Wave 1 (6 item prioritas: `N-01` s/d `N-06`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 1 (`00:00–06:00 WIB`) |
 | 2026-12-07 02:04 WIB | Nightly Autonomous | Wave 1 selesai 6/6 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `< 05:00 WIB`; lanjut perencanaan audit Wave 2 |
+| 2026-12-07 02:11 WIB | Nightly Autonomous | Rencana Wave 2 (6 item prioritas: `N-07` s.d. `N-12`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 2 (`00:00–06:00 WIB`) |
 
 ---
 
