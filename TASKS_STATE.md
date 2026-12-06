@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; Wave 2 aktif 6 item: `N-07` s.d. `N-12`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `299b7a0 chore(nightly): plan wave 2 audit queue` (memfinalisasi `N-07`)
+- **Commit Terakhir:** `feccd9a fix(nightly): harden Rust power fail-closed safety, atomic writes, and uinput EINTR`
 
 ---
 
@@ -96,16 +96,16 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Target File:** `src/kernel/io.rs`, `src/kernel/power.rs`, `src/kernel/display.rs`, `src/kernel/snapshot.rs`, `src/kernel/touch.rs`, `src/guard/daemon.rs`, `src/kernel/uinput.rs`, `tests/kernel_tests.rs`
 - **Temuan & Rencana Perbaikan:** `PowerController::tick_safety_monitor()` gagal fail-closed ketika kapasitas baterai tak terbaca saat charge-stop aktif; penulisan file state (`baseline.json`, `revert_emergency.sh`, `touch_snapshot.json`, `thermal_zones.cache`, `battery_floor.tripped`, `guard.*`, baseline display) memakai `fs::write` non-atomik; `DisplayController::restore_default_refresh_rate()` berhenti dini pada `?`; serta `uinput` daemon memperlakukan `EINTR` sebagai EOF dan membiarkan `stdin_buf` tumbuh tanpa batas. Ditambahkan `write_atomic_secure()` lintas seluruh state writer, `PowerSafetyConfig::sanitized()` + `evaluate_charge_stop_safety()` (fail-closed penuh pada capacity/temp error atau `NaN`), best-effort full restore display tanpa short-circuit, penanganan `EINTR` + `MAX_STDIN_LINE_BYTES` (8192B) di `run_uinput_daemon`, serta 3 test baru di `tests/kernel_tests.rs`.
 - **Status Percobaan:** 1/3
-- **Commit & Verifikasi:** `fix(nightly): harden Rust power fail-closed safety, atomic writes, and uinput EINTR` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (6 + 17 = 23 passed) -> EXIT 0
+- **Commit & Verifikasi:** `feccd9a fix(nightly): harden Rust power fail-closed safety, atomic writes, and uinput EINTR` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (6 + 17 = 23 passed) -> EXIT 0
 
-### [TODO] N-08 — Move startup root binary init off Main thread & harden Activity root callback
+### [DONE] N-08 — Move startup root binary init off Main thread & harden Activity root callback
 - **Prioritas:** P0
 - **Kategori:** UI/FPS | Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/main/java/com/agate/gamebooster/GameBoosterApp.kt`, `app/src/main/java/com/agate/gamebooster/ui/MainActivity.kt`
-- **Temuan & Rencana Perbaikan:** `KernelTuner.setAppContext()` memanggil `RustEngineBridge.ensureBinariesReady()` yang menjalankan I/O JNI + root shell blocking di Main thread saat startup `GameBoosterApp.onCreate()`. Selain itu callback `requestRootAsync` di `MainActivity` tidak mengecek lifecycle (`!isFinishing && !isDestroyed`) maupun memakai `applicationContext`, dan korutin `onRootAvailable` / `appScope` tidak menjaga `CancellationException`/exception startup. Pindahkan `ensureBinariesReady()` ke korutin `Dispatchers.IO` pada `GameBoosterApp`, bersihkan `setAppContext()`, dan amankan callback serta exception di `MainActivity`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `KernelTuner.setAppContext()` memanggil `RustEngineBridge.ensureBinariesReady()` yang menjalankan I/O JNI + root shell blocking di Main thread saat startup `GameBoosterApp.onCreate()`. Selain itu callback `requestRootAsync` di `MainActivity` tidak mengecek lifecycle (`!isFinishing && !isDestroyed`) maupun memakai `applicationContext`, dan korutin `onRootAvailable` / `appScope` tidak menjaga `CancellationException`/exception startup. Panggilan `ensureBinariesReady()` dipindah ke `appScope.launch(Dispatchers.IO)` setelah root diperoleh di `GameBoosterApp`, `setAppContext()` hanya caching context, serta callback & korutin `MainActivity` dijaga lifecycle dan `CancellationException`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): move startup root binary init off main thread and guard root callback` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-09 — Fix GyroBoostController HandlerThread leak, visibility & post-unlock ghost Hz
 - **Prioritas:** P0

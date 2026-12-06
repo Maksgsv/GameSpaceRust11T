@@ -23,7 +23,6 @@ class KernelTuner {
         fun setAppContext(context: Context) {
             appContext = context.applicationContext
             RustEngineBridge.initContext(context)
-            RustEngineBridge.ensureBinariesReady(appContext)
         }
 
         private fun getValidContext(provided: Context?): Context? {
