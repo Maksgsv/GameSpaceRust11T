@@ -239,14 +239,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): serialize FloatingOverlayService mapping/control jobs with atomic profile saves` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-23 — Guard DashboardStateHolder non-Supervisor scope, fix AddGameDialog/GameConfigManager lost-update race & TouchTuningControls NaN/drag-stuck bugs
+### [DONE] N-23 — Guard DashboardStateHolder non-Supervisor scope, fix AddGameDialog/GameConfigManager lost-update race & TouchTuningControls NaN/drag-stuck bugs
 - **Prioritas:** P1
 - **Kategori:** State Management | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/model/GameConfigManager.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolder.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardDialogs.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/HardwareTuningTab.kt`, `app/src/main/java/com/agate/gamebooster/ui/components/TouchTuningControls.kt`, `app/src/test/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolderTest.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
-- **Temuan & Rencana Perbaikan:** `DashboardStateHolder` memakai `rememberCoroutineScope()` non-Supervisor tanpa try/catch di banyak `launch` sehingga exception sementara membunuh scope UI; `AddGameDialog` + `GameConfigManager.setGameEnabled` rentan lost-update saat tap cepat; `HardwareTuningTab` menumpuk IO job tanpa cancel; dan `TouchTuningControls` belum menangkis `NaN` pada `snapToRange` serta bisa macet `isDragging = true`. Perbaiki seluruhnya beserta unit test baru.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `DashboardStateHolder` memakai `rememberCoroutineScope()` non-Supervisor tanpa try/catch di banyak `launch` sehingga exception sementara membunuh scope UI; `AddGameDialog` + `GameConfigManager.setGameEnabled` rentan lost-update saat tap cepat; `HardwareTuningTab` menumpuk IO job tanpa cancel; dan `TouchTuningControls` belum menangkis `NaN` pada `snapToRange` serta bisa macet `isDragging = true`. Ditambahkan `launchGuarded` & guard `toggleGlobalHud`, `enabledGamesLock` + `setEnabledPackages`, serialisasi job & `applicationContext` pada dialog/tab, guard `NaN`/drag pada slider, serta unit test di `DashboardStateHolderTest` & `SafetySanitizationTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): harden DashboardStateHolder scope, AddGameDialog/HardwareTuningTab writes, and slider NaN safety` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-24 — Guard TouchOverlayManager/MappingEditorUi/SidebarSliderRow NaN & cache pruning, and harden BootReceiver
 - **Prioritas:** P1

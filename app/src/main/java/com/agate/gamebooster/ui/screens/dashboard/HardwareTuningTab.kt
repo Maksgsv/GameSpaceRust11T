@@ -49,7 +49,9 @@ import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.components.TouchTuningControls
 import com.agate.gamebooster.ui.theme.AppIcons
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -64,14 +66,19 @@ internal fun HardwareTuningTab(
     onGlobalTouchUpdated: () -> Unit
 ) {
     val touchController = remember { PanelTouchController() }
+    val appContext = remember(context) { context.applicationContext }
     val coroutineScope = rememberCoroutineScope()
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    var globalTouchProfile by remember { mutableStateOf(GameConfigManager.getGlobalTouchProfile(context)) }
-    var currentOrientation by remember { mutableIntStateOf(PanelTouchController.resolvePanelOrientation(context)) }
-    var batteryFloorPct by remember { mutableIntStateOf(GameConfigManager.getBatteryProtectionFloor(context)) }
-    var batteryCutoffDeciC by remember { mutableIntStateOf(GameConfigManager.getThermalThresholdBattery(context)) }
-    var socCutoffMilliC by remember { mutableIntStateOf(GameConfigManager.getThermalThresholdSoc(context)) }
+    var globalTouchProfile by remember { mutableStateOf(GameConfigManager.getGlobalTouchProfile(appContext)) }
+    var currentOrientation by remember { mutableIntStateOf(PanelTouchController.resolvePanelOrientation(appContext)) }
+    var batteryFloorPct by remember { mutableIntStateOf(GameConfigManager.getBatteryProtectionFloor(appContext)) }
+    var batteryCutoffDeciC by remember { mutableIntStateOf(GameConfigManager.getThermalThresholdBattery(appContext)) }
+    var socCutoffMilliC by remember { mutableIntStateOf(GameConfigManager.getThermalThresholdSoc(appContext)) }
+    var touchCommitJob by remember { mutableStateOf<Job?>(null) }
+    var floorSaveJob by remember { mutableStateOf<Job?>(null) }
+    var batCutoffSaveJob by remember { mutableStateOf<Job?>(null) }
+    var socCutoffSaveJob by remember { mutableStateOf<Job?>(null) }
     val activeGame by GameDetectorService.activeGamePackageFlow.collectAsState()
 
     Row(
@@ -107,17 +114,23 @@ internal fun HardwareTuningTab(
                     globalTouchProfile = updated
                 },
                 onTuningCommitted = { committed ->
-                    val orient = PanelTouchController.resolvePanelOrientation(context)
+                    val orient = PanelTouchController.resolvePanelOrientation(appContext)
                     currentOrientation = orient
-                    coroutineScope.launch(Dispatchers.IO) {
-                        GameConfigManager.saveGlobalTouchProfile(context, committed)
-                        onGlobalTouchUpdated()
+                    touchCommitJob?.cancel()
+                    touchCommitJob = coroutineScope.launch(Dispatchers.IO) {
+                        try {
+                            GameConfigManager.saveGlobalTouchProfile(appContext, committed)
+                            onGlobalTouchUpdated()
 
-                        val runningGame = GameDetectorService.activeGamePackage
-                        if (runningGame != null) {
-                            val effectiveForRunning = GameConfigManager.getCustomTouchProfile(context, runningGame)
-                            delay(40L)
-                            touchController.applyTouchProfile(effectiveForRunning, context, orientationOverride = orient)
+                            val runningGame = GameDetectorService.activeGamePackage
+                            if (runningGame != null) {
+                                val effectiveForRunning = GameConfigManager.getCustomTouchProfile(appContext, runningGame)
+                                delay(40L)
+                                touchController.applyTouchProfile(effectiveForRunning, appContext, orientationOverride = orient)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Exception) {
                         }
                     }
                 }
@@ -301,15 +314,27 @@ internal fun HardwareTuningTab(
                         onDecrement = {
                             val next = (batteryFloorPct - 5).coerceIn(10, 50)
                             batteryFloorPct = next
-                            coroutineScope.launch(Dispatchers.IO) {
-                                GameConfigManager.setBatteryProtectionFloor(context, next)
+                            floorSaveJob?.cancel()
+                            floorSaveJob = coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    GameConfigManager.setBatteryProtectionFloor(appContext, next)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
                         },
                         onIncrement = {
                             val next = (batteryFloorPct + 5).coerceIn(10, 50)
                             batteryFloorPct = next
-                            coroutineScope.launch(Dispatchers.IO) {
-                                GameConfigManager.setBatteryProtectionFloor(context, next)
+                            floorSaveJob?.cancel()
+                            floorSaveJob = coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    GameConfigManager.setBatteryProtectionFloor(appContext, next)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
                         }
                     )
@@ -325,15 +350,27 @@ internal fun HardwareTuningTab(
                         onDecrement = {
                             val nextDeciC = ((batCutoffC - 1).coerceIn(45, 55)) * 10
                             batteryCutoffDeciC = nextDeciC
-                            coroutineScope.launch(Dispatchers.IO) {
-                                GameConfigManager.setThermalThresholdBattery(context, nextDeciC)
+                            batCutoffSaveJob?.cancel()
+                            batCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    GameConfigManager.setThermalThresholdBattery(appContext, nextDeciC)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
                         },
                         onIncrement = {
                             val nextDeciC = ((batCutoffC + 1).coerceIn(45, 55)) * 10
                             batteryCutoffDeciC = nextDeciC
-                            coroutineScope.launch(Dispatchers.IO) {
-                                GameConfigManager.setThermalThresholdBattery(context, nextDeciC)
+                            batCutoffSaveJob?.cancel()
+                            batCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    GameConfigManager.setThermalThresholdBattery(appContext, nextDeciC)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
                         }
                     )
@@ -349,15 +386,27 @@ internal fun HardwareTuningTab(
                         onDecrement = {
                             val nextMilliC = ((socCutoffC - 1).coerceIn(78, 95)) * 1000
                             socCutoffMilliC = nextMilliC
-                            coroutineScope.launch(Dispatchers.IO) {
-                                GameConfigManager.setThermalThresholdSoc(context, nextMilliC)
+                            socCutoffSaveJob?.cancel()
+                            socCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    GameConfigManager.setThermalThresholdSoc(appContext, nextMilliC)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
                         },
                         onIncrement = {
                             val nextMilliC = ((socCutoffC + 1).coerceIn(78, 95)) * 1000
                             socCutoffMilliC = nextMilliC
-                            coroutineScope.launch(Dispatchers.IO) {
-                                GameConfigManager.setThermalThresholdSoc(context, nextMilliC)
+                            socCutoffSaveJob?.cancel()
+                            socCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
+                                try {
+                                    GameConfigManager.setThermalThresholdSoc(appContext, nextMilliC)
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (_: Exception) {
+                                }
                             }
                         }
                     )

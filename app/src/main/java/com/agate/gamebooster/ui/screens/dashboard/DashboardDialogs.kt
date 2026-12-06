@@ -68,6 +68,7 @@ import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.theme.M3StatusError
 import com.agate.gamebooster.ui.theme.M3StatusGreen
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -79,6 +80,7 @@ internal fun SidebarShortcutsDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val colorScheme = MaterialTheme.colorScheme
     val coroutineScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
@@ -88,18 +90,24 @@ internal fun SidebarShortcutsDialog(
     var saveJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            val apps = GameConfigManager.loadLauncherCatalog(context)
-            val saved = GameConfigManager.getSidebarShortcutPackages(context).toSet()
-            val sorted = apps.sortedWith(
-                compareByDescending<AppEntry> { saved.contains(it.packageName) }
-                    .thenBy { it.appName.lowercase() }
-            )
-            withContext(Dispatchers.Main) {
-                allApps = sorted
-                selectedPackages = saved
-                isLoading = false
+        try {
+            withContext(Dispatchers.IO) {
+                val apps = GameConfigManager.loadLauncherCatalog(appContext)
+                val saved = GameConfigManager.getSidebarShortcutPackages(appContext).toSet()
+                val sorted = apps.sortedWith(
+                    compareByDescending<AppEntry> { saved.contains(it.packageName) }
+                        .thenBy { it.appName.lowercase() }
+                )
+                withContext(Dispatchers.Main) {
+                    allApps = sorted
+                    selectedPackages = saved
+                }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        } finally {
+            isLoading = false
         }
     }
 
@@ -178,7 +186,12 @@ internal fun SidebarShortcutsDialog(
                                     val snapshot = updatedSet.toList()
                                     saveJob?.cancel()
                                     saveJob = coroutineScope.launch(Dispatchers.IO) {
-                                        GameConfigManager.setSidebarShortcutPackages(context, snapshot)
+                                        try {
+                                            GameConfigManager.setSidebarShortcutPackages(appContext, snapshot)
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (_: Exception) {
+                                        }
                                     }
                                 },
                                 shape = MaterialTheme.shapes.medium,
@@ -318,19 +331,27 @@ internal fun AddGameDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val colorScheme = MaterialTheme.colorScheme
     val coroutineScope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var isLoading by remember { mutableStateOf(true) }
+    var saveJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
-        withContext(Dispatchers.IO) {
-            val apps = GameConfigManager.loadLauncherCatalog(context)
-            withContext(Dispatchers.Main) {
-                allApps = apps
-                isLoading = false
+        try {
+            withContext(Dispatchers.IO) {
+                val apps = GameConfigManager.loadLauncherCatalog(appContext)
+                withContext(Dispatchers.Main) {
+                    allApps = apps
+                }
             }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+        } finally {
+            isLoading = false
         }
     }
 
@@ -402,14 +423,26 @@ internal fun AddGameDialog(
                             Surface(
                                 onClick = {
                                     val isAdded = !app.isAddedToLibrary
-                                    allApps = allApps.map {
+                                    val updatedApps = allApps.map {
                                         if (it.packageName == app.packageName) it.copy(isAddedToLibrary = isAdded)
                                         else it
                                     }
-                                    coroutineScope.launch(Dispatchers.IO) {
-                                        GameConfigManager.setGameEnabled(context, app.packageName, isAdded)
-                                        if (isAdded && GameConfigManager.isAutoDetectEnabled(context)) {
-                                            GameDetectorService.startMonitoring(context)
+                                    allApps = updatedApps
+                                    val enabledSnapshot = updatedApps
+                                        .asSequence()
+                                        .filter { it.isAddedToLibrary }
+                                        .map { it.packageName }
+                                        .toSet()
+                                    saveJob?.cancel()
+                                    saveJob = coroutineScope.launch(Dispatchers.IO) {
+                                        try {
+                                            GameConfigManager.setEnabledPackages(appContext, enabledSnapshot)
+                                            if (isAdded && GameConfigManager.isAutoDetectEnabled(appContext)) {
+                                                GameDetectorService.startMonitoring(appContext)
+                                            }
+                                        } catch (ce: CancellationException) {
+                                            throw ce
+                                        } catch (_: Exception) {
                                         }
                                     }
                                 },

@@ -213,15 +213,25 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
                     return
                 }
             }
-            if (!FloatingOverlayService.isRunning) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    appContext.startForegroundService(intent)
-                } else {
-                    appContext.startService(intent)
+            try {
+                if (!FloatingOverlayService.isRunning) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        appContext.startForegroundService(intent)
+                    } else {
+                        appContext.startService(intent)
+                    }
                 }
+            } catch (e: Exception) {
+                Log.w("DashboardDataSource", "toggleGlobalHud failed: ${e.message}")
             }
-        } else if (FloatingOverlayService.isRunning) {
-            appContext.stopService(intent)
+        } else {
+            try {
+                if (FloatingOverlayService.isRunning) {
+                    appContext.stopService(intent)
+                }
+            } catch (e: Exception) {
+                Log.w("DashboardDataSource", "toggleGlobalHud stop failed: ${e.message}")
+            }
         }
     }
 
@@ -360,8 +370,26 @@ class DashboardStateHolder(
     private var touchProfilesJob: Job? = null
     private var launchJob: Job? = null
 
+    private fun launchGuarded(
+        dispatcher: CoroutineDispatcher = mainDispatcher,
+        onError: () -> Unit = {},
+        block: suspend () -> Unit
+    ): Job {
+        return scope.launch(dispatcher) {
+            try {
+                block()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Exception) {
+                onError()
+            }
+        }
+    }
+
     fun initialize() {
-        scope.launch(mainDispatcher) {
+        launchGuarded(
+            onError = { _uiState.update { it.copy(isRootGranted = false) } }
+        ) {
             val rootOk = withContext(ioDispatcher) { dataSource.checkRootGranted() }
             _uiState.update { it.copy(isRootGranted = rootOk) }
         }
@@ -421,7 +449,7 @@ class DashboardStateHolder(
 
     fun refreshLibrary() {
         refreshLibraryJob?.cancel()
-        refreshLibraryJob = scope.launch(mainDispatcher) {
+        refreshLibraryJob = launchGuarded {
             refreshLibraryInternal()
         }
     }
@@ -452,7 +480,7 @@ class DashboardStateHolder(
 
     fun readMiniTelemetry() {
         miniTelemetryJob?.cancel()
-        miniTelemetryJob = scope.launch(mainDispatcher) {
+        miniTelemetryJob = launchGuarded {
             val mini = withContext(ioDispatcher) { dataSource.readMiniTelemetry() }
             _uiState.update {
                 it.copy(
@@ -482,7 +510,7 @@ class DashboardStateHolder(
     }
 
     fun toggleGlobalHud(enabled: Boolean) {
-        scope.launch(mainDispatcher) {
+        launchGuarded {
             dataSource.toggleGlobalHud(enabled)
         }
     }
@@ -495,7 +523,7 @@ class DashboardStateHolder(
     fun toggleTelemetryShield(enabled: Boolean) {
         _uiState.update { it.copy(isTelemetryShieldEnabled = enabled) }
         telemetryShieldJob?.cancel()
-        telemetryShieldJob = scope.launch(ioDispatcher) {
+        telemetryShieldJob = launchGuarded(ioDispatcher) {
             dataSource.setTelemetryShield(enabled)
         }
     }
@@ -506,7 +534,7 @@ class DashboardStateHolder(
     }
 
     fun repairLegacyTelemetry() {
-        scope.launch(ioDispatcher) {
+        launchGuarded(ioDispatcher) {
             dataSource.repairLegacyTelemetry()
         }
     }
@@ -577,16 +605,16 @@ class DashboardStateHolder(
     }
 
     fun toggleGyroLock(enabled: Boolean) {
-        scope.launch(ioDispatcher) {
+        launchGuarded(ioDispatcher) {
             dataSource.setManualGyroLock(enabled)
         }
     }
 
     fun refreshTouchProfiles() {
         touchProfilesJob?.cancel()
-        touchProfilesJob = scope.launch(mainDispatcher) {
+        touchProfilesJob = launchGuarded {
             val packages = _uiState.value.libraryApps.map { it.packageName }
-            if (packages.isEmpty()) return@launch
+            if (packages.isEmpty()) return@launchGuarded
             val updatedByPackage = withContext(ioDispatcher) {
                 packages.associateWith { pkg -> dataSource.getCustomTouchProfile(pkg) }
             }
@@ -602,7 +630,7 @@ class DashboardStateHolder(
 
     fun saveGameProfile(app: AppEntry, update: DashboardGameProfileUpdate) {
         _uiState.update { it.copy(selectedGameForOption = null) }
-        scope.launch(mainDispatcher) {
+        launchGuarded {
             withContext(ioDispatcher) {
                 dataSource.saveGameProfile(app.packageName, update)
             }
@@ -624,7 +652,7 @@ class DashboardStateHolder(
             isFpsgoDisabled = update.fpsgoBypass,
             isCpuLockEnabled = (update.perfLevel == "extreme")
         )
-        launchJob = scope.launch(mainDispatcher) {
+        launchJob = launchGuarded {
             withContext(ioDispatcher) {
                 dataSource.saveGameProfile(app.packageName, update)
             }
@@ -638,7 +666,7 @@ class DashboardStateHolder(
 
     fun removeGameFromLibrary(app: AppEntry) {
         _uiState.update { it.copy(selectedGameForOption = null) }
-        scope.launch(mainDispatcher) {
+        launchGuarded {
             withContext(ioDispatcher) {
                 dataSource.removeGameFromLibrary(app.packageName)
             }
@@ -649,7 +677,7 @@ class DashboardStateHolder(
 
     fun launchGame(app: AppEntry) {
         if (launchJob?.isActive == true) return
-        launchJob = scope.launch(ioDispatcher) {
+        launchJob = launchGuarded(ioDispatcher) {
             dataSource.launchGame(app)
         }
     }

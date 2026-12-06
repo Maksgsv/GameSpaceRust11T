@@ -1,6 +1,7 @@
 package com.agate.gamebooster.kernel
 
 import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.ui.components.snapToRange
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -68,5 +69,18 @@ class SafetySanitizationTest {
         assertTrue(snippet.contains("/proc/\$OLD_PID/cmdline"))
         assertTrue(snippet.contains("*gamespace_cli*guard-daemon*"))
         assertTrue(snippet.contains("kill -TERM"))
+    }
+
+    @Test
+    fun touchTuningControlsSnapToRangeGuardsNonFiniteAndBounds() {
+        val range = 1..5
+        assertEquals(1, snapToRange(Float.NaN, range))
+        assertEquals(1, snapToRange(Float.POSITIVE_INFINITY, range))
+        assertEquals(1, snapToRange(Float.NEGATIVE_INFINITY, range))
+        assertEquals(1, snapToRange(-0.5f, range))
+        assertEquals(1, snapToRange(0f, range))
+        assertEquals(3, snapToRange(0.5f, range))
+        assertEquals(5, snapToRange(1f, range))
+        assertEquals(5, snapToRange(2f, range))
     }
 }

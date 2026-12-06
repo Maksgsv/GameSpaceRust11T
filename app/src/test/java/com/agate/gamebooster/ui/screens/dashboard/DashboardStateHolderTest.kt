@@ -40,6 +40,7 @@ class DashboardStateHolderTest {
         var availableRamMb = 4096L
         var shortcutCount = 3
         var miniTelemetry = DashboardMiniTelemetry(availableRamMb = 4200L, socTempC = 44, batTempC = 33)
+        var miniTelemetryError: Throwable? = null
         var cleanDeferred: CompletableDeferred<TelemetryAndBackgroundController.CleanResult>? = null
         var cleanError: Throwable? = null
         var cleanCalls = 0
@@ -81,7 +82,10 @@ class DashboardStateHolderTest {
         }
         override suspend fun getAvailableRamMb(): Long = availableRamMb
         override suspend fun getSidebarShortcutCount(): Int = shortcutCount
-        override suspend fun readMiniTelemetry(): DashboardMiniTelemetry = miniTelemetry
+        override suspend fun readMiniTelemetry(): DashboardMiniTelemetry {
+            miniTelemetryError?.let { throw it }
+            return miniTelemetry
+        }
 
         override fun setAutoDetectEnabled(enabled: Boolean) {
             lastAutoDetect = enabled
@@ -432,5 +436,36 @@ class DashboardStateHolderTest {
 
         assertFalse(holder.uiState.value.isCleaning)
         assertEquals(1, dataSource.cleanCalls)
+    }
+
+    @Test
+    fun transientExceptionsDoNotCancelParentScopeForSubsequentOperations() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, this, dispatcher, dispatcher)
+
+        var libraryAttempts = 0
+        dataSource.loadLibraryHook = {
+            libraryAttempts++
+            if (libraryAttempts == 1) {
+                throw IllegalStateException("transient package manager error")
+            }
+            dataSource.libraryApps.toList()
+        }
+        dataSource.miniTelemetryError = IllegalStateException("transient telemetry read error")
+
+        holder.refreshLibrary()
+        holder.readMiniTelemetry()
+        advanceUntilIdle()
+        assertTrue(holder.uiState.value.libraryApps.isEmpty())
+        assertNull(holder.uiState.value.socTempC)
+
+        // Parent non-Supervisor scope must still be alive so subsequent operations succeed.
+        dataSource.miniTelemetryError = null
+        holder.refreshLibrary()
+        holder.readMiniTelemetry()
+        advanceUntilIdle()
+        assertEquals(2, holder.uiState.value.libraryApps.size)
+        assertEquals(44, holder.uiState.value.socTempC)
     }
 }
