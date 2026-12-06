@@ -23,6 +23,8 @@ import kotlin.math.roundToInt
 
 object MappingEditorUi {
 
+    private fun safeFinite(v: Float, fallback: Float): Float = if (v.isFinite()) v else fallback
+
     private fun dp(context: Context, value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
 
@@ -193,6 +195,14 @@ object MappingEditorUi {
                 onClearAll()
             }
         }
+        clearBtn.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                clearConfirmPending = false
+                v.removeCallbacks(resetClearRunnable)
+                clearBtn.text = "Clear"
+            }
+        })
         bar.addView(
             clearBtn,
             LinearLayout.LayoutParams(
@@ -312,8 +322,8 @@ object MappingEditorUi {
         when (node.mode) {
             ActionMode.TOUCH_REMAP -> {
                 val target = node.targets.firstOrNull()
-                val txPx = ((target?.x ?: 0.5f) * screenW).roundToInt()
-                val tyPx = ((target?.y ?: 0.5f) * screenH).roundToInt()
+                val txPx = (safeFinite(target?.x ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt()
+                val tyPx = (safeFinite(target?.y ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt()
                 bodyLayout.addView(
                     makeInfoLine(context, String.format(Locale.US, "Target Coordinate: X:%d Y:%d", txPx, tyPx))
                 )
@@ -348,10 +358,10 @@ object MappingEditorUi {
                             String.format(
                                 Locale.US,
                                 "Path: (%d, %d) -> (%d, %d)",
-                                (start.x * screenW).roundToInt(),
-                                (start.y * screenH).roundToInt(),
-                                (end.x * screenW).roundToInt(),
-                                (end.y * screenH).roundToInt()
+                                (safeFinite(start.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(),
+                                (safeFinite(start.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(),
+                                (safeFinite(end.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(),
+                                (safeFinite(end.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt()
                             )
                         )
                     )
@@ -445,6 +455,7 @@ object MappingEditorUi {
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
+                    if (!ev.rawX.isFinite() || !ev.rawY.isFinite()) return@setOnTouchListener true
                     val curW = container.width.takeIf { it > 0 } ?: panelWidthPx
                     val curH = container.height.takeIf { it > 0 } ?: dp(context, 220f)
                     val maxLeft = (screenW - curW).coerceAtLeast(0)
@@ -480,6 +491,9 @@ object MappingEditorUi {
         node: MappingNodeConfig,
         onUpdateNode: (MappingNodeConfig) -> Unit
     ): LinearLayout {
+        val safeSizeDp = safeFinite(node.triggerSizeDp, 52f)
+            .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
+        val safeOpacity = safeFinite(node.triggerOpacity, 0.58f).coerceIn(0.20f, 1.0f)
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -489,8 +503,8 @@ object MappingEditorUi {
             text = String.format(
                 Locale.US,
                 "Size %ddp · Alpha %d%%",
-                node.triggerSizeDp.toInt(),
-                (node.triggerOpacity * 100f).toInt()
+                safeSizeDp.toInt(),
+                (safeOpacity * 100f).toInt()
             )
             setTextColor(Color.parseColor("#FFE4F2EA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -499,7 +513,7 @@ object MappingEditorUi {
         row.addView(makePillButton(context, "S-", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
             onUpdateNode(
                 node.copy(
-                    triggerSizeDp = (node.triggerSizeDp - 6f)
+                    triggerSizeDp = (safeSizeDp - 6f)
                         .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
                 )
             )
@@ -508,7 +522,7 @@ object MappingEditorUi {
             makePillButton(context, "S+", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
                 onUpdateNode(
                     node.copy(
-                        triggerSizeDp = (node.triggerSizeDp + 6f)
+                        triggerSizeDp = (safeSizeDp + 6f)
                             .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
                     )
                 )
@@ -519,11 +533,11 @@ object MappingEditorUi {
             ).apply { setMargins(dp(context, 4f), 0, dp(context, 6f), 0) }
         )
         row.addView(makePillButton(context, "A-", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-            onUpdateNode(node.copy(triggerOpacity = (node.triggerOpacity - 0.15f).coerceIn(0.20f, 1.0f)))
+            onUpdateNode(node.copy(triggerOpacity = (safeOpacity - 0.15f).coerceIn(0.20f, 1.0f)))
         })
         row.addView(
             makePillButton(context, "A+", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-                onUpdateNode(node.copy(triggerOpacity = (node.triggerOpacity + 0.15f).coerceIn(0.20f, 1.0f)))
+                onUpdateNode(node.copy(triggerOpacity = (safeOpacity + 0.15f).coerceIn(0.20f, 1.0f)))
             },
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -622,8 +636,8 @@ object MappingEditorUi {
             makePillButton(context, "+ Point", Color.parseColor("#FF1E3529"), Color.parseColor("#FF98F5C8")) {
                 if (node.targets.size < 8) {
                     val last = node.targets.lastOrNull()
-                    val nx = ((last?.x ?: node.triggerX) + 0.08f).coerceIn(0.08f, 0.92f)
-                    val ny = ((last?.y ?: node.triggerY) + 0.06f).coerceIn(0.10f, 0.90f)
+                    val nx = (safeFinite(last?.x ?: node.triggerX, 0.5f) + 0.08f).coerceIn(0.08f, 0.92f)
+                    val ny = (safeFinite(last?.y ?: node.triggerY, 0.5f) + 0.06f).coerceIn(0.10f, 0.90f)
                     onUpdateNode(node.copy(targets = node.targets + TargetPoint(x = nx, y = ny)))
                 }
             }
@@ -638,8 +652,8 @@ object MappingEditorUi {
                         Locale.US,
                         "  #%d -> (%d, %d)",
                         idx + 1,
-                        (t.x * screenW).roundToInt(),
-                        (t.y * screenH).roundToInt()
+                        (safeFinite(t.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(),
+                        (safeFinite(t.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt()
                     )
                 )
             )
@@ -709,7 +723,7 @@ object MappingEditorUi {
             val cleanedBase = if (cur.trim() == "# Comments\n# One command per line") "" else cur.trimEnd()
             val updated = if (cleanedBase.isEmpty()) line else "$cleanedBase\n$line"
             scriptBox.setText(updated)
-            scriptBox.setSelection(updated.length)
+            scriptBox.setSelection(scriptBox.text?.length ?: 0)
         }
 
         col.addView(

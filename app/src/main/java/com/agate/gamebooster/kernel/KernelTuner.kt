@@ -23,18 +23,21 @@ class KernelTuner {
         fun setAppContext(context: Context) {
             appContext = context.applicationContext
             RustEngineBridge.initContext(context)
-            RustEngineBridge.ensureBinariesReady(appContext)
         }
 
         private fun getValidContext(provided: Context?): Context? {
             return (provided ?: appContext)?.applicationContext
         }
+
+        internal fun sanitizeRefreshRate(hz: Int): Int =
+            if (hz == 60 || hz == 90 || hz == 120) hz else 120
     }
 
     fun setDisplayRefreshRate(hz: Int, context: Context? = null) {
         val ctx = getValidContext(context)
         if (hz > 0) {
-            RustEngineBridge.execCliArgs("refresh", hz.toString(), context = ctx)
+            val safeHz = sanitizeRefreshRate(hz)
+            RustEngineBridge.execCliArgs("refresh", safeHz.toString(), context = ctx)
         } else {
             RustEngineBridge.execCliArgs("refresh", "restore", context = ctx)
         }
@@ -80,7 +83,6 @@ class KernelTuner {
         val ctx = getValidContext(context)
         if (ctx != null) {
             setAppContext(ctx)
-            KernelSnapshotManager.markTuningApplied(ctx)
         }
 
         val rustLevel = when (perfLevel.lowercase()) {
@@ -106,6 +108,7 @@ class KernelTuner {
             put("panel_orientation", panelOrientation)
         }
 
+        val safeRefreshRate = sanitizeRefreshRate(refreshRate)
         val tuningJson = JSONObject().apply {
             put("level", rustLevel)
             put("thermal_bypass", enableThermalBypass && !isBatterySaver)
@@ -113,12 +116,19 @@ class KernelTuner {
             put("charge_stop", enableBypassCharging && !isBatterySaver)
             put("touch_boost", !isBatterySaver)
             put("touch_preset", touchPresetJson)
-            put("target_refresh_rate", if (refreshRate > 0) refreshRate else 120)
+            put("target_refresh_rate", safeRefreshRate)
             put("battery_floor_percent", batteryFloor)
             put("max_battery_temp_c", maxBatTempC.toDouble())
         }
 
-        RustEngineBridge.execCliArgs("apply-json", tuningJson.toString(), context = ctx)
+        val applied = RustEngineBridge.execCliArgs("apply-json", tuningJson.toString(), context = ctx)
+        if (applied) {
+            if (ctx != null) {
+                KernelSnapshotManager.markTuningApplied(ctx)
+            }
+        } else {
+            Log.w(TAG, "apply-json returned false for level=$rustLevel")
+        }
 
         if (enableGyroLock && !isBatterySaver && ctx != null) {
             GyroBoostController.startGameSession(ctx)

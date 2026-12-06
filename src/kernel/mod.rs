@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use self::display::DisplayController;
 use self::fpsgo::FpsgoController;
-use self::io::{set_mode_and_owner, ThermalZones};
+use self::io::{write_atomic_secure, ThermalZones};
 use self::power::{PowerController, PowerSafetyConfig};
 use self::ppm::PpmController;
 use self::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
@@ -88,7 +88,7 @@ impl KernelManager {
     pub fn with_state_dir(state_dir: &Path) -> Self {
         Self {
             snapshot: None,
-            touch: TouchController::new(),
+            touch: TouchController::with_state_dir(state_dir),
             power: PowerController::with_state_dir(PowerSafetyConfig::default(), state_dir),
             zones: ThermalZones::default(),
             zones_probed: false,
@@ -109,8 +109,7 @@ impl KernelManager {
         let path = self.tuning_active_path();
         if active {
             let _ = KernelSnapshot::ensure_secure_dir(&self.state_dir);
-            let _ = fs::write(&path, "1\n");
-            let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+            let _ = write_atomic_secure(&path, "1\n", 0o600);
         } else if path.exists() {
             let _ = fs::remove_file(&path);
         }
@@ -293,7 +292,7 @@ impl KernelManager {
         track(UclampManager::restore_stock(top_min, fg_min));
 
         let _ = self.touch.restore_stock();
-        let _ = self.power.disable_charge_stop();
+        track(self.power.disable_charge_stop());
         self.power.reset_hysteresis();
         let _ = DisplayController::restore_default_refresh_rate();
 
@@ -301,7 +300,9 @@ impl KernelManager {
             track(snap.revert_all());
         }
 
-        self.mark_tuning_active(false);
+        if first_err.is_none() {
+            self.mark_tuning_active(false);
+        }
         self.current_level = PerformanceLevel::Balanced;
         log::info!("Restored full stock kernel defaults across all subsystems");
 
@@ -389,13 +390,22 @@ fn read_gpu_freq_mhz() -> Option<u64> {
 }
 
 fn read_gpu_load_pct() -> Option<u64> {
-    if let Ok(raw) = crate::kernel::io::read_node("/sys/module/ged/parameters/gpu_loading") {
-        if let Ok(v) = raw.trim().parse::<u64>() {
-            if v > 0 {
-                return Some(v);
-            }
+    let gpu_loading = crate::kernel::io::read_node("/sys/module/ged/parameters/gpu_loading")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+    if let Some(v) = gpu_loading {
+        if v > 0 {
+            return Some(v.min(100));
         }
     }
-    let raw = crate::kernel::io::read_node("/sys/kernel/ged/hal/gpu_utilization").ok()?;
-    raw.split_whitespace().next()?.parse::<u64>().ok()
+    if let Ok(raw) = crate::kernel::io::read_node("/sys/kernel/ged/hal/gpu_utilization") {
+        if let Some(v) = raw
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            return Some(v.min(100));
+        }
+    }
+    gpu_loading.map(|v| v.min(100))
 }

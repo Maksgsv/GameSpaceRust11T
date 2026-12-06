@@ -75,14 +75,14 @@ internal fun AdvancedGameProfileDialog(
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
-    var perfLevel by remember { mutableStateOf(app.perfLevel) }
-    var refreshRate by remember { mutableIntStateOf(app.refreshRate) }
-    var customTouchProfile by remember { mutableStateOf(app.touchProfile) }
-    var hasTouchEdits by remember { mutableStateOf(false) }
-    var isBypass by remember { mutableStateOf(app.isBypassEnabled) }
-    var isOverlay by remember { mutableStateOf(app.isOverlayEnabled) }
-    var isGyroLock by remember { mutableStateOf(app.isGyroLockEnabled) }
-    var isFpsgoBypass by remember { mutableStateOf(app.isFpsgoDisabled) }
+    var perfLevel by remember(app.packageName) { mutableStateOf(app.perfLevel) }
+    var refreshRate by remember(app.packageName) { mutableIntStateOf(app.refreshRate) }
+    var customTouchProfile by remember(app.packageName) { mutableStateOf(app.touchProfile) }
+    var hasTouchEdits by remember(app.packageName) { mutableStateOf(false) }
+    var isBypass by remember(app.packageName) { mutableStateOf(app.isBypassEnabled) }
+    var isOverlay by remember(app.packageName) { mutableStateOf(app.isOverlayEnabled) }
+    var isGyroLock by remember(app.packageName) { mutableStateOf(app.isGyroLockEnabled) }
+    var isFpsgoBypass by remember(app.packageName) { mutableStateOf(app.isFpsgoDisabled) }
 
     Dialog(
         onDismissRequest = onDismiss,

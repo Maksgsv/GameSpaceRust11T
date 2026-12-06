@@ -51,10 +51,7 @@ object RustEngineBridge {
             GameSpaceNative.nativeInit()
         }
 
-        val ok = RootManager.execute(
-            "mkdir -p \"$AGATE_DIR\" && chmod 700 \"$AGATE_DIR\" && chown 0:0 \"$AGATE_DIR\" && " +
-                "rm -f \"$AGATE_DIR/gamespace_cli\" \"$AGATE_DIR/gamespace_guard\" 2>/dev/null || true"
-        )
+        val ok = RootManager.execute(buildPrepareStateDirCommand())
         prepared = ok
         Log.i(TAG, "Using APK-signed native CLI binary at $cliPath (state dir ready=$ok)")
         return ok
@@ -89,6 +86,25 @@ object RustEngineBridge {
         }
     }
 
+    internal fun buildPrepareStateDirCommand(agateDir: String = AGATE_DIR): String {
+        val qDir = RootManager.quoteShellArg(agateDir)
+        val qLegacyCli = RootManager.quoteShellArg("$agateDir/gamespace_cli")
+        val qLegacyGuard = RootManager.quoteShellArg("$agateDir/gamespace_guard")
+        return "mkdir -p $qDir && chmod 700 $qDir && chown 0:0 $qDir && (rm -f $qLegacyCli $qLegacyGuard 2>/dev/null || true)"
+    }
+
+    internal fun buildStopOldGuardPidSnippet(agateDir: String = AGATE_DIR): String {
+        val quotedPidFile = RootManager.quoteShellArg("$agateDir/guard.pid")
+        return "if [ -f $quotedPidFile ]; then " +
+            "OLD_PID=\$(cat $quotedPidFile 2>/dev/null); " +
+            "case \"\$OLD_PID\" in ''|*[!0-9]*) ;; *) " +
+            "if [ \"\$OLD_PID\" -gt 1 ] && [ -r \"/proc/\$OLD_PID/cmdline\" ]; then " +
+            "CMD=\$(tr '\\000' ' ' < \"/proc/\$OLD_PID/cmdline\" 2>/dev/null); " +
+            "case \"\$CMD\" in *gamespace_cli*guard-daemon*) kill -TERM \"\$OLD_PID\" 2>/dev/null || true ;; esac; " +
+            "fi ;; esac; " +
+            "fi; "
+    }
+
     @Synchronized
     fun startGuardDaemon(
         context: Context? = null,
@@ -102,10 +118,12 @@ object RustEngineBridge {
         if (!ensureBinariesReady(context)) return
         val cliPath = resolveCliPath(context) ?: return
         val quotedBin = RootManager.quoteShellArg(cliPath)
-        val pid = if (appPid > 0) appPid else Process.myPid()
+        val pid = if (appPid > 1) appPid else Process.myPid()
         val floor = batteryFloorPercent.coerceIn(10, 50)
-        val bat = String.format(Locale.US, "%.1f", maxBatteryTempC.coerceIn(45.0f, 55.0f))
-        val soc = String.format(Locale.US, "%.1f", maxSocTempC.coerceIn(78.0f, 95.0f))
+        val safeBat = if (maxBatteryTempC.isFinite()) maxBatteryTempC.coerceIn(45.0f, 55.0f) else 48.0f
+        val safeSoc = if (maxSocTempC.isFinite()) maxSocTempC.coerceIn(78.0f, 95.0f) else 85.0f
+        val bat = String.format(Locale.US, "%.1f", safeBat)
+        val soc = String.format(Locale.US, "%.1f", safeSoc)
         val trimmedPkg = gamePackage?.trim()?.takeIf { it.isNotEmpty() }
         val grace = appDeathGraceSecs.coerceIn(15, 300)
         val pkgFlag = if (trimmedPkg != null) {
@@ -115,10 +133,7 @@ object RustEngineBridge {
         }
         execCliArgs("guard", "heartbeat", context = context)
         RootManager.execute(
-            "if [ -f \"$AGATE_DIR/guard.pid\" ]; then " +
-                "OLD_PID=\$(cat \"$AGATE_DIR/guard.pid\" 2>/dev/null); " +
-                "[ -n \"\$OLD_PID\" ] && kill -TERM \"\$OLD_PID\" 2>/dev/null || true; " +
-                "fi; " +
+            buildStopOldGuardPidSnippet(AGATE_DIR) +
                 "pkill -f \"libgamespace_cli\\.so guard-daemon\" >/dev/null 2>&1 || true; " +
                 "rm -f \"$AGATE_DIR/guard.stop\"; " +
                 "setsid nohup $quotedBin guard-daemon $pid $floor $bat $soc$pkgFlag </dev/null >/dev/null 2>&1 &"

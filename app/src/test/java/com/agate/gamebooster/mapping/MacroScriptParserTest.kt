@@ -67,4 +67,40 @@ class MacroScriptParserTest {
         assertEquals(0.75f, overlay.swipes[0].normX2, 0.001f)
         assertEquals(0.75f, overlay.swipes[0].normY2, 0.001f)
     }
+
+    @Test
+    fun rejectsNonFiniteCoordinatesInMacroCommands() {
+        val parsed = MacroScriptParser.parse(
+            """
+            click NaN 100
+            multiclick Infinity 100 200 300
+            slide 0 0 NaN 100 50
+            """.trimIndent()
+        )
+        assertEquals(3, parsed.errors.size)
+        assertTrue(parsed.pressOps.isEmpty())
+        assertTrue(parsed.releaseOps.isEmpty())
+    }
+
+    @Test
+    fun rejectsExcessiveLoopCountAndLineOverflow() {
+        val excessiveLoop = MacroScriptParser.parse("loop 1001\nclick 10 20\nendloop")
+        assertTrue(excessiveLoop.errors.isNotEmpty())
+        assertTrue(excessiveLoop.pressOps.none { it is MacroOp.Loop })
+
+        val maxLoop = MacroScriptParser.parse("loop 1000\nclick 10 20\nendloop")
+        assertTrue(maxLoop.errors.isEmpty())
+        assertEquals(1, maxLoop.pressOps.size)
+        assertEquals(1000, (maxLoop.pressOps[0] as MacroOp.Loop).count)
+
+        val overflowScript = List(MacroScriptParser.MAX_SCRIPT_LINES + 25) { "click 10 20" }.joinToString("\n")
+        val overflowParsed = MacroScriptParser.parse(overflowScript)
+        assertTrue(overflowParsed.errors.any { it.contains("maximum") })
+        assertEquals(MacroScriptParser.MAX_SCRIPT_LINES, overflowParsed.pressOps.size)
+
+        val hugeScript = List(MacroScriptParser.MAX_SCRIPT_LINES + 2000) { "click 15 25" }.joinToString("\n")
+        val hugeParsed = MacroScriptParser.parse(hugeScript)
+        assertTrue(hugeParsed.errors.any { it.contains("maximum") })
+        assertEquals(MacroScriptParser.MAX_SCRIPT_LINES, hugeParsed.pressOps.size)
+    }
 }

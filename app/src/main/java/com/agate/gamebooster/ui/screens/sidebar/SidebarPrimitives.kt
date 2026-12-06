@@ -306,6 +306,19 @@ internal fun SidebarCompactToolTile(
     }
 }
 
+internal fun computeSliderValue(
+    posX: Float,
+    widthPx: Float,
+    range: ClosedFloatingPointRange<Float>
+): Float {
+    val span = (range.endInclusive - range.start).coerceAtLeast(0.001f)
+    if (!posX.isFinite() || !widthPx.isFinite() || widthPx <= 0f) {
+        return range.start
+    }
+    val fraction = (posX / widthPx).coerceIn(0f, 1f)
+    return (range.start + fraction * span).coerceIn(range.start, range.endInclusive)
+}
+
 @Composable
 internal fun SidebarSliderRow(
     valueFlow: StateFlow<Float>,
@@ -317,7 +330,8 @@ internal fun SidebarSliderRow(
     val icon = iconProvider(value)
     val colorScheme = MaterialTheme.colorScheme
     val density = LocalDensity.current
-    val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+    val safeValue = if (value.isFinite()) value else valueRange.start
+    val clamped = safeValue.coerceIn(valueRange.start, valueRange.endInclusive)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val fraction = ((clamped - valueRange.start) / span).coerceIn(0f, 1f)
     val currentOnChange by rememberUpdatedState(onValueChange)
@@ -343,11 +357,11 @@ internal fun SidebarSliderRow(
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                        currentOnChange(valueRange.start + (down.position.x / widthPx).coerceIn(0f, 1f) * span)
+                        currentOnChange(computeSliderValue(down.position.x, widthPx, valueRange))
 
                         horizontalDrag(down.id) { change ->
                             change.consume()
-                            currentOnChange(valueRange.start + (change.position.x / widthPx).coerceIn(0f, 1f) * span)
+                            currentOnChange(computeSliderValue(change.position.x, widthPx, valueRange))
                         }
                     }
                 },

@@ -97,4 +97,41 @@ class GameDetectorParserTest {
         assertFalse(GameDetectorService.isIgnoredTransitionPackageName("com.miHoYo.GenshinImpact"))
         assertFalse(GameDetectorService.isIgnoredTransitionPackageName("com.mobile.legends"))
     }
+
+    @Test
+    fun computeUsageEventWindowStartRecoversFromBackwardClockSkew() {
+        val now = 1_700_000_010_000L
+        assertEquals(now - 2_000L, GameDetectorService.computeUsageEventWindowStart(0L, now))
+        assertEquals(now - 2_000L, GameDetectorService.computeUsageEventWindowStart(-50L, now))
+        // Normal progression
+        assertEquals(now - 1_500L, GameDetectorService.computeUsageEventWindowStart(now - 1_000L, now))
+        // Clamps max lookback to 8 seconds
+        assertEquals(now - 8_000L, GameDetectorService.computeUsageEventWindowStart(now - 30_000L, now))
+        // Recovers if lastEventTimestampMs jumped ahead due to NTP/manual clock rollback
+        assertEquals(now - 2_000L, GameDetectorService.computeUsageEventWindowStart(now + 60_000L, now))
+    }
+
+    @Test
+    fun thermalSafetyTrackerTripsOnTwoHotReadingsAndThreeBlindReadings() {
+        val tracker = ThermalSafetyTracker(hotLimit = 2, unreadableLimit = 3)
+
+        assertEquals(ThermalSafetyDecision.NONE, tracker.recordReading(49.0f, 70.0f, 48.0f, 85.0f))
+        assertEquals(1, tracker.consecutiveHotReadings)
+        assertEquals(ThermalSafetyDecision.TRIP_HOT, tracker.recordReading(49.5f, 70.0f, 48.0f, 85.0f))
+
+        // Cool reading resets hot streak
+        assertEquals(ThermalSafetyDecision.NONE, tracker.recordReading(40.0f, 70.0f, 48.0f, 85.0f))
+        assertEquals(0, tracker.consecutiveHotReadings)
+
+        // Two unreadable readings stay NONE; third trips fail-closed
+        assertEquals(ThermalSafetyDecision.NONE, tracker.recordReading(-1f, Float.NaN, 48.0f, 85.0f))
+        assertEquals(1, tracker.consecutiveUnreadableReadings)
+        assertEquals(ThermalSafetyDecision.NONE, tracker.recordReading(-1f, -1f, 48.0f, 85.0f))
+        assertEquals(2, tracker.consecutiveUnreadableReadings)
+        assertEquals(ThermalSafetyDecision.TRIP_UNREADABLE, tracker.recordReading(0f, Float.NaN, 48.0f, 85.0f))
+
+        // Single valid cool sensor reading clears blind streak
+        assertEquals(ThermalSafetyDecision.NONE, tracker.recordReading(38.0f, -1f, 48.0f, 85.0f))
+        assertEquals(0, tracker.consecutiveUnreadableReadings)
+    }
 }

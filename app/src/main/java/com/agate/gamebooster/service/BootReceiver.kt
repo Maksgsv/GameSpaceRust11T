@@ -14,16 +14,20 @@ class BootReceiver : BroadcastReceiver() {
         if (action != Intent.ACTION_BOOT_COMPLETED && action != Intent.ACTION_MY_PACKAGE_REPLACED) {
             return
         }
-        val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
-        if (userManager != null && !userManager.isUserUnlocked) {
-            return
-        }
-        val appCtx = context.applicationContext
-        if (GameConfigManager.isAutoDetectEnabled(appCtx) &&
-            GameConfigManager.getEnabledPackages(appCtx).isNotEmpty()
-        ) {
-            Log.i(TAG, "Restoring GameDetectorService monitor after $action")
-            GameDetectorService.startMonitoring(appCtx)
+        try {
+            val userManager = context.getSystemService(Context.USER_SERVICE) as? UserManager
+            if (userManager != null && !userManager.isUserUnlocked) {
+                return
+            }
+            val appCtx = context.applicationContext
+            if (GameConfigManager.isAutoDetectEnabled(appCtx) &&
+                GameConfigManager.getEnabledPackages(appCtx).isNotEmpty()
+            ) {
+                Log.i(TAG, "Restoring GameDetectorService monitor after $action")
+                GameDetectorService.startMonitoring(appCtx)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "BootReceiver skipped start safely: ${e.message}")
         }
     }
 

@@ -29,6 +29,8 @@ object GameConfigManager {
     private const val KEY_ACTIVE_SESSION_MANUAL = "active_session_manual"
     private const val KEY_ACTIVE_SESSION_AT_MS = "active_session_at_ms"
 
+    private val enabledGamesLock = Any()
+
     fun isAutoDetectEnabled(context: Context): Boolean {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getBoolean(KEY_AUTO_DETECT, true)
@@ -72,6 +74,7 @@ object GameConfigManager {
     fun getBatteryProtectionFloor(context: Context): Int {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getInt(KEY_BATTERY_FLOOR, 20)
+            .coerceIn(10, 50)
     }
 
     fun setBatteryProtectionFloor(context: Context, floor: Int) {
@@ -125,16 +128,30 @@ object GameConfigManager {
     }
 
     fun setGameEnabled(context: Context, packageName: String, enabled: Boolean) {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val currentSet = getEnabledPackages(context).toMutableSet()
-        if (enabled) {
-            currentSet.add(packageName)
-        } else {
-            currentSet.remove(packageName)
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) return
+        synchronized(enabledGamesLock) {
+            val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val currentSet = getEnabledPackages(context.applicationContext).toMutableSet()
+            if (enabled) {
+                currentSet.add(trimmed)
+            } else {
+                currentSet.remove(trimmed)
+            }
+            prefs.edit()
+                .putStringSet(KEY_ENABLED_GAMES, currentSet)
+                .apply()
         }
-        prefs.edit()
-            .putStringSet(KEY_ENABLED_GAMES, currentSet)
-            .apply()
+    }
+
+    fun setEnabledPackages(context: Context, packages: Set<String>) {
+        val sanitized = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        synchronized(enabledGamesLock) {
+            val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putStringSet(KEY_ENABLED_GAMES, sanitized)
+                .apply()
+        }
     }
 
     fun isGlobalCpuLockDefault(context: Context): Boolean {
@@ -305,14 +322,18 @@ object GameConfigManager {
         prefs.edit().putString(KEY_SIDEBAR_EDGE, normalized).apply()
     }
 
+    internal fun sanitizeHandleYFraction(fraction: Float): Float {
+        return if (fraction.isFinite()) fraction.coerceIn(0.02f, 0.85f) else 0.22f
+    }
+
     fun getSidebarHandleYFraction(context: Context): Float {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getFloat(KEY_SIDEBAR_HANDLE_Y, 0.22f).coerceIn(0.02f, 0.85f)
+        return sanitizeHandleYFraction(prefs.getFloat(KEY_SIDEBAR_HANDLE_Y, 0.22f))
     }
 
     fun setSidebarHandleYFraction(context: Context, fraction: Float) {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putFloat(KEY_SIDEBAR_HANDLE_Y, fraction.coerceIn(0.02f, 0.85f)).apply()
+        prefs.edit().putFloat(KEY_SIDEBAR_HANDLE_Y, sanitizeHandleYFraction(fraction)).apply()
     }
 
     fun getSidebarShortcutPackages(context: Context): List<String> {
@@ -378,13 +399,15 @@ object GameConfigManager {
         return enabledSet
             .mapNotNull { pkgName ->
                 if (pkgName == thisAppPkg) return@mapNotNull null
-                val appInfo = try {
-                    pm.getApplicationInfo(pkgName, 0)
+                try {
+                    val appInfo = pm.getApplicationInfo(pkgName, 0)
+                    val label = pm.getApplicationLabel(appInfo).toString()
+                    buildAppEntry(prefs, pkgName, label, isAdded = true)
                 } catch (_: PackageManager.NameNotFoundException) {
-                    return@mapNotNull null
+                    null
+                } catch (_: Exception) {
+                    null
                 }
-                val label = pm.getApplicationLabel(appInfo).toString()
-                buildAppEntry(prefs, pkgName, label, isAdded = true)
             }
             .sortedBy { it.appName.lowercase() }
     }
@@ -392,16 +415,24 @@ object GameConfigManager {
     fun loadLauncherCatalog(context: Context): List<AppEntry> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolveInfos = pm.queryIntentActivities(intent, 0)
+        val resolveInfos = try {
+            pm.queryIntentActivities(intent, 0)
+        } catch (_: Exception) {
+            emptyList()
+        }
         val enabledSet = getEnabledPackages(context)
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val thisAppPkg = context.packageName
 
         return resolveInfos
             .mapNotNull { resolveInfo ->
-                val pkgName = resolveInfo.activityInfo.packageName
+                val pkgName = resolveInfo.activityInfo?.packageName ?: return@mapNotNull null
                 if (pkgName == thisAppPkg) return@mapNotNull null
-                val label = resolveInfo.loadLabel(pm).toString()
+                val label = try {
+                    resolveInfo.loadLabel(pm).toString()
+                } catch (_: Exception) {
+                    pkgName
+                }
                 val isAdded = enabledSet.contains(pkgName)
                 buildAppEntry(prefs, pkgName, label, isAdded = isAdded)
             }

@@ -19,6 +19,8 @@ object SidebarToolsController {
     private const val SCREENSHOT_DIR = "/sdcard/Pictures/Screenshots"
     private const val RECORDING_DIR = "/sdcard/Movies/GameSpace"
 
+    private val recordLock = Any()
+
     private val _isRecording = MutableStateFlow(false)
     val isRecording: StateFlow<Boolean> = _isRecording.asStateFlow()
 
@@ -63,7 +65,8 @@ object SidebarToolsController {
     }
 
     fun setBrightnessFraction(fraction: Float) {
-        val clamped = fraction.coerceIn(0.05f, 1f)
+        val safeFraction = if (fraction.isFinite()) fraction else 0.7f
+        val clamped = safeFraction.coerceIn(0.05f, 1f)
         val value = (clamped * 255f).toInt().coerceIn(13, 255)
         RootManager.execute(
             "settings put system screen_brightness_mode 0 2>/dev/null; settings put system screen_brightness $value 2>/dev/null"
@@ -86,7 +89,8 @@ object SidebarToolsController {
         try {
             val audio = context.applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             val max = audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-            val target = (fraction.coerceIn(0f, 1f) * max).toInt().coerceIn(0, max)
+            val safeFraction = if (fraction.isFinite()) fraction else 0.5f
+            val target = (safeFraction.coerceIn(0f, 1f) * max).toInt().coerceIn(0, max)
             if (target > 0) {
                 savedVolumeBeforeMute = target
                 audio.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0)
@@ -144,9 +148,9 @@ object SidebarToolsController {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val filePath = "$SCREENSHOT_DIR/GameSpace_$timestamp.png"
         val quotedPath = RootManager.quoteShellArg(filePath)
-        val cmd = "mkdir -p $SCREENSHOT_DIR && screencap -p $quotedPath && ls -s $quotedPath"
+        val cmd = "mkdir -p $SCREENSHOT_DIR && screencap -p $quotedPath && if [ -s $quotedPath ]; then echo OK; else rm -f $quotedPath; fi"
         val out = RootManager.executeAndGetOutput(cmd)
-        val success = out.any { it.contains("GameSpace_$timestamp.png") }
+        val success = out.any { it.trim() == "OK" }
         if (success) {
             try {
                 MediaScannerConnection.scanFile(
@@ -171,49 +175,70 @@ object SidebarToolsController {
     }
 
     fun startScreenRecord(): String? {
-        if (_isRecording.value || checkScreenRecordRunning()) {
-            _isRecording.value = true
-            return activeRecordingPath
+        synchronized(recordLock) {
+            if (_isRecording.value || checkScreenRecordRunning()) {
+                _isRecording.value = true
+                return activeRecordingPath
+            }
+            val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+            val filePath = "$RECORDING_DIR/GameSpace_$timestamp.mp4"
+            val quotedPath = RootManager.quoteShellArg(filePath)
+            val cmd = "mkdir -p $RECORDING_DIR && (screenrecord --bit-rate 12000000 $quotedPath >/dev/null 2>&1 &)"
+            RootManager.execute(cmd)
+            try {
+                Thread.sleep(150L)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            val started = checkScreenRecordRunning()
+            _isRecording.value = started
+            if (started) {
+                activeRecordingPath = filePath
+                Log.i(TAG, "Screen recording started: $filePath")
+                return filePath
+            }
+            activeRecordingPath = null
+            Log.w(TAG, "Screen recording failed to start")
+            return null
         }
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val filePath = "$RECORDING_DIR/GameSpace_$timestamp.mp4"
-        val quotedPath = RootManager.quoteShellArg(filePath)
-        val cmd = "mkdir -p $RECORDING_DIR && (screenrecord --bit-rate 12000000 $quotedPath >/dev/null 2>&1 &)"
-        RootManager.execute(cmd)
-        try {
-            Thread.sleep(150L)
-        } catch (_: InterruptedException) {}
-        val started = checkScreenRecordRunning()
-        _isRecording.value = started
-        if (started) {
-            activeRecordingPath = filePath
-            Log.i(TAG, "Screen recording started: $filePath")
-            return filePath
-        }
-        activeRecordingPath = null
-        Log.w(TAG, "Screen recording failed to start")
-        return null
     }
 
     fun stopScreenRecord(context: Context): String? {
-        RootManager.execute("pkill -2 screenrecord 2>/dev/null; sleep 0.4")
-        _isRecording.value = false
-        val savedPath = activeRecordingPath
-        activeRecordingPath = null
-        if (!savedPath.isNullOrEmpty()) {
-            try {
-                MediaScannerConnection.scanFile(
-                    context.applicationContext,
-                    arrayOf(savedPath),
-                    arrayOf("video/mp4"),
-                    null
-                )
-            } catch (e: Exception) {
-                Log.w(TAG, "Media scan failed for recording: ${e.message}")
+        return synchronized(recordLock) {
+            RootManager.execute("pkill -2 screenrecord 2>/dev/null; sleep 0.4")
+            if (checkScreenRecordRunning()) {
+                RootManager.execute("pkill -TERM screenrecord 2>/dev/null; sleep 0.2")
             }
-            Log.i(TAG, "Screen recording saved: $savedPath")
+            _isRecording.value = checkScreenRecordRunning()
+            val savedPath = activeRecordingPath
+            activeRecordingPath = null
+            if (!savedPath.isNullOrEmpty()) {
+                try {
+                    MediaScannerConnection.scanFile(
+                        context.applicationContext,
+                        arrayOf(savedPath),
+                        arrayOf("video/mp4"),
+                        null
+                    )
+                } catch (e: Exception) {
+                    Log.w(TAG, "Media scan failed for recording: ${e.message}")
+                }
+                Log.i(TAG, "Screen recording saved: $savedPath")
+            }
+            savedPath
         }
-        return savedPath
+    }
+
+    internal fun hasAmStartSucceeded(outputLines: List<String>): Boolean {
+        val hasStarting = outputLines.any { it.trim().startsWith("Starting:") }
+        if (!hasStarting) return false
+        return outputLines.none { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("Error", ignoreCase = true) ||
+                trimmed.startsWith("Exception", ignoreCase = true) ||
+                trimmed.contains("SecurityException") ||
+                trimmed.contains("ActivityNotFoundException")
+        }
     }
 
     fun launchFloatingApp(context: Context, packageName: String): Boolean {
@@ -230,8 +255,7 @@ object SidebarToolsController {
                 am start --windowingMode 5 -n $quotedComp
             """.trimIndent()
             val out = RootManager.executeAndGetOutput(cmd)
-            val failed = out.any { it.startsWith("Error:") }
-            if (!failed && out.isNotEmpty()) {
+            if (hasAmStartSucceeded(out)) {
                 Log.i(TAG, "Launched $packageName in AOSP freeform window")
                 return true
             }

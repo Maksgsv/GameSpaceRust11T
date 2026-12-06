@@ -7,9 +7,13 @@ use gamespace_agate::kernel::fpsgo::{
 };
 use gamespace_agate::kernel::io::{
     cmdline_matches_cli_subcommand, parse_battery_temp_c, parse_thermal_zone_temp_c,
+    write_atomic_secure,
 };
-use gamespace_agate::kernel::power::PowerController;
-use gamespace_agate::kernel::snapshot::KernelSnapshot;
+use gamespace_agate::kernel::power::{
+    evaluate_charge_stop_safety, parse_battery_capacity, ChargeStopSafetyAction, PowerController,
+    PowerSafetyConfig, INPUT_SUSPEND_NODE,
+};
+use gamespace_agate::kernel::snapshot::{KernelSnapshot, NodeEntry};
 use gamespace_agate::kernel::thermal::{
     BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF, BYPASS_CLBCCT, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF,
     STOCK_CLBCCT,
@@ -17,7 +21,8 @@ use gamespace_agate::kernel::thermal::{
 use gamespace_agate::kernel::touch::{
     TouchPreset, IOCTL_GET_CUR_VALUE, IOCTL_RESET_MODE, IOCTL_SET_CUR_VALUE,
 };
-use gamespace_agate::kernel::uclamp::{STOCK_FG_MIN, STOCK_TOP_APP_MIN};
+use gamespace_agate::kernel::uclamp::{sanitize_stock_uclamp, STOCK_FG_MIN, STOCK_TOP_APP_MIN};
+use gamespace_agate::kernel::uinput::parse_command_line;
 use gamespace_agate::{KernelManager, PerformanceLevel, TuningOptions};
 
 use std::fs;
@@ -411,4 +416,259 @@ fn test_cmdline_matches_package_and_guard_grace_config() {
         ..Default::default()
     });
     assert_eq!(high_daemon.config().app_death_grace_secs, 300);
+}
+
+#[test]
+fn test_non_finite_temp_strings_rejected_fail_closed() {
+    for bad in ["NaN", "nan", "inf", "-inf", "infinity", "-Infinity"] {
+        assert!(
+            parse_thermal_zone_temp_c(bad).is_err(),
+            "expected thermal parser to reject '{}'",
+            bad
+        );
+        assert!(
+            parse_battery_temp_c(bad).is_err(),
+            "expected battery parser to reject '{}'",
+            bad
+        );
+    }
+}
+
+#[test]
+fn test_power_controller_with_state_dir_sanitizes_invalid_and_nan_config() {
+    let dir = temp_test_dir("power_cfg");
+    let power = PowerController::with_state_dir(
+        PowerSafetyConfig {
+            floor_percent: 3,
+            hysteresis_percent: 99,
+            max_battery_temp_c: f32::NAN,
+        },
+        &dir,
+    );
+    assert_eq!(power.config().floor_percent, 10);
+    assert_eq!(power.config().hysteresis_percent, 30);
+    assert!((power.config().max_battery_temp_c - 48.0).abs() < 0.01);
+
+    let clamped_hi = PowerController::with_state_dir(
+        PowerSafetyConfig {
+            floor_percent: 90,
+            hysteresis_percent: 5,
+            max_battery_temp_c: 80.0,
+        },
+        &dir,
+    );
+    assert_eq!(clamped_hi.config().floor_percent, 50);
+    assert_eq!(clamped_hi.config().hysteresis_percent, 5);
+    assert!((clamped_hi.config().max_battery_temp_c - 55.0).abs() < 0.01);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_charge_stop_safety_evaluator_fails_closed_on_missing_capacity_and_temp() {
+    let cfg = PowerSafetyConfig::default();
+
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, None, Some(35.0), &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), None, &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), Some(f32::NAN), &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(20), Some(35.0), &cfg),
+        ChargeStopSafetyAction::TripFloorAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), Some(48.0), &cfg),
+        ChargeStopSafetyAction::TripSafetyAndRestore
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(true, false, Some(60), Some(42.5), &cfg),
+        ChargeStopSafetyAction::KeepCurrent
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(false, true, Some(24), Some(35.0), &cfg),
+        ChargeStopSafetyAction::KeepCurrent
+    );
+    assert_eq!(
+        evaluate_charge_stop_safety(false, true, Some(25), Some(35.0), &cfg),
+        ChargeStopSafetyAction::ClearHysteresis
+    );
+}
+
+#[test]
+fn test_atomic_secure_file_write_replaces_existing_without_leaving_temp() {
+    let dir = temp_test_dir("atomic_write");
+    let target = dir.join("state.json");
+
+    write_atomic_secure(&target, "{\"step\":1}\n", 0o600).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"step\":1}\n");
+
+    write_atomic_secure(&target, "{\"step\":2}\n", 0o600).unwrap();
+    assert_eq!(fs::read_to_string(&target).unwrap(), "{\"step\":2}\n");
+
+    let names: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    assert_eq!(names, vec!["state.json".to_string()]);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_kernel_manager_restore_clears_tuning_active_atomically() {
+    let dir = temp_test_dir("km_restore_atomic");
+    let mut km = KernelManager::with_state_dir(&dir);
+
+    assert!(!km.is_tuning_active());
+    km.apply_balanced_mode().unwrap();
+    assert!(km.is_tuning_active());
+
+    let leftover_tmps: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| name.contains(".tmp."))
+        .collect();
+    assert!(
+        leftover_tmps.is_empty(),
+        "unexpected temp files after apply: {:?}",
+        leftover_tmps
+    );
+
+    km.restore_default_mode().unwrap();
+    assert!(!km.is_tuning_active());
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_uinput_parse_command_line_edge_cases() {
+    assert_eq!(parse_command_line("   # comment line  ").unwrap(), None);
+    assert_eq!(parse_command_line("   ").unwrap(), None);
+    assert!(parse_command_line("M 10 100 200").is_err());
+    assert!(parse_command_line("U 10").is_err());
+    assert!(parse_command_line("D 0 100").is_err());
+    assert!(parse_command_line("B D:0:10:20;BAD").is_err());
+    assert!(parse_command_line("UNKNOWN 1 2").is_err());
+}
+
+#[test]
+fn test_watchdog_heartbeat_age_and_invalid_pid_sanitization() {
+    let dir = temp_test_dir("guard_hb_age");
+    let hb_path = WatchdogDaemon::heartbeat_path(&dir);
+
+    // Prior-session stale heartbeat (100 < started_mono 5000) should clamp to started_mono
+    fs::write(&hb_path, "100\n").unwrap();
+    assert_eq!(
+        WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 5002, 5000),
+        2
+    );
+    assert_eq!(
+        WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 5030, 5000),
+        30
+    );
+
+    // Fresh monotonic heartbeat
+    fs::write(&hb_path, "5020\n").unwrap();
+    assert_eq!(
+        WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 5024, 5000),
+        4
+    );
+
+    // Wall-clock / future timestamp (> now_mono + 2) falls back to file mtime bounded by since_start
+    fs::write(&hb_path, "1796581880\n").unwrap();
+    let age = WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 200, 100);
+    assert!(
+        age <= 5,
+        "expected fresh wall-clock fallback age <= 5s, got {}",
+        age
+    );
+
+    // Invalid PIDs (<= 1) are filtered to None, valid PID > 1 preserved
+    let d_zero = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(0),
+        ..Default::default()
+    });
+    assert_eq!(d_zero.config().app_pid, None);
+
+    let d_neg = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(-1),
+        ..Default::default()
+    });
+    assert_eq!(d_neg.config().app_pid, None);
+
+    let d_init = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(d_init.config().app_pid, None);
+
+    let d_valid = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(4321),
+        ..Default::default()
+    });
+    assert_eq!(d_valid.config().app_pid, Some(4321));
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_touch_controller_with_state_dir_uses_custom_snapshot_path() {
+    let dir = temp_test_dir("touch_state_dir");
+    let km = KernelManager::with_state_dir(&dir);
+    assert_eq!(km.touch.snapshot_path(), dir.join("touch_snapshot.json"));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_battery_capacity_rejects_above_100_and_invalid() {
+    assert_eq!(parse_battery_capacity("0").unwrap(), 0);
+    assert_eq!(parse_battery_capacity(" 85\n").unwrap(), 85);
+    assert_eq!(parse_battery_capacity("100").unwrap(), 100);
+    assert!(parse_battery_capacity("101").is_err());
+    assert!(parse_battery_capacity("255").is_err());
+    assert!(parse_battery_capacity("").is_err());
+    assert!(parse_battery_capacity("-1").is_err());
+}
+
+#[test]
+fn test_uclamp_stock_sanitization_and_snapshot_safe_revert_never_suspends_charging() {
+    assert_eq!(sanitize_stock_uclamp(Some("10.00"), STOCK_TOP_APP_MIN), "10.00");
+    assert_eq!(sanitize_stock_uclamp(Some("0"), STOCK_TOP_APP_MIN), "0");
+    assert_eq!(sanitize_stock_uclamp(Some("max"), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some("NaN"), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some(""), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some("80.0"), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some("-1"), STOCK_FG_MIN), STOCK_FG_MIN);
+
+    let tampered_input_suspend = NodeEntry {
+        path: INPUT_SUSPEND_NODE.to_string(),
+        value: "1".to_string(),
+        existed: true,
+        is_readable: true,
+        mode: 0o660,
+        uid: Some(1000),
+        gid: Some(1000),
+    };
+    assert_eq!(KernelSnapshot::safe_revert_value(&tampered_input_suspend), "0");
+
+    let tampered_uclamp = NodeEntry {
+        path: "/dev/cpuctl/top-app/cpu.uclamp.min".to_string(),
+        value: "max".to_string(),
+        existed: true,
+        is_readable: true,
+        mode: 0o644,
+        uid: None,
+        gid: None,
+    };
+    assert_eq!(KernelSnapshot::safe_revert_value(&tampered_uclamp), STOCK_TOP_APP_MIN);
 }

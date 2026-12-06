@@ -3,13 +3,20 @@ package com.agate.gamebooster.service
 import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Log
 import com.agate.gamebooster.kernel.RustEngineBridge
 import com.agate.gamebooster.model.TelemetryData
 import com.agate.gamebooster.root.RootManager
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
@@ -19,9 +26,78 @@ class TelemetryCollector(
     private val scope: CoroutineScope,
     context: Context? = null
 ) {
+    private var customSampler: (() -> TelemetryData)? = null
+
+    internal constructor(
+        scope: CoroutineScope,
+        sampleOverride: () -> TelemetryData
+    ) : this(scope, null) {
+        customSampler = sampleOverride
+    }
+
     companion object {
+        private const val TAG = "TelemetryCollector"
+        private val LAYER_META_MARKERS = arrayOf(" parentId=", " relativeParentId=", " z=")
+        private val FRAME_REGEX = Regex("""frame=(\d+)""")
+        private val WHITESPACE_REGEX = Regex("\\s+")
+        private val POSIX_ERE_META_REGEX = Regex("""([.^$*+?()\[\]{}|\\])""")
+
+        internal fun buildPosixEreSurfacePattern(pkg: String?): String {
+            val trimmed = pkg?.trim()
+            if (trimmed.isNullOrEmpty()) return "SurfaceView"
+            val escaped = POSIX_ERE_META_REGEX.replace(trimmed) { "\\${it.value}" }
+            return "($escaped|SurfaceView)"
+        }
+
         @Volatile
         private var directJniBlockedBySelinux: Boolean = false
+
+        internal fun unwrapLayerName(raw: String): String {
+            val trimmed = raw.trim()
+            if (!trimmed.startsWith("RequestedLayerState{") || !trimmed.endsWith("}")) {
+                return trimmed
+            }
+            val body = trimmed.removePrefix("RequestedLayerState{").removeSuffix("}").trim()
+            var metaIdx = Int.MAX_VALUE
+            for (marker in LAYER_META_MARKERS) {
+                val idx = body.lastIndexOf(marker)
+                if (idx in 1 until metaIdx) {
+                    metaIdx = idx
+                }
+            }
+            return (if (metaIdx != Int.MAX_VALUE) body.substring(0, metaIdx) else body).trim()
+        }
+
+        internal fun isRenderableGameLayer(layer: String): Boolean {
+            if (layer.isEmpty()) return false
+            return !layer.startsWith("Background", ignoreCase = true) &&
+                !layer.startsWith("ActivityRecord", ignoreCase = true) &&
+                !layer.startsWith("Wallpaper", ignoreCase = true) &&
+                !layer.startsWith("Splash Screen", ignoreCase = true) &&
+                !layer.startsWith("SnapshotStartingWindow", ignoreCase = true)
+        }
+
+        internal fun sanitizeFiniteFloat(value: Double, fallback: Float = 0f): Float {
+            val f = value.toFloat()
+            return if (f.isFinite()) f else fallback
+        }
+
+        internal fun sanitizeFiniteDouble(value: Double, fallback: Double = 0.0): Double {
+            return if (value.isFinite()) value else fallback
+        }
+    }
+
+    private class SamplingState {
+        val nativeBuf = LongArray(12)
+        var lastFrameCount: Long = -1L
+        var lastSampleTimeMs: Long = 0L
+        var currentFps: Int = 0
+        var cachedLayerName: String? = null
+        var cachedLayerPkg: String? = null
+        var unsupportedLatencyLayer: String? = null
+        var layerRefreshCounter: Int = 0
+        var latencyProbeTick: Int = 0
+        var frameDumpTick: Int = 0
     }
 
     private val powerManager: PowerManager? =
@@ -31,30 +107,25 @@ class TelemetryCollector(
     val telemetry: StateFlow<TelemetryData> = _telemetry.asStateFlow()
 
     private var job: Job? = null
-    private val nativeBuf = LongArray(12)
-
-    private var lastFrameCount: Long = -1L
-    private var lastSampleTimeMs: Long = 0L
-    private var currentFps: Int = 0
-    private var cachedLayerName: String? = null
-    private var cachedLayerPkg: String? = null
-    private var unsupportedLatencyLayer: String? = null
-    private var layerRefreshCounter: Int = 0
-    private var latencyProbeTick: Int = 0
-    private var frameDumpTick: Int = 0
-    private val frameRegex = Regex("""frame=(\d+)""")
-    private val whitespaceRegex = Regex("\\s+")
 
     fun start(intervalMs: Long = 1000L) {
         if (job?.isActive == true) return
+        val safeIntervalMs = intervalMs.coerceAtLeast(20L)
 
         job = scope.launch(Dispatchers.IO) {
+            val state = SamplingState()
             while (isActive) {
                 if (powerManager?.isInteractive != false) {
-                    val data = collectTelemetry()
-                    _telemetry.value = data
+                    try {
+                        val data = customSampler?.invoke() ?: collectTelemetry(state)
+                        _telemetry.value = data
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Telemetry sample error: ${e.message}")
+                    }
                 }
-                delay(intervalMs)
+                delay(safeIntervalMs)
             }
         }
     }
@@ -62,15 +133,6 @@ class TelemetryCollector(
     fun stop() {
         job?.cancel()
         job = null
-        lastFrameCount = -1L
-        lastSampleTimeMs = 0L
-        currentFps = 0
-        cachedLayerName = null
-        cachedLayerPkg = null
-        unsupportedLatencyLayer = null
-        layerRefreshCounter = 0
-        latencyProbeTick = 0
-        frameDumpTick = 0
     }
 
     private fun readSysfsDirect(path: String): String {
@@ -81,7 +143,8 @@ class TelemetryCollector(
         }
     }
 
-    private fun collectTelemetry(): TelemetryData {
+    private fun collectTelemetry(state: SamplingState): TelemetryData {
+        val nativeBuf = state.nativeBuf
         val jniOk = !directJniBlockedBySelinux &&
             GameSpaceNative.isLoaded &&
             GameSpaceNative.nativeReadTelemetry(nativeBuf)
@@ -101,11 +164,7 @@ class TelemetryCollector(
             socMilliCJni <= 0L ||
             batDeciCJni <= 0L ||
             chargeStopJni < 0
-        val needsCliFallback = coreSelinuxDenied ||
-            socMilliCJni <= 0L ||
-            batDeciCJni <= 0L ||
-            chargeStopJni < 0 ||
-            gpuMhzJni < 0
+        val needsCliFallback = coreSelinuxDenied || gpuMhzJni < 0
 
         if (coreSelinuxDenied && GameSpaceNative.isLoaded) {
             directJniBlockedBySelinux = true
@@ -136,13 +195,31 @@ class TelemetryCollector(
 
         val gpuFreqMhz = if (gpuMhzJni >= 0) gpuMhzJni else (statusJson?.optInt("gpuMhz", 0) ?: 0)
         val gpuLoadPct = if (gpuLoadJni >= 0) gpuLoadJni else (statusJson?.optInt("gpuLoadPct", 0) ?: 0)
-        val tempCpu = if (socMilliCJni > 0L) (socMilliCJni / 1000.0f) else (statusJson?.optDouble("socTempC", 0.0)?.toFloat() ?: 0f)
-        val tempBattery = if (batDeciCJni > 0L) (batDeciCJni / 10.0f) else (statusJson?.optDouble("batTempC", 0.0)?.toFloat() ?: 0f)
+        val tempCpu = if (socMilliCJni > 0L) {
+            socMilliCJni / 1000.0f
+        } else {
+            sanitizeFiniteFloat(statusJson?.optDouble("socTempC", 0.0) ?: 0.0, 0f)
+        }
+        val tempBattery = if (batDeciCJni > 0L) {
+            batDeciCJni / 10.0f
+        } else {
+            sanitizeFiniteFloat(statusJson?.optDouble("batTempC", 0.0) ?: 0.0, 0f)
+        }
 
-        val voltMicro = if (voltUvJni > 0L) voltUvJni.toDouble() else (statusJson?.optDouble("voltageNowUv", 0.0) ?: 0.0)
-        val currMicro = if (currUaJni != Long.MIN_VALUE) currUaJni.toDouble() else (statusJson?.optDouble("currentNowUa", 0.0) ?: 0.0)
+        val voltMicro = if (voltUvJni > 0L) {
+            voltUvJni.toDouble()
+        } else {
+            sanitizeFiniteDouble(statusJson?.optDouble("voltageNowUv", 0.0) ?: 0.0, 0.0)
+        }
+        val currMicro = if (currUaJni != Long.MIN_VALUE) {
+            currUaJni.toDouble()
+        } else {
+            sanitizeFiniteDouble(statusJson?.optDouble("currentNowUa", 0.0) ?: 0.0, 0.0)
+        }
         val watt = if (voltMicro > 0.0) {
-            abs((voltMicro / 1_000_000.0) * (currMicro / 1_000_000.0)).toFloat()
+            abs((voltMicro / 1_000_000.0) * (currMicro / 1_000_000.0))
+                .toFloat()
+                .takeIf { it.isFinite() } ?: 0f
         } else {
             0f
         }
@@ -155,12 +232,12 @@ class TelemetryCollector(
             ?: (GameDetectorService.activeGamePackage != null)
 
         val pkg = GameDetectorService.activeGamePackage
-        val latencyFps = sampleFpsViaLatency(pkg)
+        val latencyFps = sampleFpsViaLatency(pkg, state)
         val finalFps = if (latencyFps > 0) {
-            currentFps = latencyFps
+            state.currentFps = latencyFps
             latencyFps
         } else {
-            sampleFpsViaFrameDump(pkg)
+            sampleFpsViaFrameDump(pkg, state)
         }
 
         val frameTimeMs = if (finalFps > 0) 1000f / finalFps else 0f
@@ -182,30 +259,13 @@ class TelemetryCollector(
         )
     }
 
-    private fun unwrapLayerName(raw: String): String {
-        val trimmed = raw.trim()
-        if (!trimmed.startsWith("RequestedLayerState{") || !trimmed.endsWith("}")) {
-            return trimmed
-        }
-        val body = trimmed.removePrefix("RequestedLayerState{").removeSuffix("}").trim()
-        val metaIdx = listOf(" parentId=", " relativeParentId=", " z=")
-            .map { body.lastIndexOf(it) }
-            .filter { it > 0 }
-            .minOrNull()
-        return (if (metaIdx != null) body.substring(0, metaIdx) else body).trim()
-    }
-
-    private fun isRenderableGameLayer(layer: String): Boolean {
-        if (layer.isEmpty()) return false
-        return !layer.startsWith("Background", ignoreCase = true) &&
-            !layer.startsWith("ActivityRecord", ignoreCase = true) &&
-            !layer.startsWith("Wallpaper", ignoreCase = true) &&
-            !layer.startsWith("Splash Screen", ignoreCase = true) &&
-            !layer.startsWith("SnapshotStartingWindow", ignoreCase = true)
-    }
-
-    private fun resolveTargetLayer(pkg: String?): String? {
-        if (pkg != cachedLayerPkg || layerRefreshCounter % 5 == 0) {
+    private fun resolveTargetLayer(pkg: String?, state: SamplingState): String? {
+        if (pkg != state.cachedLayerPkg || state.layerRefreshCounter % 5 == 0) {
+            if (pkg != state.cachedLayerPkg) {
+                state.lastFrameCount = -1L
+                state.lastSampleTimeMs = 0L
+                state.currentFps = 0
+            }
             val layers = RootManager.executeAndGetOutput("dumpsys SurfaceFlinger --list 2>/dev/null")
                 .asSequence()
                 .map(::unwrapLayerName)
@@ -217,27 +277,27 @@ class TelemetryCollector(
             } else {
                 layers.firstOrNull { it.contains("SurfaceView", ignoreCase = true) }
             }
-            if (resolved != cachedLayerName || pkg != cachedLayerPkg) {
-                unsupportedLatencyLayer = null
+            if (resolved != state.cachedLayerName || pkg != state.cachedLayerPkg) {
+                state.unsupportedLatencyLayer = null
             }
-            cachedLayerName = resolved
-            cachedLayerPkg = pkg
+            state.cachedLayerName = resolved
+            state.cachedLayerPkg = pkg
         }
-        layerRefreshCounter++
-        return cachedLayerName
+        state.layerRefreshCounter++
+        return state.cachedLayerName
     }
 
-    private fun sampleFpsViaLatency(pkg: String?): Int {
-        val layer = resolveTargetLayer(pkg) ?: return 0
-        val tick = latencyProbeTick++
-        if (layer == unsupportedLatencyLayer && tick % 5 != 0) {
+    private fun sampleFpsViaLatency(pkg: String?, state: SamplingState): Int {
+        val layer = resolveTargetLayer(pkg, state) ?: return 0
+        val tick = state.latencyProbeTick++
+        if (layer == state.unsupportedLatencyLayer && tick % 5 != 0) {
             return 0
         }
         val lines = RootManager.executeAndGetOutput(
             "dumpsys SurfaceFlinger --latency ${RootManager.quoteShellArg(layer)} 2>/dev/null"
         )
         if (lines.size <= 2) {
-            unsupportedLatencyLayer = layer
+            state.unsupportedLatencyLayer = layer
             return 0
         }
         val nowNs = System.nanoTime()
@@ -247,7 +307,7 @@ class TelemetryCollector(
         for (i in 1 until lines.size) {
             val trimmed = lines[i].trim()
             if (trimmed.isEmpty()) continue
-            val parts = trimmed.split(whitespaceRegex)
+            val parts = trimmed.split(WHITESPACE_REGEX)
             val actualNs = parts.getOrNull(1)?.toLongOrNull() ?: continue
             if (actualNs <= 0L || actualNs >= Long.MAX_VALUE) continue
             if (actualNs > latestTs) latestTs = actualNs
@@ -256,50 +316,46 @@ class TelemetryCollector(
             }
         }
         if (latestTs > 0L && (nowNs - latestTs) <= 1_200_000_000L && countInWindow > 0) {
-            unsupportedLatencyLayer = null
+            state.unsupportedLatencyLayer = null
             return countInWindow.coerceIn(1, 144)
         }
         return 0
     }
 
-    private fun sampleFpsViaFrameDump(pkg: String?): Int {
+    private fun sampleFpsViaFrameDump(pkg: String?, state: SamplingState): Int {
         val now = SystemClock.uptimeMillis()
-        val tick = frameDumpTick++
-        if (tick % 2 != 0 && lastSampleTimeMs > 0L && (now - lastSampleTimeMs) <= 2500L) {
-            return currentFps
+        val tick = state.frameDumpTick++
+        if (tick % 2 != 0 && state.lastSampleTimeMs > 0L && (now - state.lastSampleTimeMs) <= 2500L) {
+            return state.currentFps
         }
-        val sfPattern = if (!pkg.isNullOrEmpty()) {
-            "(${Regex.escape(pkg)}|SurfaceView)"
-        } else {
-            "SurfaceView"
-        }
+        val sfPattern = buildPosixEreSurfacePattern(pkg)
         val sfCmd = "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i ${RootManager.quoteShellArg(sfPattern)} | grep -oE 'frame=[0-9]+'"
         val frameLines = RootManager.executeAndGetOutput(sfCmd)
         val currentMaxFrame = frameLines.mapNotNull { line ->
-            frameRegex.find(line)?.groupValues?.get(1)?.toLongOrNull()
+            FRAME_REGEX.find(line)?.groupValues?.get(1)?.toLongOrNull()
         }.maxOrNull() ?: -1L
 
         var calculatedFps = 0
-        if (currentMaxFrame > 0L && lastFrameCount > 0L && currentMaxFrame >= lastFrameCount) {
-            val dtMs = now - lastSampleTimeMs
-            val dFrames = currentMaxFrame - lastFrameCount
+        if (currentMaxFrame > 0L && state.lastFrameCount > 0L && currentMaxFrame >= state.lastFrameCount) {
+            val dtMs = now - state.lastSampleTimeMs
+            val dFrames = currentMaxFrame - state.lastFrameCount
             if (dtMs in 400..4000) {
                 val rawFps = ((dFrames * 1000f) / dtMs).roundToInt()
                 calculatedFps = rawFps.coerceIn(0, 144)
-                currentFps = calculatedFps
-                lastFrameCount = currentMaxFrame
-                lastSampleTimeMs = now
+                state.currentFps = calculatedFps
+                state.lastFrameCount = currentMaxFrame
+                state.lastSampleTimeMs = now
             } else if (dtMs > 4000L) {
-                lastFrameCount = currentMaxFrame
-                lastSampleTimeMs = now
-                currentFps = 0
+                state.lastFrameCount = currentMaxFrame
+                state.lastSampleTimeMs = now
+                state.currentFps = 0
             }
         } else if (currentMaxFrame > 0L) {
-            lastFrameCount = currentMaxFrame
-            lastSampleTimeMs = now
-            currentFps = 0
+            state.lastFrameCount = currentMaxFrame
+            state.lastSampleTimeMs = now
+            state.currentFps = 0
         } else {
-            currentFps = 0
+            state.currentFps = 0
         }
         return calculatedFps
     }

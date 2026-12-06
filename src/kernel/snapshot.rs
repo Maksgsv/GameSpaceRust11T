@@ -11,7 +11,9 @@ use crate::kernel::fpsgo::{
     STOCK_FBT_ULTRA_RESCUE, STOCK_FPSGO_ENABLE, STOCK_FPSGO_FORCE_ONOFF, STOCK_FSTB_MARGIN_MODE,
     STOCK_FSTB_MARGIN_MODE_GPU, STOCK_GBE_ENABLE, STOCK_GPU_BLOCK_BOOST,
 };
-use crate::kernel::io::{node_exists, read_node, set_mode_and_owner, write_if_exists};
+use crate::kernel::io::{
+    node_exists, read_node, set_mode_and_owner, write_atomic_secure, write_if_exists,
+};
 use crate::kernel::power::INPUT_SUSPEND_NODE;
 use crate::kernel::ppm::{
     PPM_ENABLED, PPM_HARD_USERLIMIT_MAX_CPU_FREQ, PPM_HARD_USERLIMIT_MIN_CPU_FREQ,
@@ -221,11 +223,21 @@ impl KernelSnapshot {
         Self::ensure_secure_dir(dir)?;
         let snapshot_path = dir.join("baseline.json");
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(&snapshot_path, json).map_err(|e| {
-            GameSpaceError::KernelIo(snapshot_path.to_string_lossy().into_owned(), e)
-        })?;
-        let _ = set_mode_and_owner(&snapshot_path.to_string_lossy(), Some(0o600), None, None);
+        write_atomic_secure(&snapshot_path, &json, 0o600)?;
         Ok(())
+    }
+
+    pub fn safe_revert_value(entry: &NodeEntry) -> &str {
+        match entry.path.as_str() {
+            INPUT_SUSPEND_NODE => "0",
+            "/dev/cpuctl/top-app/cpu.uclamp.min" => {
+                UclampManager::sanitize_stock_uclamp(Some(&entry.value), STOCK_TOP_APP_MIN)
+            }
+            "/dev/cpuctl/foreground/cpu.uclamp.min" => {
+                UclampManager::sanitize_stock_uclamp(Some(&entry.value), STOCK_FG_MIN)
+            }
+            _ => entry.value.as_str(),
+        }
     }
 
     pub fn revert_all(&self) -> Result<()> {
@@ -234,7 +246,8 @@ impl KernelSnapshot {
             if !entry.existed {
                 continue;
             }
-            if let Err(e) = write_if_exists(&entry.path, &format!("{}\n", entry.value)) {
+            let val = Self::safe_revert_value(entry);
+            if let Err(e) = write_if_exists(&entry.path, &format!("{}\n", val)) {
                 log::warn!("Snapshot revert warning for {}: {}", entry.path, e);
                 if first_err.is_none() {
                     first_err = Some(e);
@@ -248,13 +261,14 @@ impl KernelSnapshot {
 
         for entry in self.scalar_nodes.values() {
             if entry.existed && entry.is_readable {
+                let val = Self::safe_revert_value(entry);
                 if let Ok(actual) = read_node(&entry.path) {
-                    if actual.trim() != entry.value {
+                    if actual.trim() != val {
                         log::warn!(
                             "Post-revert readback mismatch at {}: got '{}', expected '{}'",
                             entry.path,
                             actual.trim(),
-                            entry.value
+                            val
                         );
                     }
                 }
@@ -343,9 +357,7 @@ done\n",
             agate_dir = DEFAULT_AGATE_DIR,
         );
 
-        fs::write(&script_path, content)
-            .map_err(|e| GameSpaceError::KernelIo(script_path.to_string_lossy().into_owned(), e))?;
-        let _ = set_mode_and_owner(&script_path.to_string_lossy(), Some(0o700), None, None);
+        write_atomic_secure(&script_path, &content, 0o700)?;
         Ok(script_path)
     }
 }

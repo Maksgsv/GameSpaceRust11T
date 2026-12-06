@@ -4,11 +4,13 @@ import android.app.Application
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import com.agate.gamebooster.kernel.KernelTuner
+import com.agate.gamebooster.kernel.RustEngineBridge
 import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.components.clearAppIconBitmapCache
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -22,12 +24,19 @@ class GameBoosterApp : Application() {
         super.onCreate()
         Log.i(TAG, "Initializing Agate Game Booster")
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        KernelTuner.setAppContext(this)
         RootManager.init(isDebuggable)
         RootManager.requestRootAsync { granted ->
-            KernelTuner.setAppContext(this@GameBoosterApp)
             if (granted) {
                 appScope.launch {
-                    UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = this@GameBoosterApp)
+                    try {
+                        RustEngineBridge.ensureBinariesReady(this@GameBoosterApp)
+                        UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = this@GameBoosterApp)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Startup root initialization failed: ${e.message}")
+                    }
                 }
             }
             if (GameConfigManager.isAutoDetectEnabled(this@GameBoosterApp)) {

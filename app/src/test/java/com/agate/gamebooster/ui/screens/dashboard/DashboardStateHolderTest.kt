@@ -4,10 +4,14 @@ import com.agate.gamebooster.kernel.TelemetryAndBackgroundController
 import com.agate.gamebooster.model.AppEntry
 import com.agate.gamebooster.model.TouchProfile
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlin.coroutines.CoroutineContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -32,16 +36,21 @@ class DashboardStateHolderTest {
             AppEntry(packageName = "com.game.alpha", appName = "Alpha", isAddedToLibrary = true),
             AppEntry(packageName = "com.game.beta", appName = "Beta", isAddedToLibrary = true)
         )
+        var loadLibraryHook: (suspend () -> List<AppEntry>)? = null
         var availableRamMb = 4096L
         var shortcutCount = 3
         var miniTelemetry = DashboardMiniTelemetry(availableRamMb = 4200L, socTempC = 44, batTempC = 33)
+        var miniTelemetryError: Throwable? = null
         var cleanDeferred: CompletableDeferred<TelemetryAndBackgroundController.CleanResult>? = null
+        var cleanError: Throwable? = null
         var cleanCalls = 0
         var cleanResult = TelemetryAndBackgroundController.CleanResult(
             freedMemMb = 512L,
             stoppedAppsCount = 4,
             availableRamMb = 4608L
         )
+        var auditDeferred: CompletableDeferred<TelemetryAndBackgroundController.TelemetryVerificationReport>? = null
+        var auditError: Throwable? = null
         var auditCalls = 0
         var auditReport = TelemetryAndBackgroundController.TelemetryVerificationReport(
             totalChecked = 4,
@@ -67,10 +76,16 @@ class DashboardStateHolderTest {
         override fun readAutoDetectEnabled(): Boolean = lastAutoDetect
         override suspend fun checkRootGranted(): Boolean = rootGranted
         override suspend fun inspectGyroHardware() {}
-        override suspend fun loadLibraryApps(): List<AppEntry> = libraryApps.toList()
+        override suspend fun loadLibraryApps(): List<AppEntry> {
+            loadLibraryHook?.let { return it.invoke() }
+            return libraryApps.toList()
+        }
         override suspend fun getAvailableRamMb(): Long = availableRamMb
         override suspend fun getSidebarShortcutCount(): Int = shortcutCount
-        override suspend fun readMiniTelemetry(): DashboardMiniTelemetry = miniTelemetry
+        override suspend fun readMiniTelemetry(): DashboardMiniTelemetry {
+            miniTelemetryError?.let { throw it }
+            return miniTelemetry
+        }
 
         override fun setAutoDetectEnabled(enabled: Boolean) {
             lastAutoDetect = enabled
@@ -102,12 +117,15 @@ class DashboardStateHolderTest {
 
         override suspend fun clearBackgroundProcesses(): TelemetryAndBackgroundController.CleanResult {
             cleanCalls++
+            cleanError?.let { throw it }
             cleanDeferred?.let { return it.await() }
             return cleanResult
         }
 
         override suspend fun runTelemetryVerification(): TelemetryAndBackgroundController.TelemetryVerificationReport {
             auditCalls++
+            auditError?.let { throw it }
+            auditDeferred?.let { return it.await() }
             return auditReport
         }
 
@@ -304,5 +322,150 @@ class DashboardStateHolderTest {
         holder.removeGameFromLibrary(updatedAlpha)
         advanceUntilIdle()
         assertEquals(listOf("com.game.beta"), holder.uiState.value.libraryApps.map { it.packageName })
+    }
+
+    @Test
+    fun supersededRefreshLibraryCancelsStaleLoad() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, this, dispatcher, dispatcher)
+
+        val slowGate = CompletableDeferred<List<AppEntry>>()
+        var callIndex = 0
+        dataSource.loadLibraryHook = {
+            callIndex++
+            if (callIndex == 1) {
+                slowGate.await()
+            } else {
+                listOf(AppEntry(packageName = "com.game.beta", appName = "Beta", isAddedToLibrary = true))
+            }
+        }
+
+        holder.refreshLibrary()
+        runCurrent()
+
+        holder.refreshLibrary()
+        advanceUntilIdle()
+        assertEquals(listOf("com.game.beta"), holder.uiState.value.libraryApps.map { it.packageName })
+
+        slowGate.complete(listOf(AppEntry(packageName = "com.game.stale", appName = "Stale", isAddedToLibrary = true)))
+        advanceUntilIdle()
+        assertEquals(listOf("com.game.beta"), holder.uiState.value.libraryApps.map { it.packageName })
+    }
+
+    @Test
+    fun auditTelemetryGuardsReentrantCallsAndRecoversFromException() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dataSource = FakeDashboardDataSource()
+        val gate = CompletableDeferred<TelemetryAndBackgroundController.TelemetryVerificationReport>()
+        dataSource.auditDeferred = gate
+        val holder = DashboardStateHolder(dataSource, this, dispatcher, dispatcher)
+
+        holder.auditTelemetry()
+        assertTrue(holder.uiState.value.isAuditingTelemetry)
+
+        holder.auditTelemetry()
+        holder.reAuditTelemetry()
+        advanceUntilIdle()
+        assertEquals(1, dataSource.auditCalls)
+
+        gate.complete(dataSource.auditReport)
+        advanceUntilIdle()
+        assertFalse(holder.uiState.value.isAuditingTelemetry)
+        assertTrue(holder.uiState.value.isAuditDialogOpen)
+
+        dataSource.auditDeferred = null
+        dataSource.auditError = IllegalStateException("audit boom")
+        holder.reAuditTelemetry()
+        advanceUntilIdle()
+        assertFalse(holder.uiState.value.isAuditingTelemetry)
+    }
+
+    @Test
+    fun refreshTouchProfilesPreservesConcurrentLibraryMutations() = runTest {
+        val baseDispatcher = StandardTestDispatcher(testScheduler)
+        val heldIo = ArrayDeque<Runnable>()
+        var holdNextIo = false
+        val controllableIo = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (holdNextIo) {
+                    holdNextIo = false
+                    heldIo.addLast(block)
+                } else {
+                    baseDispatcher.dispatch(context, block)
+                }
+            }
+        }
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, this, controllableIo, baseDispatcher)
+
+        holder.initialize()
+        advanceUntilIdle()
+
+        dataSource.customTouchOverrides["com.game.alpha"] = TouchProfile(isCustom = true, tapSensitivity = 5)
+        holdNextIo = true
+        holder.refreshTouchProfiles()
+        runCurrent()
+        assertEquals(1, heldIo.size)
+
+        dataSource.libraryApps.add(AppEntry(packageName = "com.game.gamma", appName = "Gamma", isAddedToLibrary = true))
+        holder.refreshLibrary()
+        advanceUntilIdle()
+        assertEquals(
+            listOf("com.game.alpha", "com.game.beta", "com.game.gamma"),
+            holder.uiState.value.libraryApps.map { it.packageName }
+        )
+
+        heldIo.removeFirst().run()
+        advanceUntilIdle()
+
+        val finalApps = holder.uiState.value.libraryApps
+        assertEquals(listOf("com.game.alpha", "com.game.beta", "com.game.gamma"), finalApps.map { it.packageName })
+        assertEquals(5, finalApps.first { it.packageName == "com.game.alpha" }.touchProfile.tapSensitivity)
+    }
+
+    @Test
+    fun cleanBackgroundAppsRecoversFromExceptionWithoutStuckLoadingFlag() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dataSource = FakeDashboardDataSource()
+        dataSource.cleanError = IllegalStateException("root shell unavailable")
+        val holder = DashboardStateHolder(dataSource, this, dispatcher, dispatcher)
+
+        holder.cleanBackgroundApps()
+        advanceUntilIdle()
+
+        assertFalse(holder.uiState.value.isCleaning)
+        assertEquals(1, dataSource.cleanCalls)
+    }
+
+    @Test
+    fun transientExceptionsDoNotCancelParentScopeForSubsequentOperations() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, this, dispatcher, dispatcher)
+
+        var libraryAttempts = 0
+        dataSource.loadLibraryHook = {
+            libraryAttempts++
+            if (libraryAttempts == 1) {
+                throw IllegalStateException("transient package manager error")
+            }
+            dataSource.libraryApps.toList()
+        }
+        dataSource.miniTelemetryError = IllegalStateException("transient telemetry read error")
+
+        holder.refreshLibrary()
+        holder.readMiniTelemetry()
+        advanceUntilIdle()
+        assertTrue(holder.uiState.value.libraryApps.isEmpty())
+        assertNull(holder.uiState.value.socTempC)
+
+        // Parent non-Supervisor scope must still be alive so subsequent operations succeed.
+        dataSource.miniTelemetryError = null
+        holder.refreshLibrary()
+        holder.readMiniTelemetry()
+        advanceUntilIdle()
+        assertEquals(2, holder.uiState.value.libraryApps.size)
+        assertEquals(44, holder.uiState.value.socTempC)
     }
 }

@@ -343,6 +343,11 @@ private fun SteppedTouchSliderRow(
     val currentOnFinish by rememberUpdatedState(onChangeFinished)
     var isDragging by remember { mutableStateOf(false) }
     var lastDraft by remember { mutableIntStateOf(clamped) }
+    LaunchedEffect(enabled) {
+        if (!enabled) {
+            isDragging = false
+        }
+    }
     LaunchedEffect(clamped, isDragging) {
         if (!isDragging) {
             lastDraft = clamped
@@ -394,36 +399,42 @@ private fun SteppedTouchSliderRow(
                 .pointerInput(enabled, range) {
                     if (!enabled) return@pointerInput
                     var dragX = 0f
-                    detectHorizontalDragGestures(
-                        onDragStart = { startOffset ->
-                            isDragging = true
-                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                            dragX = startOffset.x
-                            val startSnap = snapToRange(dragX / widthPx, range)
-                            lastDraft = startSnap
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            currentOnChange(startSnap)
-                        },
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
-                            dragX = (dragX + dragAmount).coerceIn(0f, widthPx)
-                            val dragSnap = snapToRange(dragX / widthPx, range)
-                            if (dragSnap != lastDraft) {
-                                lastDraft = dragSnap
+                    try {
+                        detectHorizontalDragGestures(
+                            onDragStart = { startOffset ->
+                                isDragging = true
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                dragX = if (startOffset.x.isFinite()) startOffset.x.coerceIn(0f, widthPx) else 0f
+                                val startSnap = snapToRange(dragX / widthPx, range)
+                                lastDraft = startSnap
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentOnChange(dragSnap)
+                                currentOnChange(startSnap)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                if (dragAmount.isFinite()) {
+                                    dragX = (dragX + dragAmount).coerceIn(0f, widthPx)
+                                }
+                                val dragSnap = snapToRange(dragX / widthPx, range)
+                                if (dragSnap != lastDraft) {
+                                    lastDraft = dragSnap
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnChange(dragSnap)
+                                }
+                            },
+                            onDragEnd = {
+                                isDragging = false
+                                currentOnFinish(lastDraft)
+                            },
+                            onDragCancel = {
+                                isDragging = false
+                                currentOnFinish(lastDraft)
                             }
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            currentOnFinish(lastDraft)
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            currentOnFinish(lastDraft)
-                        }
-                    )
+                        )
+                    } finally {
+                        isDragging = false
+                    }
                 },
             contentAlignment = Alignment.CenterStart
         ) {
@@ -484,7 +495,8 @@ private fun SteppedTouchSliderRow(
     }
 }
 
-private fun snapToRange(rawFraction: Float, range: IntRange): Int {
+internal fun snapToRange(rawFraction: Float, range: IntRange): Int {
+    if (!rawFraction.isFinite()) return range.first
     val ratio = rawFraction.coerceIn(0f, 1f)
     val span = (range.last - range.first).coerceAtLeast(0)
     return (range.first + (ratio * span).roundToInt()).coerceIn(range.first, range.last)

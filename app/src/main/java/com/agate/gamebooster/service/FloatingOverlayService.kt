@@ -54,6 +54,7 @@ import com.agate.gamebooster.ui.screens.SidebarControlState
 import com.agate.gamebooster.ui.screens.SidebarShortcutApp
 import com.agate.gamebooster.ui.theme.GameBoosterTheme
 import com.agate.gamebooster.ui.theme.ThemeManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -64,6 +65,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
@@ -113,12 +116,25 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private var collapseJob: Job? = null
     private var brightnessJob: Job? = null
     private var touchCommitJob: Job? = null
+    private var refreshStateJob: Job? = null
+    private var reloadShortcutsJob: Job? = null
+    private var loadMappingJob: Job? = null
+    private var perfLevelJob: Job? = null
+    private var bypassJob: Job? = null
+    private var recordJob: Job? = null
+    private var refreshRateJob: Job? = null
+    private var gyroToggleJob: Job? = null
+    private var dndToggleJob: Job? = null
+    private val mappingOpMutex = Mutex()
 
     @Volatile
     private var loadedMappingPackage: String? = null
 
     @Volatile
     private var boundGamePackage: String? = null
+
+    @Volatile
+    private var isOverlayInitialized = false
 
     private lateinit var touchInjector: TouchInjector
     private lateinit var touchEngine: TouchEngine
@@ -153,7 +169,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        telemetryCollector = TelemetryCollector(scope, this)
+        telemetryCollector = TelemetryCollector(scope, applicationContext)
 
         touchInjector = UinputTouchInjector(applicationContext)
         touchEngine = TouchEngine(
@@ -188,6 +204,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         controlState.value = controlState.value.copy(edgeSide = savedEdge)
 
         attachEdgeHandleWindow()
+        isOverlayInitialized = true
         reloadShortcutsAsync()
         loadInitialMappingProfileAsync()
         refreshLiveControlStateAsync()
@@ -205,6 +222,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!isOverlayInitialized) return START_NOT_STICKY
         val extraPkg = intent?.getStringExtra(EXTRA_GAME_PACKAGE)?.trim()?.takeIf { it.isNotEmpty() }
         if (extraPkg != null) {
             boundGamePackage = extraPkg
@@ -218,6 +236,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (!isOverlayInitialized) return
         repositionEdgeHandleForCurrentDisplay()
         touchOverlayManager.onConfigurationChanged()
     }
@@ -301,9 +320,18 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 }
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var lastExclW = -1
+                var lastExclH = -1
+                val exclusionRect = Rect()
+                val exclusionList = listOf(exclusionRect)
                 addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                    if (view.width > 0 && view.height > 0) {
-                        view.systemGestureExclusionRects = listOf(Rect(0, 0, view.width, view.height))
+                    val w = view.width
+                    val h = view.height
+                    if (w > 0 && h > 0 && (w != lastExclW || h != lastExclH)) {
+                        lastExclW = w
+                        lastExclH = h
+                        exclusionRect.set(0, 0, w, h)
+                        view.systemGestureExclusionRects = exclusionList
                     }
                 }
             }
@@ -376,8 +404,19 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun expandSidebar() {
+        if (!isOverlayInitialized) return
         collapseJob?.cancel()
         collapseJob = null
+
+        if (!isDualPanelAttached && !attachDualPanelWindow()) {
+            edgeHandleView?.visibility = View.VISIBLE
+            telemetryCollector.stop()
+            if (::touchOverlayManager.isInitialized) {
+                touchOverlayManager.setSidebarExpanded(false)
+            }
+            isExpandedVisibleState.value = false
+            return
+        }
 
         if (::touchOverlayManager.isInitialized) {
             touchOverlayManager.setSidebarExpanded(true)
@@ -385,14 +424,14 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         edgeHandleView?.visibility = View.GONE
         telemetryCollector.start(intervalMs = 1000L)
         refreshLiveControlStateAsync()
-
-        if (!isDualPanelAttached) {
-            attachDualPanelWindow()
-        }
         isExpandedVisibleState.value = true
     }
 
     private fun collapseSidebar(afterCollapsed: (() -> Unit)? = null) {
+        if (!isOverlayInitialized) {
+            afterCollapsed?.invoke()
+            return
+        }
         if (!isDualPanelAttached && !isExpandedVisibleState.value) {
             afterCollapsed?.invoke()
             if (::touchOverlayManager.isInitialized) {
@@ -416,7 +455,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         }
     }
 
-    private fun attachDualPanelWindow() {
+    private fun attachDualPanelWindow(): Boolean {
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -496,7 +535,6 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             }
         }
 
-        dualPanelComposeView = composePanel
         backInterceptWrapper.addView(
             composePanel,
             FrameLayout.LayoutParams(
@@ -505,13 +543,20 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             )
         )
 
-        try {
+        return try {
             windowManager.addView(backInterceptWrapper, params)
+            dualPanelComposeView = composePanel
             dualPanelContainer = backInterceptWrapper
             isDualPanelAttached = true
             backInterceptWrapper.requestFocus()
+            true
         } catch (e: Exception) {
+            composePanel.disposeComposition()
+            dualPanelComposeView = null
+            dualPanelContainer = null
+            isDualPanelAttached = false
             Log.e(TAG, "Failed attaching dual-panel overlay: ${e.message}")
+            false
         }
     }
 
@@ -541,73 +586,94 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun refreshLiveControlStateAsync() {
-        scope.launch(Dispatchers.IO) {
-            val appCtx = this@FloatingOverlayService
-            val activePkg = resolveActiveGamePackage(appCtx)
-            val perfLevel = if (activePkg != null) {
-                GameConfigManager.getGamePerfLevel(appCtx, activePkg)
-            } else if (GameConfigManager.isGlobalCpuLockDefault(appCtx)) {
-                "extreme"
-            } else {
-                "balanced"
-            }
-            val refreshRate = if (activePkg != null) {
-                GameConfigManager.getGameRefreshRate(appCtx, activePkg)
-            } else {
-                120
-            }
-            val touchProfile = if (activePkg != null) {
-                GameConfigManager.getCustomTouchProfile(this@FloatingOverlayService, activePkg)
-            } else {
-                GameConfigManager.getGlobalTouchProfile(this@FloatingOverlayService)
-            }
-            val isBypass = kernelTuner.power.isBypassActive()
-            val toolsSnap = SidebarToolsController.readSnapshot(this@FloatingOverlayService)
-            val availRam = telemetryBgController.getAvailableRamMb()
-            val edge = GameConfigManager.getSidebarEdge(this@FloatingOverlayService)
-            val shortcuts = loadShortcutAppsSync()
-            val pkgForMap = activePkg ?: "global"
-            val mappingStore = JsonProfileManager.loadStore(this@FloatingOverlayService, pkgForMap)
-            val activeMapProf = mappingStore.activeProfile()
+        if (!isOverlayInitialized) return
+        val appCtx = applicationContext
+        refreshStateJob?.cancel()
+        refreshStateJob = scope.launch(Dispatchers.IO) {
+            try {
+                val activePkg = resolveActiveGamePackage(appCtx)
+                val perfLevel = if (activePkg != null) {
+                    GameConfigManager.getGamePerfLevel(appCtx, activePkg)
+                } else if (GameConfigManager.isGlobalCpuLockDefault(appCtx)) {
+                    "extreme"
+                } else {
+                    "balanced"
+                }
+                val refreshRate = if (activePkg != null) {
+                    GameConfigManager.getGameRefreshRate(appCtx, activePkg)
+                } else {
+                    120
+                }
+                val touchProfile = if (activePkg != null) {
+                    GameConfigManager.getCustomTouchProfile(appCtx, activePkg)
+                } else {
+                    GameConfigManager.getGlobalTouchProfile(appCtx)
+                }
+                val isBypass = kernelTuner.power.isBypassActive()
+                val toolsSnap = SidebarToolsController.readSnapshot(appCtx)
+                val availRam = telemetryBgController.getAvailableRamMb()
+                val edge = GameConfigManager.getSidebarEdge(appCtx)
+                val shortcuts = loadShortcutAppsSync(appCtx)
+                val pkgForMap = activePkg ?: "global"
+                val mappingStore = JsonProfileManager.loadStore(appCtx, pkgForMap)
+                val activeMapProf = mappingStore.activeProfile()
 
-            withContext(Dispatchers.Main) {
-                brightnessFlow.value = toolsSnap.brightnessFraction
-                volumeFlow.value = toolsSnap.volumeFraction
-                controlState.value = controlState.value.copy(
-                    perfLevel = perfLevel,
-                    refreshRate = refreshRate,
-                    touchProfile = touchProfile,
-                    isBypassCharging = isBypass,
-                    isDndEnabled = toolsSnap.isDndEnabled,
-                    isMuted = toolsSnap.isMuted,
-                    isRecording = toolsSnap.isRecording,
-                    availableRamMb = availRam,
-                    edgeSide = edge,
-                    shortcutApps = shortcuts,
-                    mappingProfiles = mappingStore.profiles,
-                    activeMappingProfileId = activeMapProf.id,
-                    activeMappingProfileName = activeMapProf.name,
-                    mappingNodeCount = touchOverlayManager.getNodesSnapshot().size,
-                    isMappingEnabled = touchOverlayManager.isOverlayVisible(),
-                    isMappingEditMode = touchOverlayManager.isInEditMode(),
-                    isTargetPreviewEnabled = touchOverlayManager.isTargetPreviewEnabled()
-                )
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) {
+                        return@withContext
+                    }
+                    brightnessFlow.value = toolsSnap.brightnessFraction
+                    volumeFlow.value = toolsSnap.volumeFraction
+                    controlState.value = controlState.value.copy(
+                        perfLevel = perfLevel,
+                        refreshRate = refreshRate,
+                        touchProfile = touchProfile,
+                        isBypassCharging = isBypass,
+                        isDndEnabled = toolsSnap.isDndEnabled,
+                        isMuted = toolsSnap.isMuted,
+                        isRecording = toolsSnap.isRecording,
+                        availableRamMb = availRam,
+                        edgeSide = edge,
+                        shortcutApps = shortcuts,
+                        mappingProfiles = mappingStore.profiles,
+                        activeMappingProfileId = activeMapProf.id,
+                        activeMappingProfileName = activeMapProf.name,
+                        mappingNodeCount = touchOverlayManager.getNodesSnapshot().size,
+                        isMappingEnabled = touchOverlayManager.isOverlayVisible(),
+                        isMappingEditMode = touchOverlayManager.isInEditMode(),
+                        isTargetPreviewEnabled = touchOverlayManager.isTargetPreviewEnabled()
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "refreshLiveControlStateAsync error: ${e.message}")
             }
         }
     }
 
     private fun reloadShortcutsAsync() {
-        scope.launch(Dispatchers.IO) {
-            val shortcuts = loadShortcutAppsSync()
-            withContext(Dispatchers.Main) {
-                controlState.value = controlState.value.copy(shortcutApps = shortcuts)
+        if (!isOverlayInitialized) return
+        val appCtx = applicationContext
+        reloadShortcutsJob?.cancel()
+        reloadShortcutsJob = scope.launch(Dispatchers.IO) {
+            try {
+                val shortcuts = loadShortcutAppsSync(appCtx)
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(shortcutApps = shortcuts)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "reloadShortcutsAsync error: ${e.message}")
             }
         }
     }
 
-    private fun loadShortcutAppsSync(): List<SidebarShortcutApp> {
-        val pm = packageManager
-        val pkgs = GameConfigManager.getSidebarShortcutPackages(this)
+    private fun loadShortcutAppsSync(context: Context = applicationContext): List<SidebarShortcutApp> {
+        val pm = context.packageManager
+        val pkgs = GameConfigManager.getSidebarShortcutPackages(context)
         return pkgs.mapNotNull { pkg ->
             try {
                 val appInfo = pm.getApplicationInfo(pkg, 0)
@@ -622,63 +688,79 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun handlePerfLevelChange(level: String) {
         controlState.value = controlState.value.copy(perfLevel = level)
         val appCtx = applicationContext
-        scope.launch(Dispatchers.IO) {
-            val activePkg = resolveActiveGamePackage(appCtx)
-            if (activePkg != null) {
-                GameConfigManager.setGamePerfLevel(appCtx, activePkg, level)
-            }
-            val touchProfile = if (activePkg != null) {
-                GameConfigManager.getCustomTouchProfile(appCtx, activePkg)
-            } else {
-                controlState.value.touchProfile
-            }
-            val bypass = if (activePkg != null) {
-                GameConfigManager.isAppBypassCharging(appCtx, activePkg)
-            } else {
-                controlState.value.isBypassCharging
-            }
-            val gyroLock = if (activePkg != null) {
-                GameConfigManager.isAppGyroLockEnabled(appCtx, activePkg)
-            } else {
-                controlState.value.isGyroLockActive
-            }
-            val fpsgoBypass = if (activePkg != null) {
-                GameConfigManager.isAppFpsgoDisabled(appCtx, activePkg)
-            } else {
-                true
-            }
-            val refreshRate = if (activePkg != null) {
-                GameConfigManager.getGameRefreshRate(appCtx, activePkg)
-            } else {
-                controlState.value.refreshRate
-            }
-            val thermalBypass = GameConfigManager.isThermalBypassEnabled(appCtx)
+        perfLevelJob?.cancel()
+        perfLevelJob = scope.launch(Dispatchers.IO) {
+            try {
+                val activePkg = resolveActiveGamePackage(appCtx)
+                if (activePkg != null) {
+                    GameConfigManager.setGamePerfLevel(appCtx, activePkg, level)
+                }
+                val touchProfile = if (activePkg != null) {
+                    GameConfigManager.getCustomTouchProfile(appCtx, activePkg)
+                } else {
+                    controlState.value.touchProfile
+                }
+                val bypass = if (activePkg != null) {
+                    GameConfigManager.isAppBypassCharging(appCtx, activePkg)
+                } else {
+                    controlState.value.isBypassCharging
+                }
+                val gyroLock = if (activePkg != null) {
+                    GameConfigManager.isAppGyroLockEnabled(appCtx, activePkg)
+                } else {
+                    controlState.value.isGyroLockActive
+                }
+                val fpsgoBypass = if (activePkg != null) {
+                    GameConfigManager.isAppFpsgoDisabled(appCtx, activePkg)
+                } else {
+                    true
+                }
+                val refreshRate = if (activePkg != null) {
+                    GameConfigManager.getGameRefreshRate(appCtx, activePkg)
+                } else {
+                    controlState.value.refreshRate
+                }
+                val thermalBypass = GameConfigManager.isThermalBypassEnabled(appCtx)
 
-            kernelTuner.applyExtremeMode(
-                enableCpuLock = (level == "extreme"),
-                touchProfile = touchProfile,
-                enableBypassCharging = bypass,
-                enableGyroLock = gyroLock,
-                enableThermalBypass = thermalBypass,
-                enableFpsgoBypass = fpsgoBypass,
-                perfLevel = level,
-                refreshRate = refreshRate,
-                context = appCtx
-            )
-            val actualBypass = kernelTuner.power.isBypassActive()
-            withContext(Dispatchers.Main) {
-                controlState.value = controlState.value.copy(isBypassCharging = actualBypass)
+                kernelTuner.applyExtremeMode(
+                    enableCpuLock = (level == "extreme"),
+                    touchProfile = touchProfile,
+                    enableBypassCharging = bypass,
+                    enableGyroLock = gyroLock,
+                    enableThermalBypass = thermalBypass,
+                    enableFpsgoBypass = fpsgoBypass,
+                    perfLevel = level,
+                    refreshRate = refreshRate,
+                    context = appCtx
+                )
+                val actualBypass = kernelTuner.power.isBypassActive()
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(isBypassCharging = actualBypass)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handlePerfLevelChange error: ${e.message}")
             }
         }
     }
 
     private fun handleRefreshRateChange(hz: Int) {
         controlState.value = controlState.value.copy(refreshRate = hz)
-        scope.launch(Dispatchers.IO) {
-            resolveActiveGamePackage(this@FloatingOverlayService)?.let {
-                GameConfigManager.setGameRefreshRate(this@FloatingOverlayService, it, hz)
+        val appCtx = applicationContext
+        refreshRateJob?.cancel()
+        refreshRateJob = scope.launch(Dispatchers.IO) {
+            try {
+                resolveActiveGamePackage(appCtx)?.let {
+                    GameConfigManager.setGameRefreshRate(appCtx, it, hz)
+                }
+                kernelTuner.setDisplayRefreshRate(hz, context = appCtx)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleRefreshRateChange error: ${e.message}")
             }
-            kernelTuner.setDisplayRefreshRate(hz)
         }
     }
 
@@ -691,46 +773,75 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         touchCommitJob?.cancel()
         val appCtx = applicationContext
         touchCommitJob = scope.launch(Dispatchers.IO) {
-
-            delay(40L)
-            val activePkg = resolveActiveGamePackage(appCtx)
-            if (activePkg != null) {
-                GameConfigManager.saveCustomTouchProfile(appCtx, activePkg, profile)
-                kernelTuner.touch.applyTouchProfile(profile, appCtx)
-            } else {
-
-                GameConfigManager.saveGlobalTouchProfile(appCtx, profile)
+            try {
+                delay(40L)
+                val activePkg = resolveActiveGamePackage(appCtx)
+                if (activePkg != null) {
+                    GameConfigManager.saveCustomTouchProfile(appCtx, activePkg, profile)
+                    kernelTuner.touch.applyTouchProfile(profile, appCtx)
+                } else {
+                    GameConfigManager.saveGlobalTouchProfile(appCtx, profile)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleTouchProfileCommit error: ${e.message}")
             }
         }
     }
 
     private fun handleGyroLockToggle(enable: Boolean) {
-        scope.launch(Dispatchers.IO) {
-            resolveActiveGamePackage(this@FloatingOverlayService)?.let {
-                GameConfigManager.setAppGyroLockEnabled(this@FloatingOverlayService, it, enable)
+        val appCtx = applicationContext
+        gyroToggleJob?.cancel()
+        gyroToggleJob = scope.launch(Dispatchers.IO) {
+            try {
+                resolveActiveGamePackage(appCtx)?.let {
+                    GameConfigManager.setAppGyroLockEnabled(appCtx, it, enable)
+                }
+                GyroBoostController.setGameSessionLock(appCtx, enable)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleGyroLockToggle error: ${e.message}")
             }
-            GyroBoostController.setGameSessionLock(this@FloatingOverlayService, enable)
         }
     }
 
     private fun handleBypassToggle(enable: Boolean) {
         controlState.value = controlState.value.copy(isBypassCharging = enable)
         val appCtx = applicationContext
-        scope.launch(Dispatchers.IO) {
-            com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(appCtx)
-            com.agate.gamebooster.kernel.KernelSnapshotManager.markTuningApplied(appCtx)
-            resolveActiveGamePackage(appCtx)?.let {
-                GameConfigManager.setAppBypassCharging(appCtx, it, enable)
-            }
-            val floor = GameConfigManager.getBatteryProtectionFloor(appCtx)
-            val maxBatTempC = GameConfigManager.getThermalThresholdBattery(appCtx) / 10.0f
-            val actualActive = kernelTuner.power.setBypassCharging(
-                enable = enable,
-                floor = floor,
-                maxBatteryTempC = maxBatTempC
-            )
-            withContext(Dispatchers.Main) {
-                controlState.value = controlState.value.copy(isBypassCharging = actualActive)
+        bypassJob?.cancel()
+        bypassJob = scope.launch(Dispatchers.IO) {
+            try {
+                if (enable) {
+                    com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(appCtx)
+                }
+                resolveActiveGamePackage(appCtx)?.let {
+                    GameConfigManager.setAppBypassCharging(appCtx, it, enable)
+                }
+                val floor = GameConfigManager.getBatteryProtectionFloor(appCtx)
+                val maxBatTempC = GameConfigManager.getThermalThresholdBattery(appCtx) / 10.0f
+                val actualActive = kernelTuner.power.setBypassCharging(
+                    enable = enable,
+                    floor = floor,
+                    maxBatteryTempC = maxBatTempC
+                )
+                if (enable && actualActive) {
+                    com.agate.gamebooster.kernel.KernelSnapshotManager.markTuningApplied(appCtx)
+                }
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(isBypassCharging = actualActive)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleBypassToggle error: ${e.message}")
+                val actual = runCatching { kernelTuner.power.isBypassActive() }.getOrDefault(false)
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(isBypassCharging = actual)
+                }
             }
         }
     }
@@ -739,78 +850,137 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         if (controlState.value.isCleaningRam) return
         controlState.value = controlState.value.copy(isCleaningRam = true)
         scope.launch(Dispatchers.IO) {
-            val res = telemetryBgController.clearBackgroundProcesses()
-            withContext(Dispatchers.Main) {
-                controlState.value = controlState.value.copy(
-                    isCleaningRam = false,
-                    lastReclaimedMb = res.freedMemMb,
-                    availableRamMb = res.availableRamMb
-                )
+            try {
+                val res = telemetryBgController.clearBackgroundProcesses()
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(
+                        isCleaningRam = false,
+                        lastReclaimedMb = res.freedMemMb,
+                        availableRamMb = res.availableRamMb
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Clean RAM failed: ${e.message}")
+                withContext(Dispatchers.Main) {
+                    if (isOverlayInitialized) {
+                        controlState.value = controlState.value.copy(isCleaningRam = false)
+                    }
+                }
             }
         }
     }
 
     private fun handleDndToggle(enable: Boolean) {
         controlState.value = controlState.value.copy(isDndEnabled = enable)
-        scope.launch(Dispatchers.IO) {
-            SidebarToolsController.setDndEnabled(enable)
+        dndToggleJob?.cancel()
+        dndToggleJob = scope.launch(Dispatchers.IO) {
+            try {
+                SidebarToolsController.setDndEnabled(enable)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleDndToggle error: ${e.message}")
+            }
         }
     }
 
     private fun handleToggleRecord() {
+        if (recordJob?.isActive == true) return
+        val appCtx = applicationContext
         val currentlyRecording = SidebarToolsController.isRecording.value
         if (currentlyRecording) {
-            scope.launch(Dispatchers.IO) {
-                SidebarToolsController.stopScreenRecord(this@FloatingOverlayService)
+            recordJob = scope.launch(Dispatchers.IO) {
+                try {
+                    SidebarToolsController.stopScreenRecord(appCtx)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "stopScreenRecord error: ${e.message}")
+                }
             }
         } else {
             collapseSidebar {
-                scope.launch(Dispatchers.IO) {
-                    delay(120L)
-                    SidebarToolsController.startScreenRecord()
+                if (!isOverlayInitialized) return@collapseSidebar
+                if (recordJob?.isActive == true) return@collapseSidebar
+                recordJob = scope.launch(Dispatchers.IO) {
+                    try {
+                        delay(120L)
+                        SidebarToolsController.startScreenRecord()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "startScreenRecord error: ${e.message}")
+                    }
                 }
             }
         }
     }
 
     private fun handleToggleMute(mute: Boolean) {
-        val newVolume = SidebarToolsController.setMediaMuted(this, mute)
+        val newVolume = SidebarToolsController.setMediaMuted(applicationContext, mute)
         volumeFlow.value = newVolume
         controlState.value = controlState.value.copy(isMuted = mute)
     }
 
     private fun handleTakeScreenshot() {
+        val appCtx = applicationContext
         collapseSidebar {
+            if (!isOverlayInitialized) return@collapseSidebar
             scope.launch(Dispatchers.IO) {
-                delay(120L)
-                SidebarToolsController.captureCleanScreenshot(this@FloatingOverlayService)
+                try {
+                    delay(120L)
+                    SidebarToolsController.captureCleanScreenshot(appCtx)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "captureCleanScreenshot error: ${e.message}")
+                }
             }
         }
     }
 
     private fun handleBrightnessChange(fraction: Float) {
-        brightnessFlow.value = fraction
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0.05f, 1f) else brightnessFlow.value
+        brightnessFlow.value = safeFraction
         brightnessJob?.cancel()
         brightnessJob = scope.launch(Dispatchers.IO) {
-            delay(40L)
-            SidebarToolsController.setBrightnessFraction(fraction)
+            try {
+                delay(40L)
+                SidebarToolsController.setBrightnessFraction(safeFraction)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleBrightnessChange error: ${e.message}")
+            }
         }
     }
 
     private fun handleVolumeChange(fraction: Float) {
-        volumeFlow.value = fraction
-        val nowMuted = fraction <= 0.01f
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else volumeFlow.value
+        volumeFlow.value = safeFraction
+        val nowMuted = safeFraction <= 0.01f
         if (controlState.value.isMuted != nowMuted) {
             controlState.value = controlState.value.copy(isMuted = nowMuted)
         }
-        SidebarToolsController.setVolumeFraction(this, fraction)
+        SidebarToolsController.setVolumeFraction(applicationContext, safeFraction)
     }
 
     private fun handleLaunchFloatingApp(packageName: String) {
+        val appCtx = applicationContext
         collapseSidebar {
+            if (!isOverlayInitialized) return@collapseSidebar
             scope.launch(Dispatchers.IO) {
-                delay(80L)
-                SidebarToolsController.launchFloatingApp(this@FloatingOverlayService, packageName)
+                try {
+                    delay(80L)
+                    SidebarToolsController.launchFloatingApp(appCtx, packageName)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "launchFloatingApp error: ${e.message}")
+                }
             }
         }
     }
@@ -831,33 +1001,59 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         loadedMappingPackage = pkg
         val appCtx = applicationContext
-        scope.launch(Dispatchers.IO) {
-            val store = JsonProfileManager.loadStore(appCtx, pkg)
-            val enabled = JsonProfileManager.isMappingEnabledForGame(appCtx, pkg)
-            withContext(Dispatchers.Main) {
-                val prof = store.activeProfile()
-                touchOverlayManager.loadNodes(prof.nodes, prof.baseWidthPx, prof.baseHeightPx)
-                touchOverlayManager.setOverlayVisibility(enabled)
-                applyMappingStoreState(store)
+        loadMappingJob?.cancel()
+        loadMappingJob = scope.launch(Dispatchers.IO) {
+            try {
+                mappingOpMutex.withLock {
+                    val store = JsonProfileManager.loadStore(appCtx, pkg)
+                    val enabled = JsonProfileManager.isMappingEnabledForGame(appCtx, pkg)
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        val prof = store.activeProfile()
+                        touchOverlayManager.loadNodes(prof.nodes, prof.baseWidthPx, prof.baseHeightPx)
+                        touchOverlayManager.setOverlayVisibility(enabled)
+                        applyMappingStoreState(store)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "loadInitialMappingProfileAsync error: ${e.message}")
             }
         }
     }
 
     private fun persistActiveProfileNodesAsync() {
         val pkg = currentMappingPackage()
+        val targetProfileId = controlState.value.activeMappingProfileId
         val snapshotNodes = touchOverlayManager.getNodesSnapshot()
         val (baseW, baseH) = touchOverlayManager.getScreenBounds()
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            val updated = JsonProfileManager.saveNodesToActiveProfile(
-                appCtx,
-                pkg,
-                snapshotNodes,
-                baseW,
-                baseH
-            )
-            withContext(Dispatchers.Main) {
-                applyMappingStoreState(updated)
+            try {
+                mappingOpMutex.withLock {
+                    val updated = JsonProfileManager.saveNodesToProfile(
+                        appCtx,
+                        pkg,
+                        targetProfileId,
+                        snapshotNodes,
+                        baseW,
+                        baseH,
+                        activateProfile = false
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        applyMappingStoreState(updated)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "persistActiveProfileNodesAsync error: ${e.message}")
             }
         }
     }
@@ -866,18 +1062,29 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            JsonProfileManager.setMappingEnabledForGame(appCtx, pkg, enabled)
-            val store = JsonProfileManager.loadStore(appCtx, pkg)
-            val activeProfile = store.activeProfile()
-            withContext(Dispatchers.Main) {
-                if (enabled && touchOverlayManager.getNodesSnapshot().isEmpty() && activeProfile.nodes.isNotEmpty()) {
-                    touchOverlayManager.loadNodes(activeProfile.nodes, activeProfile.baseWidthPx, activeProfile.baseHeightPx)
+            try {
+                mappingOpMutex.withLock {
+                    JsonProfileManager.setMappingEnabledForGame(appCtx, pkg, enabled)
+                    val store = JsonProfileManager.loadStore(appCtx, pkg)
+                    val activeProfile = store.activeProfile()
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        if (enabled && touchOverlayManager.getNodesSnapshot().isEmpty() && activeProfile.nodes.isNotEmpty()) {
+                            touchOverlayManager.loadNodes(activeProfile.nodes, activeProfile.baseWidthPx, activeProfile.baseHeightPx)
+                        }
+                        touchOverlayManager.setOverlayVisibility(enabled)
+                        applyMappingStoreState(store)
+                        if (enabled) {
+                            collapseSidebar()
+                        }
+                    }
                 }
-                touchOverlayManager.setOverlayVisibility(enabled)
-                applyMappingStoreState(store)
-                if (enabled) {
-                    collapseSidebar()
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleSetMappingEnabled error: ${e.message}")
             }
         }
     }
@@ -886,6 +1093,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         JsonProfileManager.setMappingEnabledForGame(applicationContext, pkg, true)
         collapseSidebar {
+            if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@collapseSidebar
             touchOverlayManager.toggleEditMode(true)
         }
     }
@@ -894,6 +1102,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         JsonProfileManager.setMappingEnabledForGame(applicationContext, pkg, true)
         collapseSidebar {
+            if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@collapseSidebar
             touchOverlayManager.addNode(mode)
             touchOverlayManager.toggleEditMode(true)
         }
@@ -903,15 +1112,26 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            val updated = JsonProfileManager.selectActiveProfile(appCtx, pkg, profileId)
-            val selectedProfile = updated.activeProfile()
-            withContext(Dispatchers.Main) {
-                touchOverlayManager.loadNodes(
-                    selectedProfile.nodes,
-                    selectedProfile.baseWidthPx,
-                    selectedProfile.baseHeightPx
-                )
-                applyMappingStoreState(updated)
+            try {
+                mappingOpMutex.withLock {
+                    val updated = JsonProfileManager.selectActiveProfile(appCtx, pkg, profileId)
+                    val selectedProfile = updated.activeProfile()
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        touchOverlayManager.loadNodes(
+                            selectedProfile.nodes,
+                            selectedProfile.baseWidthPx,
+                            selectedProfile.baseHeightPx
+                        )
+                        applyMappingStoreState(updated)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleSelectMappingProfile error: ${e.message}")
             }
         }
     }
@@ -921,11 +1141,22 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val (baseW, baseH) = touchOverlayManager.getScreenBounds()
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            val updated = JsonProfileManager.createProfile(appCtx, pkg, name, emptyList())
-            val created = updated.activeProfile()
-            withContext(Dispatchers.Main) {
-                touchOverlayManager.loadNodes(created.nodes, baseW, baseH)
-                applyMappingStoreState(updated)
+            try {
+                mappingOpMutex.withLock {
+                    val updated = JsonProfileManager.createProfile(appCtx, pkg, name, emptyList())
+                    val created = updated.activeProfile()
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        touchOverlayManager.loadNodes(created.nodes, baseW, baseH)
+                        applyMappingStoreState(updated)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleCreateMappingProfile error: ${e.message}")
             }
         }
     }
@@ -934,9 +1165,20 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            val updated = JsonProfileManager.renameProfile(appCtx, pkg, profileId, newName)
-            withContext(Dispatchers.Main) {
-                applyMappingStoreState(updated)
+            try {
+                mappingOpMutex.withLock {
+                    val updated = JsonProfileManager.renameProfile(appCtx, pkg, profileId, newName)
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        applyMappingStoreState(updated)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleRenameMappingProfile error: ${e.message}")
             }
         }
     }
@@ -947,16 +1189,28 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val (baseW, baseH) = touchOverlayManager.getScreenBounds()
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            JsonProfileManager.selectActiveProfile(appCtx, pkg, profileId)
-            val updated = JsonProfileManager.saveNodesToActiveProfile(
-                appCtx,
-                pkg,
-                snapshotNodes,
-                baseW,
-                baseH
-            )
-            withContext(Dispatchers.Main) {
-                applyMappingStoreState(updated)
+            try {
+                mappingOpMutex.withLock {
+                    val updated = JsonProfileManager.saveNodesToProfile(
+                        appCtx,
+                        pkg,
+                        profileId,
+                        snapshotNodes,
+                        baseW,
+                        baseH,
+                        activateProfile = true
+                    )
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        applyMappingStoreState(updated)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleSaveMappingProfile error: ${e.message}")
             }
         }
     }
@@ -966,13 +1220,24 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val deletedWasActive = (controlState.value.activeMappingProfileId == profileId)
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            val updated = JsonProfileManager.deleteProfile(appCtx, pkg, profileId)
-            val active = updated.activeProfile()
-            withContext(Dispatchers.Main) {
-                if (deletedWasActive) {
-                    touchOverlayManager.loadNodes(active.nodes, active.baseWidthPx, active.baseHeightPx)
+            try {
+                mappingOpMutex.withLock {
+                    val updated = JsonProfileManager.deleteProfile(appCtx, pkg, profileId)
+                    val active = updated.activeProfile()
+                    withContext(Dispatchers.Main) {
+                        if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                            return@withContext
+                        }
+                        if (deletedWasActive && updated.profiles.none { it.id == profileId }) {
+                            touchOverlayManager.loadNodes(active.nodes, active.baseWidthPx, active.baseHeightPx)
+                        }
+                        applyMappingStoreState(updated)
+                    }
                 }
-                applyMappingStoreState(updated)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "handleDeleteMappingProfile error: ${e.message}")
             }
         }
     }
@@ -987,7 +1252,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun applyEdgeSideFromConfig() {
+        if (!isOverlayInitialized) return
         scope.launch(Dispatchers.Main) {
+            if (!isOverlayInitialized) return@launch
             val edge = GameConfigManager.getSidebarEdge(this@FloatingOverlayService)
             val isLeft = (edge != "right")
             isLeftEdgeState.value = isLeft
@@ -997,7 +1264,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun applyEdgeHandleThemeColors() {
+        if (!isOverlayInitialized) return
         scope.launch(Dispatchers.Main) {
+            if (!isOverlayInitialized) return@launch
             val colorScheme = ThemeManager.buildM3DarkColorScheme(
                 this@FloatingOverlayService,
                 ThemeManager.currentColorMode
@@ -1070,6 +1339,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     override fun onDestroy() {
+        isOverlayInitialized = false
         super.onDestroy()
         _isRunningFlow.value = false
         if (activeInstance === this) {
@@ -1104,6 +1374,15 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         collapseJob?.cancel()
         brightnessJob?.cancel()
         touchCommitJob?.cancel()
+        refreshStateJob?.cancel()
+        reloadShortcutsJob?.cancel()
+        loadMappingJob?.cancel()
+        perfLevelJob?.cancel()
+        bypassJob?.cancel()
+        recordJob?.cancel()
+        refreshRateJob?.cancel()
+        gyroToggleJob?.cancel()
+        dndToggleJob?.cancel()
         scope.cancel()
         detachDualPanelWindow()
         if (edgeHandleView != null && ::windowManager.isInitialized) {
@@ -1118,19 +1397,37 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         if (pendingEditSave != null || shouldStopRecording || shouldRestoreCharging) {
             CoroutineScope(Dispatchers.IO).launch {
                 if (pendingEditSave != null) {
-                    JsonProfileManager.saveNodesToActiveProfile(
-                        appCtx,
-                        pendingEditSave.first,
-                        pendingEditSave.second,
-                        pendingEditSave.third.first,
-                        pendingEditSave.third.second
-                    )
+                    try {
+                        JsonProfileManager.saveNodesToActiveProfile(
+                            appCtx,
+                            pendingEditSave.first,
+                            pendingEditSave.second,
+                            pendingEditSave.third.first,
+                            pendingEditSave.third.second
+                        )
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onDestroy profile save warning: ${e.message}")
+                    }
                 }
                 if (shouldStopRecording) {
-                    SidebarToolsController.stopScreenRecord(appCtx)
+                    try {
+                        SidebarToolsController.stopScreenRecord(appCtx)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onDestroy stopScreenRecord warning: ${e.message}")
+                    }
                 }
                 if (shouldRestoreCharging) {
-                    kernelTuner.power.restoreNormalCharging()
+                    try {
+                        kernelTuner.power.restoreNormalCharging()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (e: Exception) {
+                        Log.w(TAG, "onDestroy restoreNormalCharging warning: ${e.message}")
+                    }
                 }
             }
         }

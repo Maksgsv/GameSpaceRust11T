@@ -7,7 +7,7 @@ use crate::error::Result;
 #[cfg(unix)]
 use crate::kernel::io::signal_cli_subcommand;
 use crate::kernel::io::{
-    is_package_process_alive, is_pid_alive, set_mode_and_owner, set_process_oom_score_adj,
+    is_package_process_alive, is_pid_alive, set_process_oom_score_adj, write_atomic_secure,
 };
 use crate::kernel::power::PowerSafetyConfig;
 use crate::kernel::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
@@ -139,7 +139,7 @@ pub struct WatchdogDaemon {
 
 impl WatchdogDaemon {
     pub fn new(mut config: GuardConfig) -> Self {
-
+        config.app_pid = config.app_pid.filter(|&pid| pid > 1);
         config.battery_floor_percent = config.battery_floor_percent.clamp(10, 50);
         let bat = if config.max_battery_temp_c.is_finite() {
             config.max_battery_temp_c
@@ -188,20 +188,14 @@ impl WatchdogDaemon {
         KernelSnapshot::ensure_secure_dir(dir)?;
         let path = Self::heartbeat_path(dir);
         let now = current_epoch_secs();
-        fs::write(&path, format!("{}\n", now)).map_err(|e| {
-            crate::error::GameSpaceError::KernelIo(path.to_string_lossy().into_owned(), e)
-        })?;
-        let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+        write_atomic_secure(&path, &format!("{}\n", now), 0o600)?;
         Ok(())
     }
 
     pub fn request_stop(dir: &Path) -> Result<()> {
         KernelSnapshot::ensure_secure_dir(dir)?;
         let path = Self::stop_path(dir);
-        fs::write(&path, "1\n").map_err(|e| {
-            crate::error::GameSpaceError::KernelIo(path.to_string_lossy().into_owned(), e)
-        })?;
-        let _ = set_mode_and_owner(&path.to_string_lossy(), Some(0o600), None, None);
+        write_atomic_secure(&path, "1\n", 0o600)?;
         Ok(())
     }
 
@@ -212,8 +206,7 @@ impl WatchdogDaemon {
         let _ = fs::remove_file(&stop_path);
 
         let my_pid = std::process::id();
-        let _ = fs::write(&pid_path, format!("{}\n", my_pid));
-        let _ = set_mode_and_owner(&pid_path.to_string_lossy(), Some(0o600), None, None);
+        let _ = write_atomic_secure(&pid_path, &format!("{}\n", my_pid), 0o600);
 
         let started_epoch = current_epoch_secs();
         log::info!(
@@ -234,6 +227,7 @@ impl WatchdogDaemon {
             if stop_path.exists() {
                 log::info!("Stop file detected; exiting watchdog cleanly");
                 let _ = fs::remove_file(&stop_path);
+                let _ = fs::remove_file(Self::heartbeat_path(&self.config.state_dir));
                 break;
             }
 
@@ -334,24 +328,33 @@ impl WatchdogDaemon {
         Ok(())
     }
 
-    fn heartbeat_age_secs(&self, now_mono: u64, started_mono: u64) -> Option<u64> {
-        let hb_path = Self::heartbeat_path(&self.config.state_dir);
-        if let Ok(raw) = fs::read_to_string(&hb_path) {
+    pub fn evaluate_heartbeat_age_secs(hb_path: &Path, now_mono: u64, started_mono: u64) -> u64 {
+        let since_start = now_mono.saturating_sub(started_mono);
+        if let Ok(raw) = fs::read_to_string(hb_path) {
             if let Ok(last_beat) = raw.trim().parse::<u64>() {
-
-                if last_beat <= now_mono + 2 {
-                    return Some(now_mono.saturating_sub(last_beat));
+                if last_beat <= now_mono.saturating_add(2) {
+                    let effective_beat = last_beat.max(started_mono);
+                    return now_mono.saturating_sub(effective_beat);
                 }
-            } else if let Ok(meta) = fs::metadata(&hb_path) {
+            }
+            if let Ok(meta) = fs::metadata(hb_path) {
                 if let Ok(modified) = meta.modified() {
                     if let Ok(elapsed) = SystemTime::now().duration_since(modified) {
-                        return Some(elapsed.as_secs());
+                        return elapsed.as_secs().min(since_start);
                     }
                 }
             }
         }
+        since_start
+    }
 
-        Some(now_mono.saturating_sub(started_mono))
+    fn heartbeat_age_secs(&self, now_mono: u64, started_mono: u64) -> Option<u64> {
+        let hb_path = Self::heartbeat_path(&self.config.state_dir);
+        Some(Self::evaluate_heartbeat_age_secs(
+            &hb_path,
+            now_mono,
+            started_mono,
+        ))
     }
 
     fn emergency_revert(&mut self) {

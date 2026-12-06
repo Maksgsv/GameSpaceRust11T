@@ -4,6 +4,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +24,7 @@ import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.screens.DashboardScreen
 import com.agate.gamebooster.ui.theme.GameBoosterTheme
 import com.agate.gamebooster.ui.theme.ThemeManager
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -77,30 +79,50 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         applyFullscreenMode()
+        val appCtx = applicationContext
         if (RootManager.isRootGranted()) {
             onRootAvailable()
         } else {
             RootManager.requestRootAsync { granted ->
                 if (granted) {
-                    onRootAvailable()
-                } else if (GameConfigManager.isAutoDetectEnabled(this@MainActivity)) {
-                    GameDetectorService.startMonitoring(this@MainActivity)
+                    if (!isFinishing && !isDestroyed) {
+                        onRootAvailable()
+                    }
+                } else if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+                    GameDetectorService.startMonitoring(appCtx)
                 }
             }
         }
     }
 
     private fun onRootAvailable() {
+        val appCtx = applicationContext
         val shouldReconcile = !hasReconciledStartup
         hasReconciledStartup = true
         lifecycleScope.launch(Dispatchers.IO) {
-            UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = applicationContext)
+            try {
+                UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = appCtx)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "ensurePermissionsAndCleanLegacy failed: ${e.message}")
+            }
             if (shouldReconcile) {
-                KernelTuner().reconcileStartupState(applicationContext)
+                try {
+                    KernelTuner().reconcileStartupState(appCtx)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "reconcileStartupState failed: ${e.message}")
+                }
             }
         }
-        if (GameConfigManager.isAutoDetectEnabled(this) && !GameDetectorService.isRunning) {
-            GameDetectorService.startMonitoring(this)
+        if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+            GameDetectorService.startMonitoring(appCtx)
         }
+    }
+
+    companion object {
+        private const val TAG = "MainActivity"
     }
 }

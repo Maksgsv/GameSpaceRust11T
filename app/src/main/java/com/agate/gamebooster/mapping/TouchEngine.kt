@@ -2,6 +2,7 @@ package com.agate.gamebooster.mapping
 
 import android.util.Log
 import android.view.MotionEvent
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,7 +20,6 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import kotlin.math.max
 import kotlin.math.roundToInt
 
 class TouchEngine(
@@ -32,6 +32,7 @@ class TouchEngine(
         private const val TAG = "TouchEngine"
         private const val TAP_HOLD_MS = 24L
         private const val SWIPE_FRAME_INTERVAL_MS = 8L
+        private const val MAX_MACRO_CACHE_ENTRIES = 64
     }
 
     private val serialExecutor = Executors.newSingleThreadExecutor { r ->
@@ -42,6 +43,7 @@ class TouchEngine(
     private val slotLock = Any()
     private val slotInUse = BooleanArray(injector.maxSlots.coerceIn(1, 10)) { false }
     private val slotGeneration = AtomicLong(0L)
+    private val isDestroyed = AtomicBoolean(false)
 
     private val activePressJobs = ConcurrentHashMap<String, Job>()
     private val activeReleaseJobs = ConcurrentHashMap<String, Job>()
@@ -57,24 +59,42 @@ class TouchEngine(
             return cached.second
         }
         val parsed = MacroScriptParser.parse(script)
+        if (!macroProgramCache.containsKey(node.id) && macroProgramCache.size >= MAX_MACRO_CACHE_ENTRIES) {
+            macroProgramCache.clear()
+        }
         macroProgramCache[node.id] = script to parsed
         return parsed
     }
 
     fun prepareAsync() {
+        if (isDestroyed.get()) return
         engineScope.launch(ioDispatcher) {
-            injector.prepare()
+            try {
+                injector.prepare()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "injector prepare failed: ${e.message}")
+            }
         }
     }
 
     fun pauseInjection() {
+        if (isDestroyed.get()) return
         cancelAll()
         engineScope.launch(ioDispatcher) {
-            injector.shutdown()
+            try {
+                injector.shutdown()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "injector shutdown failed: ${e.message}")
+            }
         }
     }
 
     fun onTriggerTouch(node: MappingNodeConfig, actionMasked: Int) {
+        if (isDestroyed.get()) return
         when (actionMasked) {
             MotionEvent.ACTION_DOWN -> handleTriggerDown(node)
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> handleTriggerRelease(node)
@@ -87,16 +107,8 @@ class TouchEngine(
 
         when (node.mode) {
             ActionMode.TOUCH_REMAP -> {
-                releaseRemapSlot(node.id)
                 val target = node.targets.firstOrNull() ?: return
-                val (slot, gen) = allocateSlot() ?: return
-                val (sx, sy) = toScreenPx(target.x, target.y)
-                heldRemapSlots[node.id] = slot to gen
-                engineScope.launch(ioDispatcher) {
-                    if (slotGeneration.get() == gen) {
-                        injector.dispatchDown(slot, sx, sy)
-                    }
-                }
+                launchRemapTargetDown(node.id, target)
             }
 
             ActionMode.MULTIPLY -> {
@@ -150,18 +162,10 @@ class TouchEngine(
 
             ActionMode.ORDER -> {
                 if (node.targets.isEmpty()) return
-                releaseRemapSlot(node.id)
                 val nextIdx = orderIndices[node.id] ?: 0
                 val target = node.targets[nextIdx % node.targets.size]
                 orderIndices[node.id] = (nextIdx + 1) % node.targets.size
-                val (slot, gen) = allocateSlot() ?: return
-                val (sx, sy) = toScreenPx(target.x, target.y)
-                heldRemapSlots[node.id] = slot to gen
-                engineScope.launch(ioDispatcher) {
-                    if (slotGeneration.get() == gen) {
-                        injector.dispatchDown(slot, sx, sy)
-                    }
-                }
+                launchRemapTargetDown(node.id, target)
             }
 
             ActionMode.MULTI_TOUCH_MACRO -> {
@@ -204,8 +208,10 @@ class TouchEngine(
         }
     }
 
-    private fun hasImmediateHoldLoop(ops: List<MacroOp>): Boolean {
-        return ops.any { it is MacroOp.Loop && it.count == -1 }
+    internal fun hasImmediateHoldLoop(ops: List<MacroOp>): Boolean {
+        return ops.any { op ->
+            op is MacroOp.Loop && (op.count == -1 || hasImmediateHoldLoop(op.body))
+        }
     }
 
     private suspend fun runMacroOps(ops: List<MacroOp>, heldFlag: AtomicBoolean): Boolean {
@@ -254,12 +260,20 @@ class TouchEngine(
                     } finally {
                         if (allocated.isNotEmpty()) {
                             withContext(ioDispatcher + NonCancellable) {
-                                val current = slotGeneration.get()
-                                val validSlots = allocated.filter { it.second == current }.map { it.first }
-                                if (validSlots.isNotEmpty()) {
-                                    injector.dispatchSimultaneousUp(validSlots)
+                                try {
+                                    val current = slotGeneration.get()
+                                    val validSlots = allocated.filter { it.second == current }.map { it.first }
+                                    if (validSlots.isNotEmpty()) {
+                                        injector.dispatchSimultaneousUp(validSlots)
+                                    }
+                                } catch (ce: CancellationException) {
+                                    throw ce
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "dispatchSimultaneousUp failed: ${e.message}")
+                                } finally {
+                                    allocated.forEach { (slot, gen, _) -> freeSlot(slot, gen) }
                                 }
-                                allocated.forEach { (slot, gen, _) -> freeSlot(slot, gen) }
+                                Unit
                             }
                         }
                     }
@@ -279,7 +293,7 @@ class TouchEngine(
 
                 is MacroOp.Delay -> {
                     didSuspend = true
-                    delay(op.durationMs)
+                    delay(op.durationMs.coerceIn(1L, 15_000L))
                 }
 
                 is MacroOp.Loop -> {
@@ -323,8 +337,9 @@ class TouchEngine(
         y2: Float,
         durationMs: Long
     ) {
-        val steps = max(4, (durationMs / SWIPE_FRAME_INTERVAL_MS).toInt())
-        val stepDelay = (durationMs.toFloat() / steps.toFloat()).roundToInt().toLong().coerceAtLeast(4L)
+        val safeDurationMs = durationMs.coerceIn(20L, 5000L)
+        val steps = (safeDurationMs / SWIPE_FRAME_INTERVAL_MS).toInt().coerceIn(4, 500)
+        val stepDelay = (safeDurationMs.toFloat() / steps.toFloat()).roundToInt().toLong().coerceAtLeast(4L)
 
         withContext(ioDispatcher) {
             if (slotGeneration.get() == gen) {
@@ -346,39 +361,79 @@ class TouchEngine(
 
     private suspend fun releaseSlotIfCurrent(slot: Int, gen: Long) {
         withContext(ioDispatcher + NonCancellable) {
-            if (slotGeneration.get() == gen) {
-                injector.dispatchUp(slot)
+            try {
+                if (slotGeneration.get() == gen) {
+                    injector.dispatchUp(slot)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "dispatchUp failed for slot $slot: ${e.message}")
+            } finally {
+                freeSlot(slot, gen)
             }
-            freeSlot(slot, gen)
+            Unit
         }
     }
 
     private fun clampPx(x: Float, y: Float): Pair<Float, Float> {
+        val safeX = if (x.isFinite()) x else 0f
+        val safeY = if (y.isFinite()) y else 0f
         val (curW, curH) = screenBoundsProvider()
         val (baseW, baseH) = profileBoundsProvider()
-        val scaledX = if (baseW > 0 && baseW != curW) x * (curW.toFloat() / baseW.toFloat()) else x
-        val scaledY = if (baseH > 0 && baseH != curH) y * (curH.toFloat() / baseH.toFloat()) else y
+        val scaledX = if (baseW > 0 && baseW != curW) safeX * (curW.toFloat() / baseW.toFloat()) else safeX
+        val scaledY = if (baseH > 0 && baseH != curH) safeY * (curH.toFloat() / baseH.toFloat()) else safeY
         return scaledX.coerceIn(0f, (curW - 1).coerceAtLeast(1).toFloat()) to
             scaledY.coerceIn(0f, (curH - 1).coerceAtLeast(1).toFloat())
     }
 
     private fun toScreenPx(normX: Float, normY: Float): Pair<Float, Float> {
+        val safeX = if (normX.isFinite()) normX else 0f
+        val safeY = if (normY.isFinite()) normY else 0f
         val (w, h) = screenBoundsProvider()
-        return (normX.coerceIn(0f, 1f) * w.coerceAtLeast(1).toFloat()) to
-            (normY.coerceIn(0f, 1f) * h.coerceAtLeast(1).toFloat())
+        return (safeX.coerceIn(0f, 1f) * w.coerceAtLeast(1).toFloat()) to
+            (safeY.coerceIn(0f, 1f) * h.coerceAtLeast(1).toFloat())
     }
 
-    private fun releaseRemapSlot(nodeId: String) {
-        val (slot, gen) = heldRemapSlots.remove(nodeId) ?: return
+    private fun launchRemapTargetDown(nodeId: String, target: TargetPoint) {
+        releaseRemapSlot(nodeId)
+        val (slot, gen) = allocateSlot() ?: return
+        val (sx, sy) = toScreenPx(target.x, target.y)
+        heldRemapSlots.put(nodeId, slot to gen)?.let { (oldSlot, oldGen) ->
+            releaseSlotPairAsync(oldSlot, oldGen)
+        }
+        engineScope.launch(ioDispatcher) {
+            try {
+                if (slotGeneration.get() == gen) {
+                    injector.dispatchDown(slot, sx, sy)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "dispatchDown failed for slot $slot: ${e.message}")
+            }
+        }
+    }
+
+    private fun releaseSlotPairAsync(slot: Int, gen: Long) {
         engineScope.launch(ioDispatcher) {
             try {
                 if (slotGeneration.get() == gen) {
                     injector.dispatchUp(slot)
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "dispatchUp failed for slot $slot: ${e.message}")
             } finally {
                 freeSlot(slot, gen)
             }
         }
+    }
+
+    private fun releaseRemapSlot(nodeId: String) {
+        val (slot, gen) = heldRemapSlots.remove(nodeId) ?: return
+        releaseSlotPairAsync(slot, gen)
     }
 
     private fun cancelNodeJobs(nodeId: String) {
@@ -409,7 +464,9 @@ class TouchEngine(
     }
 
     fun cancelAll() {
+        if (isDestroyed.get()) return
         heldFlags.values.forEach { it.set(false) }
+        heldFlags.clear()
         activePressJobs.keys.toList().forEach { id -> activePressJobs.remove(id)?.cancel() }
         activeReleaseJobs.keys.toList().forEach { id -> activeReleaseJobs.remove(id)?.cancel() }
         heldRemapSlots.clear()
@@ -418,15 +475,24 @@ class TouchEngine(
             slotInUse.fill(false)
         }
         engineScope.launch(ioDispatcher) {
-            injector.releaseAll()
+            try {
+                injector.releaseAll()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "injector releaseAll failed: ${e.message}")
+            }
         }
     }
 
     fun destroy() {
+        if (!isDestroyed.compareAndSet(false, true)) return
         heldFlags.values.forEach { it.set(false) }
+        heldFlags.clear()
         activePressJobs.keys.toList().forEach { id -> activePressJobs.remove(id)?.cancel() }
         activeReleaseJobs.keys.toList().forEach { id -> activeReleaseJobs.remove(id)?.cancel() }
         heldRemapSlots.clear()
+        orderIndices.clear()
         macroProgramCache.clear()
         synchronized(slotLock) {
             slotGeneration.incrementAndGet()
