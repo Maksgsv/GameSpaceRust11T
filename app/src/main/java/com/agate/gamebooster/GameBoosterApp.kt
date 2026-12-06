@@ -8,7 +8,7 @@ import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
-import com.agate.gamebooster.ui.screens.clearAppIconBitmapCache
+import com.agate.gamebooster.ui.components.clearAppIconBitmapCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
