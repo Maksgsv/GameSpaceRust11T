@@ -80,4 +80,18 @@ class TelemetryCollectorTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun buildPosixEreSurfacePatternEscapesMetacharactersWithoutJavaQuotes() {
+        assertEquals("SurfaceView", TelemetryCollector.buildPosixEreSurfacePattern(null))
+        assertEquals("SurfaceView", TelemetryCollector.buildPosixEreSurfacePattern("   "))
+
+        val genshin = TelemetryCollector.buildPosixEreSurfacePattern("com.miHoYo.GenshinImpact")
+        assertEquals("""(com\.miHoYo\.GenshinImpact|SurfaceView)""", genshin)
+        assertFalse(genshin.contains("\\Q"))
+        assertFalse(genshin.contains("\\E"))
+
+        val tricky = TelemetryCollector.buildPosixEreSurfacePattern("com.a\$b+c[0](x)")
+        assertEquals("""(com\.a\${'$'}b\+c\[0\]\(x\)|SurfaceView)""", tricky)
+    }
 }

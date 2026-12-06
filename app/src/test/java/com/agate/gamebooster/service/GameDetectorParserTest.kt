@@ -97,4 +97,17 @@ class GameDetectorParserTest {
         assertFalse(GameDetectorService.isIgnoredTransitionPackageName("com.miHoYo.GenshinImpact"))
         assertFalse(GameDetectorService.isIgnoredTransitionPackageName("com.mobile.legends"))
     }
+
+    @Test
+    fun computeUsageEventWindowStartRecoversFromBackwardClockSkew() {
+        val now = 1_700_000_010_000L
+        assertEquals(now - 2_000L, GameDetectorService.computeUsageEventWindowStart(0L, now))
+        assertEquals(now - 2_000L, GameDetectorService.computeUsageEventWindowStart(-50L, now))
+        // Normal progression
+        assertEquals(now - 1_500L, GameDetectorService.computeUsageEventWindowStart(now - 1_000L, now))
+        // Clamps max lookback to 8 seconds
+        assertEquals(now - 8_000L, GameDetectorService.computeUsageEventWindowStart(now - 30_000L, now))
+        // Recovers if lastEventTimestampMs jumped ahead due to NTP/manual clock rollback
+        assertEquals(now - 2_000L, GameDetectorService.computeUsageEventWindowStart(now + 60_000L, now))
+    }
 }

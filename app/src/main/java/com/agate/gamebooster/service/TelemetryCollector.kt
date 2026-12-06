@@ -40,6 +40,14 @@ class TelemetryCollector(
         private val LAYER_META_MARKERS = arrayOf(" parentId=", " relativeParentId=", " z=")
         private val FRAME_REGEX = Regex("""frame=(\d+)""")
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val POSIX_ERE_META_REGEX = Regex("""([.^$*+?()\[\]{}|\\])""")
+
+        internal fun buildPosixEreSurfacePattern(pkg: String?): String {
+            val trimmed = pkg?.trim()
+            if (trimmed.isNullOrEmpty()) return "SurfaceView"
+            val escaped = POSIX_ERE_META_REGEX.replace(trimmed) { "\\${it.value}" }
+            return "($escaped|SurfaceView)"
+        }
 
         @Volatile
         private var directJniBlockedBySelinux: Boolean = false
@@ -209,7 +217,9 @@ class TelemetryCollector(
             sanitizeFiniteDouble(statusJson?.optDouble("currentNowUa", 0.0) ?: 0.0, 0.0)
         }
         val watt = if (voltMicro > 0.0) {
-            abs((voltMicro / 1_000_000.0) * (currMicro / 1_000_000.0)).toFloat()
+            abs((voltMicro / 1_000_000.0) * (currMicro / 1_000_000.0))
+                .toFloat()
+                .takeIf { it.isFinite() } ?: 0f
         } else {
             0f
         }
@@ -251,6 +261,11 @@ class TelemetryCollector(
 
     private fun resolveTargetLayer(pkg: String?, state: SamplingState): String? {
         if (pkg != state.cachedLayerPkg || state.layerRefreshCounter % 5 == 0) {
+            if (pkg != state.cachedLayerPkg) {
+                state.lastFrameCount = -1L
+                state.lastSampleTimeMs = 0L
+                state.currentFps = 0
+            }
             val layers = RootManager.executeAndGetOutput("dumpsys SurfaceFlinger --list 2>/dev/null")
                 .asSequence()
                 .map(::unwrapLayerName)
@@ -313,11 +328,7 @@ class TelemetryCollector(
         if (tick % 2 != 0 && state.lastSampleTimeMs > 0L && (now - state.lastSampleTimeMs) <= 2500L) {
             return state.currentFps
         }
-        val sfPattern = if (!pkg.isNullOrEmpty()) {
-            "(${Regex.escape(pkg)}|SurfaceView)"
-        } else {
-            "SurfaceView"
-        }
+        val sfPattern = buildPosixEreSurfacePattern(pkg)
         val sfCmd = "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i ${RootManager.quoteShellArg(sfPattern)} | grep -oE 'frame=[0-9]+'"
         val frameLines = RootManager.executeAndGetOutput(sfCmd)
         val currentMaxFrame = frameLines.mapNotNull { line ->

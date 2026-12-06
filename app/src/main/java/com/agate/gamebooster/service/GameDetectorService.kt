@@ -207,6 +207,14 @@ class GameDetectorService : Service() {
         internal fun isThermalThresholdExceeded(tempC: Float, thresholdC: Float): Boolean =
             isThermalReadingValid(tempC) && thresholdC.isFinite() && tempC >= thresholdC
 
+        internal fun computeUsageEventWindowStart(lastEventTimestampMs: Long, nowMs: Long): Long {
+            if (nowMs <= 0L) return 0L
+            if (lastEventTimestampMs <= 0L || lastEventTimestampMs > nowMs + 1_000L) {
+                return (nowMs - 2_000L).coerceAtLeast(0L)
+            }
+            return (lastEventTimestampMs - 500L).coerceAtLeast((nowMs - 8_000L).coerceAtLeast(0L))
+        }
+
         internal fun isIgnoredTransitionPackageName(packageName: String): Boolean {
             val lower = packageName.lowercase(Locale.US)
             return lower.startsWith("com.agate.gamebooster") ||
@@ -457,7 +465,10 @@ class GameDetectorService : Service() {
     private fun queryLatestForegroundEvent(usageStatsManager: UsageStatsManager?): String? {
         if (usageStatsManager == null) return null
         val now = System.currentTimeMillis()
-        val windowStart = (lastEventTimestampMs - 500L).coerceAtLeast(now - 8_000L)
+        if (lastEventTimestampMs > now + 1_000L) {
+            lastEventTimestampMs = (now - 2_000L).coerceAtLeast(0L)
+        }
+        val windowStart = computeUsageEventWindowStart(lastEventTimestampMs, now)
         if (windowStart >= now) return null
 
         return try {
@@ -584,9 +595,9 @@ class GameDetectorService : Service() {
     }
 
     private fun getForegroundWindowStateViaRoot(): Pair<String?, Boolean> {
-        val focusOutput = RootManager.readCommand(
+        val focusOutput = RootManager.executeAndGetOutput(
             "dumpsys window 2>/dev/null | grep -E \"mCurrentFocus|mFocusedApp\""
-        )
+        ).joinToString("\n")
         return parseForegroundWindowState(focusOutput, packageName)
     }
 
@@ -608,7 +619,7 @@ class GameDetectorService : Service() {
     }
 
     private fun handleForegroundTransition(packageName: String) {
-        if (GameConfigManager.isGameEnabled(this, packageName)) {
+        if (GameConfigManager.isGameEnabled(this, packageName) || packageName == manualSessionPackage) {
             exitJob?.cancel()
             exitJob = null
 

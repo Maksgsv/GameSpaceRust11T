@@ -221,14 +221,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): enforce fail-closed PowerController safety and verified guard PID kill` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-21 — Fix GameDetectorService multi-line `dumpsys` truncation & clock-skew freeze, and fix TelemetryCollector POSIX ERE regex + cross-game FPS state reset
+### [DONE] N-21 — Fix GameDetectorService multi-line `dumpsys` truncation & clock-skew freeze, and fix TelemetryCollector POSIX ERE regex + cross-game FPS state reset
 - **Prioritas:** P0
 - **Kategori:** State Management | Error Handling | UI/FPS
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/main/java/com/agate/gamebooster/service/TelemetryCollector.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorParserTest.kt`, `app/src/test/java/com/agate/gamebooster/service/TelemetryCollectorTest.kt`
-- **Temuan & Rencana Perbaikan:** `getForegroundWindowStateViaRoot()` memakai `readCommand()` yang memotong baris `mFocusedApp` di bawah `mCurrentFocus`, `queryLatestForegroundEvent()` membeku jika `lastEventTimestampMs > now` (clock skew), `handleForegroundTransition()` bisa menganggap `manualSessionPackage` bukan game, dan `TelemetryCollector` memakai `Regex.escape(pkg)` (`\Q...\E`) yang tidak valid di `grep -E` POSIX ERE serta tidak me-reset `lastFrameCount`/`lastSampleTimeMs` saat berpindah game. Perbaiki seluruhnya beserta unit test di `GameDetectorParserTest` dan `TelemetryCollectorTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `getForegroundWindowStateViaRoot()` memakai `readCommand()` yang memotong baris `mFocusedApp` di bawah `mCurrentFocus`, `queryLatestForegroundEvent()` membeku jika `lastEventTimestampMs > now` (clock skew), `handleForegroundTransition()` bisa menganggap `manualSessionPackage` bukan game, dan `TelemetryCollector` memakai `Regex.escape(pkg)` (`\Q...\E`) yang tidak valid di `grep -E` POSIX ERE serta tidak me-reset `lastFrameCount`/`lastSampleTimeMs` saat berpindah game. Seluruhnya diperbaiki beserta `computeUsageEventWindowStart`, `buildPosixEreSurfacePattern`, dan unit test baru di `GameDetectorParserTest` + `TelemetryCollectorTest`.
+- **Status Percobaan:** 2/3
+- **Commit & Verifikasi:** `fix(nightly): fix multi-line dumpsys focus read, clock-skew guard, and POSIX ERE FPS pattern` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-22 — Serialize FloatingOverlayService mapping store & hardware control jobs with atomic target-profile save
 - **Prioritas:** P0
