@@ -13,6 +13,34 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+internal class GyroRateEstimator(private val windowNs: Long = 500_000_000L) {
+    private var windowStartNs: Long = 0L
+    private var sampleCount: Long = 0L
+
+    fun reset() {
+        windowStartNs = 0L
+        sampleCount = 0L
+    }
+
+    fun onSample(timestampNs: Long): Int? {
+        if (timestampNs <= 0L) return null
+        if (windowStartNs == 0L || timestampNs < windowStartNs) {
+            windowStartNs = timestampNs
+            sampleCount = 0L
+            return null
+        }
+        sampleCount++
+        val elapsedNs = timestampNs - windowStartNs
+        if (elapsedNs >= windowNs) {
+            val hz = ((sampleCount * 1_000_000_000L) / elapsedNs).toInt().coerceAtLeast(0)
+            windowStartNs = timestampNs
+            sampleCount = 0L
+            return hz
+        }
+        return null
+    }
+}
+
 object GyroBoostController {
 
     private const val TAG = "GyroBoostController"
@@ -32,12 +60,13 @@ object GyroBoostController {
     private var sensorThread: HandlerThread? = null
     private var sensorHandler: Handler? = null
     private var isListenerRegistered = false
+    private var activeSensorListener: SensorEventListener? = null
+
+    @Volatile
+    private var activeGeneration: Long = 0L
 
     private var manualLockRequested = false
     private var gameSessionLockRequested = false
-
-    private var windowStartNs = 0L
-    private var sampleCount = 0L
 
     private val _isLocked = MutableStateFlow(false)
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
@@ -50,29 +79,6 @@ object GyroBoostController {
 
     private val _hardwareInfo = MutableStateFlow(GyroHardwareInfo())
     val hardwareInfo: StateFlow<GyroHardwareInfo> = _hardwareInfo.asStateFlow()
-
-    private val sensorListener = object : SensorEventListener {
-        override fun onSensorChanged(event: SensorEvent) {
-            val ts = event.timestamp
-            if (windowStartNs == 0L) {
-                windowStartNs = ts
-                sampleCount = 0L
-                return
-            }
-            sampleCount++
-            val elapsedNs = ts - windowStartNs
-            if (elapsedNs >= RATE_WINDOW_NS) {
-                val hz = ((sampleCount * 1_000_000_000L) / elapsedNs).toInt()
-                _measuredHz.value = hz
-                windowStartNs = ts
-                sampleCount = 0L
-            }
-        }
-
-        override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-
-        }
-    }
 
     fun inspectHardware(context: Context): GyroHardwareInfo {
         synchronized(stateLock) {
@@ -165,26 +171,47 @@ object GyroBoostController {
         thread.start()
         val handler = Handler(thread.looper)
 
-        windowStartNs = 0L
-        sampleCount = 0L
+        val generation = activeGeneration + 1L
+        activeGeneration = generation
+        val estimator = GyroRateEstimator(RATE_WINDOW_NS)
+        val listener = object : SensorEventListener {
+            override fun onSensorChanged(event: SensorEvent) {
+                if (activeGeneration != generation) return
+                estimator.onSample(event.timestamp)?.let { hz ->
+                    if (activeGeneration == generation) {
+                        _measuredHz.value = hz
+                    }
+                }
+            }
 
-        val registered = mgr.registerListener(
-            sensorListener,
-            sensor,
-            SensorManager.SENSOR_DELAY_FASTEST,
-            0,
-            handler
-        )
+            override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
+        }
+
+        val registered = try {
+            mgr.registerListener(
+                listener,
+                sensor,
+                SensorManager.SENSOR_DELAY_FASTEST,
+                0,
+                handler
+            )
+        } catch (e: Exception) {
+            Log.e(TAG, "Exception registering gyroscope listener: ${e.message}")
+            false
+        }
 
         if (registered) {
             sensorManager = mgr
             gyroSensor = sensor
             sensorThread = thread
             sensorHandler = handler
+            activeSensorListener = listener
             isListenerRegistered = true
             _isLocked.value = true
             Log.i(TAG, "Gyro 400Hz zero-latency lock ACTIVE (${sensor.name}, minDelay=${minDelay}us, max=${maxHz}Hz)")
         } else {
+            activeGeneration++
+            handler.removeCallbacksAndMessages(null)
             thread.quitSafely()
             _isLocked.value = false
             _measuredHz.value = 0
@@ -200,20 +227,21 @@ object GyroBoostController {
     }
 
     private fun unregisterListenerLocked() {
+        activeGeneration++
         if (isListenerRegistered) {
             try {
-                sensorManager?.unregisterListener(sensorListener)
+                activeSensorListener?.let { sensorManager?.unregisterListener(it) }
             } catch (e: Exception) {
                 Log.w(TAG, "Error unregistering gyro listener: ${e.message}")
             }
             isListenerRegistered = false
         }
+        activeSensorListener = null
+        sensorHandler?.removeCallbacksAndMessages(null)
         sensorHandler = null
         sensorThread?.quitSafely()
         sensorThread = null
         gyroSensor = null
-        windowStartNs = 0L
-        sampleCount = 0L
         _isLocked.value = false
         _measuredHz.value = 0
         Log.i(TAG, "Gyro 400Hz zero-latency lock RELEASED")

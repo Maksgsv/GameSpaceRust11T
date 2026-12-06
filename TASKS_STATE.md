@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; Wave 2 aktif 6 item: `N-07` s.d. `N-12`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `feccd9a fix(nightly): harden Rust power fail-closed safety, atomic writes, and uinput EINTR`
+- **Commit Terakhir:** `ff82d39 fix(nightly): move startup root binary init off main thread and guard root callback` (memfinalisasi `N-09`)
 
 ---
 
@@ -105,16 +105,16 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/main/java/com/agate/gamebooster/GameBoosterApp.kt`, `app/src/main/java/com/agate/gamebooster/ui/MainActivity.kt`
 - **Temuan & Rencana Perbaikan:** `KernelTuner.setAppContext()` memanggil `RustEngineBridge.ensureBinariesReady()` yang menjalankan I/O JNI + root shell blocking di Main thread saat startup `GameBoosterApp.onCreate()`. Selain itu callback `requestRootAsync` di `MainActivity` tidak mengecek lifecycle (`!isFinishing && !isDestroyed`) maupun memakai `applicationContext`, dan korutin `onRootAvailable` / `appScope` tidak menjaga `CancellationException`/exception startup. Panggilan `ensureBinariesReady()` dipindah ke `appScope.launch(Dispatchers.IO)` setelah root diperoleh di `GameBoosterApp`, `setAppContext()` hanya caching context, serta callback & korutin `MainActivity` dijaga lifecycle dan `CancellationException`.
 - **Status Percobaan:** 1/3
-- **Commit & Verifikasi:** `fix(nightly): move startup root binary init off main thread and guard root callback` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
+- **Commit & Verifikasi:** `ff82d39 fix(nightly): move startup root binary init off main thread and guard root callback` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-09 — Fix GyroBoostController HandlerThread leak, visibility & post-unlock ghost Hz
+### [DONE] N-09 — Fix GyroBoostController HandlerThread leak, visibility & post-unlock ghost Hz
 - **Prioritas:** P0
 - **Kategori:** Memory Leak | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/GyroBoostController.kt`, `app/src/test/java/com/agate/gamebooster/kernel/GyroRateEstimatorTest.kt`
-- **Temuan & Rencana Perbaikan:** Callback `SensorEventListener` singleton berbagi state `windowStartNs`/`sampleCount` tanpa sinkronisasi terhadap `unregisterListenerLocked()`, sehingga event yang telat datang setelah unlock atau register ulang dapat menimpa `_measuredHz` kembali menjadi nilai lama/ghost Hz, serta `registerListener` belum diproteksi `try/catch` atau pembersihan handler callback saat gagal/unregister. Pisahkan logika estimasi ke `GyroRateEstimator`, tambahkan generation token `@Volatile activeGeneration` + listener per-sesi, bersihkan callback & `HandlerThread` dengan aman, dan tambahkan unit test `GyroRateEstimatorTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** Callback `SensorEventListener` singleton berbagi state `windowStartNs`/`sampleCount` tanpa sinkronisasi terhadap `unregisterListenerLocked()`, sehingga event yang telat datang setelah unlock atau register ulang dapat menimpa `_measuredHz` kembali menjadi nilai lama/ghost Hz, serta `registerListener` belum diproteksi `try/catch` atau pembersihan handler callback saat gagal/unregister. Logika estimasi diisolasi ke `GyroRateEstimator`, `GyroBoostController` kini memakai `@Volatile activeGeneration` + listener per-registrasi dengan proteksi `try/catch` & cleanup `removeCallbacksAndMessages(null)`/`quitSafely()`, serta ditambah 4 unit test di `GyroRateEstimatorTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): prevent GyroBoostController HandlerThread leak and stale post-unlock Hz` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-10 — Serialize DashboardStateHolder concurrent refreshes & harden launch/dialog state
 - **Prioritas:** P1
