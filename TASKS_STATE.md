@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; Wave 2 aktif 6 item: `N-07` s.d. `N-12`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `abaf666 fix(nightly): prevent GyroBoostController HandlerThread leak and stale post-unlock Hz`
+- **Commit Terakhir:** `3592362 fix(nightly): serialize DashboardStateHolder refreshes and harden launch/dialog state`
 
 ---
 
@@ -125,14 +125,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): serialize DashboardStateHolder refreshes and harden launch/dialog state` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-11 — Fix TouchOverlayManager & MappingEditorUi leaks, attach rollback & zero-screen guard
+### [DONE] N-11 — Fix TouchOverlayManager & MappingEditorUi leaks, attach rollback & zero-screen guard
 - **Prioritas:** P1
 - **Kategori:** Memory Leak | Error Handling | UI/FPS
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchOverlayManager.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MappingInspectorView.kt`, `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
-- **Temuan & Rencana Perbaikan:** `TouchOverlayManager.destroy()` meninggalkan `listener`, `liveMacroDrafts`, dan state mode aktif; kegagalan `windowManager.addView` di `attachEditCanvasWindow()` menyisakan referensi `connectionCanvas`/`editToolbar`/`inspectorView` dan state `isEditingMode = true`; `attachMovableNodeInspector()` bisa melempar `IllegalArgumentException` saat `screenW == 0`; `macroVisualCache` tidak memangkas entry node terhapus dan `opacity` non-finite belum dijaga; `MappingInspectorView` tidak melepas `resetClearRunnable` saat toolbar detach; dan `FloatingOverlayService` mengalokasikan `listOf(Rect(...))` tiap layout pass.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `TouchOverlayManager.destroy()` meninggalkan `listener`, `liveMacroDrafts`, dan state mode aktif; kegagalan `windowManager.addView` di `attachEditCanvasWindow()` menyisakan referensi `connectionCanvas`/`editToolbar`/`inspectorView` dan state `isEditingMode = true`; `attachMovableNodeInspector()` bisa melempar `IllegalArgumentException` saat `screenW == 0`; `macroVisualCache` tidak memangkas entry node terhapus dan `opacity` non-finite belum dijaga; `MappingInspectorView` tidak melepas `resetClearRunnable` saat toolbar detach; dan `FloatingOverlayService` mengalokasikan `listOf(Rect(...))` tiap layout pass. Seluruh state & listener kini di-clear pada `destroy()` & gagal attach, koordinat picker & opacity non-finite disanitasi, `macroVisualCache` dipangkas saat node dihapus, toolbar melepas callback saat detach, serta gesture exclusion rect di-cache.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): fix TouchOverlayManager leaks, attach rollback, and toolbar callback cleanup` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-12 — Fix AppIconView stale icon / cancellation, NaN guards & UI/IO hot-path allocs
 - **Prioritas:** P1

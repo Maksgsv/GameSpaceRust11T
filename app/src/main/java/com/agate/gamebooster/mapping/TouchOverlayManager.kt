@@ -261,6 +261,12 @@ class TouchOverlayManager(
     fun destroy() {
         mainHandler.removeCallbacksAndMessages(null)
         commitLiveMacroDrafts()
+        liveMacroDrafts.clear()
+        openPanelNodeId = null
+        isEditingMode = false
+        overlayVisible = false
+        sidebarPausedPlayTriggers = false
+        listener = null
         touchEngine.pauseInjection()
         detachAllWindows()
     }
@@ -505,6 +511,13 @@ class TouchOverlayManager(
             editorRoot = root
             editWindowParams = params
         } catch (e: Exception) {
+            connectionCanvas = null
+            editToolbar = null
+            inspectorView = null
+            inspectorPickUpdater = null
+            editorRoot = null
+            editWindowParams = null
+            isEditingMode = false
             Log.e(TAG, "Failed attaching Edit canvas overlay: ${e.message}")
         }
     }
@@ -590,8 +603,10 @@ class TouchOverlayManager(
         screenW: Int,
         screenH: Int
     ) {
-        val pickPxX = (macroPickNormX * screenW).roundToInt().coerceIn(0, screenW - 1)
-        val pickPxY = (macroPickNormY * screenH).roundToInt().coerceIn(0, screenH - 1)
+        val safePickX = if (macroPickNormX.isFinite()) macroPickNormX.coerceIn(0f, 1f) else 0.52f
+        val safePickY = if (macroPickNormY.isFinite()) macroPickNormY.coerceIn(0f, 1f) else 0.45f
+        val pickPxX = (safePickX * screenW).roundToInt().coerceIn(0, (screenW - 1).coerceAtLeast(0))
+        val pickPxY = (safePickY * screenH).roundToInt().coerceIn(0, (screenH - 1).coerceAtLeast(0))
         inspectorPickUpdater = null
 
         val panel = MappingEditorUi.buildMovableNodePanel(
@@ -912,7 +927,8 @@ class TouchOverlayManager(
                 canvas.drawColor(Color.argb(46, 6, 12, 9))
             }
 
-            for (node in nodesProvider()) {
+            val currentNodes = nodesProvider()
+            for (node in currentNodes) {
                 val baseColor = modeColor(node.mode)
                 val alpha = if (isEditCanvas) 205 else 95
                 linePaint.color = withAlpha(baseColor, alpha)
@@ -949,6 +965,9 @@ class TouchOverlayManager(
                         }
                     }
                 } else {
+                    if (macroVisualCache.size > currentNodes.size) {
+                        macroVisualCache.keys.retainAll { cachedId -> currentNodes.any { it.id == cachedId } }
+                    }
                     val script = liveMacroDrafts[node.id] ?: node.macroScript
                     val (baseW, baseH) = profileBoundsProvider()
                     val cached = macroVisualCache[node.id]
@@ -1060,7 +1079,8 @@ class TouchOverlayManager(
             val cx = width / 2f
             val cy = height / 2f
             val r = (minOf(width, height) / 2f - dp(2.5f)).coerceAtLeast(8f)
-            val effectiveAlpha = if (pressed) 1.0f else opacity.coerceIn(0.18f, 1.0f)
+            val safeOpacity = if (opacity.isFinite()) opacity else 0.72f
+            val effectiveAlpha = if (pressed) 1.0f else safeOpacity.coerceIn(0.18f, 1.0f)
 
             bgPaint.color = if (pressed) {
                 Color.argb((220 * effectiveAlpha).toInt(), Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))

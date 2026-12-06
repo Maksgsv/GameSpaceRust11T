@@ -193,6 +193,14 @@ object MappingEditorUi {
                 onClearAll()
             }
         }
+        clearBtn.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) {
+                clearConfirmPending = false
+                v.removeCallbacks(resetClearRunnable)
+                clearBtn.text = "Clear"
+            }
+        })
         bar.addView(
             clearBtn,
             LinearLayout.LayoutParams(

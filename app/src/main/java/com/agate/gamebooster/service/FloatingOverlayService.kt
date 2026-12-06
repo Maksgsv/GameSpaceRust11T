@@ -308,9 +308,18 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 }
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                var lastExclW = -1
+                var lastExclH = -1
+                val exclusionRect = Rect()
+                val exclusionList = listOf(exclusionRect)
                 addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-                    if (view.width > 0 && view.height > 0) {
-                        view.systemGestureExclusionRects = listOf(Rect(0, 0, view.width, view.height))
+                    val w = view.width
+                    val h = view.height
+                    if (w > 0 && h > 0 && (w != lastExclW || h != lastExclH)) {
+                        lastExclW = w
+                        lastExclH = h
+                        exclusionRect.set(0, 0, w, h)
+                        view.systemGestureExclusionRects = exclusionList
                     }
                 }
             }
