@@ -138,4 +138,27 @@ class TouchEngineTest {
             engine.destroy()
         }
     }
+
+    @Test
+    fun sanitizesNonFiniteTargetCoordinatesWithoutCrashing() {
+        val injector = RecordingInjector()
+        val engine = TouchEngine(
+            injector = injector,
+            screenBoundsProvider = { 2400 to 1080 }
+        )
+        try {
+            val node = MappingNodeConfig(
+                id = "nan1",
+                mode = ActionMode.TOUCH_REMAP,
+                targets = listOf(TargetPoint(x = Float.NaN, y = Float.POSITIVE_INFINITY))
+            )
+            engine.onTriggerTouch(node, MotionEvent.ACTION_DOWN)
+            assertTrue(waitUntil { injector.events.any { it.startsWith("DOWN:") } })
+            assertTrue(injector.events.any { it.endsWith(":0:0") })
+            engine.onTriggerTouch(node, MotionEvent.ACTION_UP)
+            assertTrue(waitUntil { injector.events.any { it.startsWith("UP:") } })
+        } finally {
+            engine.destroy()
+        }
+    }
 }

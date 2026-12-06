@@ -71,4 +71,31 @@ class UinputCoordMappingTest {
         assertEquals(10799, rx)
         assertEquals(0, ry)
     }
+
+    @Test
+    fun sanitizesNonFiniteCoordinatesAndTinyPanelBounds() {
+        val (nanX, nanY) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = Float.NaN,
+            screenY = Float.POSITIVE_INFINITY,
+            screenW = 1080,
+            screenH = 2400,
+            displayRotation = Surface.ROTATION_0,
+            panelW = 10800,
+            panelH = 24000
+        )
+        assertEquals(0, nanX)
+        assertEquals(0, nanY)
+
+        val (tinyX, tinyY) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = Float.NEGATIVE_INFINITY,
+            screenY = 1200f,
+            screenW = 1080,
+            screenH = 2400,
+            displayRotation = Surface.ROTATION_0,
+            panelW = 0,
+            panelH = 1
+        )
+        assertEquals(0, tinyX)
+        assertEquals(0, tinyY)
+    }
 }

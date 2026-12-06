@@ -354,18 +354,22 @@ class TouchEngine(
     }
 
     private fun clampPx(x: Float, y: Float): Pair<Float, Float> {
+        val safeX = if (x.isFinite()) x else 0f
+        val safeY = if (y.isFinite()) y else 0f
         val (curW, curH) = screenBoundsProvider()
         val (baseW, baseH) = profileBoundsProvider()
-        val scaledX = if (baseW > 0 && baseW != curW) x * (curW.toFloat() / baseW.toFloat()) else x
-        val scaledY = if (baseH > 0 && baseH != curH) y * (curH.toFloat() / baseH.toFloat()) else y
+        val scaledX = if (baseW > 0 && baseW != curW) safeX * (curW.toFloat() / baseW.toFloat()) else safeX
+        val scaledY = if (baseH > 0 && baseH != curH) safeY * (curH.toFloat() / baseH.toFloat()) else safeY
         return scaledX.coerceIn(0f, (curW - 1).coerceAtLeast(1).toFloat()) to
             scaledY.coerceIn(0f, (curH - 1).coerceAtLeast(1).toFloat())
     }
 
     private fun toScreenPx(normX: Float, normY: Float): Pair<Float, Float> {
+        val safeX = if (normX.isFinite()) normX else 0f
+        val safeY = if (normY.isFinite()) normY else 0f
         val (w, h) = screenBoundsProvider()
-        return (normX.coerceIn(0f, 1f) * w.coerceAtLeast(1).toFloat()) to
-            (normY.coerceIn(0f, 1f) * h.coerceAtLeast(1).toFloat())
+        return (safeX.coerceIn(0f, 1f) * w.coerceAtLeast(1).toFloat()) to
+            (safeY.coerceIn(0f, 1f) * h.coerceAtLeast(1).toFloat())
     }
 
     private fun releaseRemapSlot(nodeId: String) {

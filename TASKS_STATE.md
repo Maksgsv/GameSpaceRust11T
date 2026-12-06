@@ -49,14 +49,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): serialize GameDetectorService session transitions and harden watchdog` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-03 — Close uinput pipe streams reliably & guard NaN touch coordinates
+### [DONE] N-03 — Close uinput pipe streams reliably & guard NaN touch coordinates
 - **Prioritas:** P0
 - **Kategori:** Memory Leak | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/UinputTouchInjector.kt`, `app/src/main/java/com/agate/gamebooster/mapping/TouchEngine.kt`, `app/src/test/java/com/agate/gamebooster/mapping/UinputCoordMappingTest.kt`, `app/src/test/java/com/agate/gamebooster/mapping/TouchEngineTest.kt`
-- **Temuan & Rencana Perbaikan:** `UinputTouchInjector` dapat membocorkan `stdoutReader`, `daemonWriter`, dan pipe stream proses ketika startup timeout, error stderr, broken pipe, atau `shutdown()` gagal menulis. Selain itu `screenToRawPanelCoords`, `clampPx`, dan `toScreenPx` belum menyaring `NaN`/`Infinity` dan `panelW <= 1`. Tutup seluruh stream secara aman pada drain thread/`prepare`/`shutdown`/`sendLine`/`destroyLocked`, baca stderr non-blocking terbatas, dan sanitasi koordinat non-finite beserta unit test.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `UinputTouchInjector` dapat membocorkan `stdoutReader`, `daemonWriter`, dan pipe stream proses ketika startup timeout, error stderr, broken pipe, atau `shutdown()` gagal menulis. Selain itu `screenToRawPanelCoords`, `clampPx`, dan `toScreenPx` belum menyaring `NaN`/`Infinity` dan `panelW <= 1`. Seluruh stream sekarang ditutup aman pada drain thread, timeout `prepare()`, `shutdown()`, broken pipe, serta `destroyLocked()`, pembacaan stderr dibuat non-blocking terbatas, koordinat non-finite disanitasi di `UinputTouchInjector` & `TouchEngine`, dan unit test baru ditambahkan.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): close uinput pipe streams reliably and guard NaN touch coords` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-04 — Reject non-finite thermal readings & remove uinput hot-path allocation
 - **Prioritas:** P1
