@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `211205b chore(nightly): plan wave 3 audit queue`
+- **Commit Terakhir:** `6ecc6b7 fix(nightly): track charge-stop restore errors and eliminate uinput write_raw_events alloc`
 
 ---
 
@@ -156,14 +156,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): track charge-stop restore errors and eliminate uinput write_raw_events alloc` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (6 + 19 = 25 passed) -> EXIT 0
 
-### [TODO] N-14 — Harden GameDetectorService thermal NaN guard, monitor/watchdog loops & exitJob race
+### [DONE] N-14 — Harden GameDetectorService thermal NaN guard, monitor/watchdog loops & exitJob race
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorSessionTest.kt`
-- **Temuan & Rencana Perbaikan:** `screenWakeSignal.receive()` bisa melempar `ClosedReceiveChannelException` saat `onDestroy()`, loop monitor & watchdog belum menangkap exception non-pembatalan, `recoverOrReconcileStartup()` belum diproteksi exception, perbandingan suhu thermal di watchdog belum mengecek `isFinite()`, dan `exitJob = null` pada akhir grace period dapat menimpa `exitJob` baru. Tambahkan `isThermalReadingValid`/`isThermalThresholdExceeded`, `receiveCatching()`, proteksi `CancellationException`-safe di loop & reconcile, guard identitas `exitJob`, dan unit test validator thermal.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `screenWakeSignal.receive()` bisa melempar `ClosedReceiveChannelException` saat `onDestroy()`, loop monitor & watchdog belum menangkap exception non-pembatalan, `recoverOrReconcileStartup()` belum diproteksi exception, perbandingan suhu thermal di watchdog belum mengecek `isFinite()`, dan `exitJob = null` pada akhir grace period dapat menimpa `exitJob` baru. Ditambahkan `isThermalReadingValid`/`isThermalThresholdExceeded`, `receiveCatching()`, proteksi `CancellationException`-safe di loop/startup/watchdog, guard identitas `exitJob`, serta unit test `thermalReadingValidatorsRejectNonFiniteAndEnforceThresholds`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): harden GameDetectorService thermal NaN guard, monitor loop, and exitJob` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-15 — Serialize FloatingOverlayService async jobs, prevent stuck RAM cleaner & harden post-destroy guards
 - **Prioritas:** P0

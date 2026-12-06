@@ -132,4 +132,20 @@ class GameDetectorSessionTest {
         assertEquals("gameC", coordinator.desiredPackage)
         assertEquals(listOf("START_A", "START_C"), events)
     }
+
+    @Test
+    fun thermalReadingValidatorsRejectNonFiniteAndEnforceThresholds() {
+        assertFalse(GameDetectorService.isThermalReadingValid(Float.NaN))
+        assertFalse(GameDetectorService.isThermalReadingValid(Float.POSITIVE_INFINITY))
+        assertFalse(GameDetectorService.isThermalReadingValid(Float.NEGATIVE_INFINITY))
+        assertFalse(GameDetectorService.isThermalReadingValid(0.0f))
+        assertFalse(GameDetectorService.isThermalReadingValid(-5.0f))
+        assertTrue(GameDetectorService.isThermalReadingValid(42.5f))
+
+        assertFalse(GameDetectorService.isThermalThresholdExceeded(Float.NaN, 48.0f))
+        assertFalse(GameDetectorService.isThermalThresholdExceeded(50.0f, Float.NaN))
+        assertFalse(GameDetectorService.isThermalThresholdExceeded(47.9f, 48.0f))
+        assertTrue(GameDetectorService.isThermalThresholdExceeded(48.0f, 48.0f))
+        assertTrue(GameDetectorService.isThermalThresholdExceeded(86.2f, 85.0f))
+    }
 }
