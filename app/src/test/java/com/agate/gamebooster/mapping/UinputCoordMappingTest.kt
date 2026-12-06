@@ -4,6 +4,11 @@ import android.view.Surface
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
+import java.io.BufferedReader
+import java.io.StringReader
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class UinputCoordMappingTest {
 
@@ -106,5 +111,51 @@ class UinputCoordMappingTest {
         assertNull(UinputTouchInjector.parseReadyDimensionsOrNull("READY 2147483647 23999"))
         assertNull(UinputTouchInjector.parseReadyDimensionsOrNull("READY 50 50"))
         assertNull(UinputTouchInjector.parseReadyDimensionsOrNull("READY"))
+    }
+
+    @Test
+    fun readReadyLineWithTimeoutExitsImmediatelyOnEofWithoutSpinning() {
+        val sleepCount = AtomicInteger(0)
+        val eofReader = BufferedReader(StringReader(""))
+        val result = UinputTouchInjector.readReadyLineWithTimeout(
+            reader = eofReader,
+            isAlive = { true },
+            timeoutMs = 2500L,
+            sleepFn = { sleepCount.incrementAndGet() }
+        )
+        assertNull(result)
+        assertEquals(0, sleepCount.get())
+    }
+
+    @Test
+    fun readReadyLineWithTimeoutUsesMonotonicClockAndReadsReadyAfterNoise() {
+        val fakeClockNs = AtomicLong(1_000_000_000L)
+        val noiseThenReadyReader = BufferedReader(StringReader("booting...\nREADY 10799 23999\n"))
+        val ready = UinputTouchInjector.readReadyLineWithTimeout(
+            reader = noiseThenReadyReader,
+            isAlive = { true },
+            timeoutMs = 100L,
+            nanoTimeProvider = { fakeClockNs.addAndGet(1_000_000L) },
+            sleepFn = {}
+        )
+        assertEquals("READY 10799 23999", ready)
+
+        val neverReadyReader = object : BufferedReader(StringReader("")) {
+            override fun ready(): Boolean = false
+        }
+        val sleepCount = AtomicInteger(0)
+        val timedOutClockNs = AtomicLong(0L)
+        val timedOut = UinputTouchInjector.readReadyLineWithTimeout(
+            reader = neverReadyReader,
+            isAlive = { true },
+            timeoutMs = 50L,
+            nanoTimeProvider = { timedOutClockNs.get() },
+            sleepFn = {
+                sleepCount.incrementAndGet()
+                timedOutClockNs.addAndGet(TimeUnit.MILLISECONDS.toNanos(30L))
+            }
+        )
+        assertNull(timedOut)
+        assertEquals(2, sleepCount.get())
     }
 }

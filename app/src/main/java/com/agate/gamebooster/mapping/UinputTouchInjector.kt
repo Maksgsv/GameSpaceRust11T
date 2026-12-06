@@ -73,8 +73,15 @@ class UinputTouchInjector(
                 }
             } else {
                 val metrics = DisplayMetrics()
-                @Suppress("DEPRECATION")
-                windowManager.defaultDisplay.getRealMetrics(metrics)
+                try {
+                    if (defaultDisplay != null) {
+                        @Suppress("DEPRECATION")
+                        defaultDisplay.getRealMetrics(metrics)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        windowManager.defaultDisplay?.getRealMetrics(metrics)
+                    }
+                } catch (_: Exception) {}
                 Rect(0, 0, metrics.widthPixels, metrics.heightPixels)
             }
             return Triple(bounds.width().coerceAtLeast(1), bounds.height().coerceAtLeast(1), rotation)
@@ -87,6 +94,36 @@ class UinputTouchInjector(
             val maxY = parts[2].toIntOrNull() ?: return null
             if (maxX !in 99..1_000_000 || maxY !in 99..1_000_000) return null
             return (maxX + 1) to (maxY + 1)
+        }
+
+        internal fun readReadyLineWithTimeout(
+            reader: BufferedReader,
+            isAlive: () -> Boolean,
+            timeoutMs: Long = READY_TIMEOUT_MS,
+            nanoTimeProvider: () -> Long = System::nanoTime,
+            sleepFn: (Long) -> Unit = Thread::sleep
+        ): String? {
+            val timeoutNs = TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
+            val startNs = nanoTimeProvider()
+            while (nanoTimeProvider() - startNs < timeoutNs && isAlive()) {
+                if (reader.ready()) {
+                    val rawLine = reader.readLine() ?: return null
+                    val trimmed = rawLine.trim()
+                    if (trimmed == "READY" || trimmed.startsWith("READY ")) {
+                        return trimmed
+                    }
+                } else {
+                    sleepFn(15L)
+                }
+            }
+            if (isAlive() && reader.ready()) {
+                val rawLine = reader.readLine() ?: return null
+                val trimmed = rawLine.trim()
+                if (trimmed == "READY" || trimmed.startsWith("READY ")) {
+                    return trimmed
+                }
+            }
+            return null
         }
     }
 
@@ -135,6 +172,9 @@ class UinputTouchInjector(
     override fun prepare(): Boolean {
         synchronized(pipeLock) {
             if (isAliveLocked()) return true
+            if (daemonProcess != null || daemonWriter != null || displayListenerRegistered) {
+                cleanupDeadDaemonLocked()
+            }
             if (!RootManager.isRootGranted()) {
                 Log.w(TAG, "Root permission unavailable; uinput-daemon skipped")
                 return false
@@ -147,6 +187,7 @@ class UinputTouchInjector(
 
             var proc: Process? = null
             var reader: BufferedReader? = null
+            var writer: BufferedWriter? = null
             return try {
                 val cmd = "exec ${RootManager.quoteShellArg(cliPath)} uinput-daemon $PANEL_RAW_WIDTH $PANEL_RAW_HEIGHT"
                 val startedProc = ProcessBuilder("su", "-c", cmd)
@@ -156,25 +197,7 @@ class UinputTouchInjector(
 
                 val stdoutReader = BufferedReader(InputStreamReader(startedProc.inputStream))
                     .also { reader = it }
-                val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
-                var readyLine: String? = null
-                while (System.currentTimeMillis() < deadline && startedProc.isAlive) {
-                    if (stdoutReader.ready()) {
-                        val line = stdoutReader.readLine()?.trim()
-                        if (line != null && (line == "READY" || line.startsWith("READY "))) {
-                            readyLine = line
-                            break
-                        }
-                    } else {
-                        Thread.sleep(15L)
-                    }
-                }
-                if (readyLine == null && startedProc.isAlive && stdoutReader.ready()) {
-                    val line = stdoutReader.readLine()?.trim()
-                    if (line != null && (line == "READY" || line.startsWith("READY "))) {
-                        readyLine = line
-                    }
-                }
+                val readyLine = readReadyLineWithTimeout(stdoutReader, { startedProc.isAlive })
                 if (readyLine == null) {
                     val errText = try {
                         val errStream = startedProc.errorStream
@@ -196,17 +219,21 @@ class UinputTouchInjector(
                 }
 
                 parseReadyDimensions(readyLine)
+                val startedWriter = BufferedWriter(OutputStreamWriter(startedProc.outputStream), 512)
+                    .also { writer = it }
                 startPipeDrainThreads(startedProc, stdoutReader)
                 registerDisplayCacheListenerLocked()
 
                 daemonProcess = startedProc
-                daemonWriter = BufferedWriter(OutputStreamWriter(startedProc.outputStream), 512)
+                daemonWriter = startedWriter
                 Log.i(TAG, "Started Rust virtual touchscreen daemon (${panelRawWidth}x${panelRawHeight})")
                 true
             } catch (e: Exception) {
                 if (e is InterruptedException) {
                     Thread.currentThread().interrupt()
                 }
+                unregisterDisplayCacheListenerLocked()
+                closeQuietly(writer)
                 closeQuietly(reader)
                 proc?.let { destroyLocked(it) }
                 Log.e(TAG, "Failed launching uinput-daemon: ${e.message}")
@@ -348,12 +375,26 @@ class UinputTouchInjector(
             } catch (_: Exception) {}
             displayListenerRegistered = false
         }
+        mainHandler.removeCallbacksAndMessages(null)
         cachedMetrics = null
+    }
+
+    private fun cleanupDeadDaemonLocked() {
+        unregisterDisplayCacheListenerLocked()
+        val writer = daemonWriter
+        daemonWriter = null
+        closeQuietly(writer)
+        val proc = daemonProcess
+        daemonProcess = null
+        proc?.let { destroyLocked(it) }
     }
 
     private fun sendLine(line: String, autoStart: Boolean = true) {
         synchronized(pipeLock) {
             if (!isAliveLocked()) {
+                if (daemonProcess != null || daemonWriter != null || displayListenerRegistered) {
+                    cleanupDeadDaemonLocked()
+                }
                 if (!autoStart || !prepare()) return
             }
             val writer = daemonWriter ?: return
@@ -363,11 +404,7 @@ class UinputTouchInjector(
                 writer.flush()
             } catch (e: Exception) {
                 Log.w(TAG, "uinput pipe write broken (${e.message}), recycling daemon")
-                unregisterDisplayCacheListenerLocked()
-                closeQuietly(writer)
-                daemonWriter = null
-                daemonProcess?.let { destroyLocked(it) }
-                daemonProcess = null
+                cleanupDeadDaemonLocked()
             }
         }
     }

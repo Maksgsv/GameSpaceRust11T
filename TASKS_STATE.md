@@ -279,14 +279,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 2/3
 - **Commit & Verifikasi:** `fix(nightly): guarantee TouchEngine slot release on injector errors and cap macro cache` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-27 — Harden UinputTouchInjector monotonic timeout, EOF exit, DisplayListener rollback & dead-daemon cleanup
+### [DONE] N-27 — Harden UinputTouchInjector monotonic timeout, EOF exit, DisplayListener rollback & dead-daemon cleanup
 - **Prioritas:** P0
 - **Kategori:** Memory Leak | State Management | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/UinputTouchInjector.kt`, `app/src/test/java/com/agate/gamebooster/mapping/UinputCoordMappingTest.kt`
-- **Temuan & Rencana Perbaikan:** `UinputTouchInjector.prepare()` memakai `System.currentTimeMillis()` yang rentan pergeseran jam dinding, tetap polling 15ms saat EOF `readLine() == null`, tidak membatalkan `DisplayListener`/stream writer saat gagal di `catch`, dan `sendLine()` dengan `autoStart=false` membiarkan daemon mati + `DisplayListener` tidak dibersihkan. Ditambahkan `readReadyLineWithTimeout` berbasis `nanoTime()` & stop EOF langsung, `cleanupDeadDaemonLocked()`, rollback penuh di `catch`, pembersihan `mainHandler`, guard API 29 metrics, serta test baru di `UinputCoordMappingTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `UinputTouchInjector.prepare()` memakai `System.currentTimeMillis()` yang rentan pergeseran jam dinding, tetap polling 15ms saat EOF `readLine() == null`, tidak membatalkan `DisplayListener`/stream writer saat gagal di `catch`, dan `sendLine()` dengan `autoStart=false` membiarkan daemon mati + `DisplayListener` tidak dibersihkan. Ditambahkan `readReadyLineWithTimeout` berbasis `nanoTime()` & stop EOF langsung, `cleanupDeadDaemonLocked()`, rollback penuh di `catch`, pembersihan `mainHandler`, guard API 29 metrics, serta 2 test baru di `UinputCoordMappingTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): harden UinputTouchInjector monotonic timeout, EOF exit, and dead-daemon cleanup` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-28 — Guard GyroBoostController null looper, rollback failed lock requests & clear SensorManager
 - **Prioritas:** P1
