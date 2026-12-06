@@ -362,3 +362,53 @@ fn test_watchdog_nan_sanitization_and_refresh_rate_validation() {
     assert!(DisplayController::apply_refresh_rate(75).is_err());
     assert!(DisplayController::apply_refresh_rate(0).is_err());
 }
+
+#[test]
+fn test_cmdline_matches_package_and_guard_grace_config() {
+    use gamespace_agate::kernel::io::cmdline_matches_package;
+
+    assert!(cmdline_matches_package(
+        b"com.miHoYo.GenshinImpact\0",
+        "com.miHoYo.GenshinImpact"
+    ));
+    assert!(cmdline_matches_package(
+        b"com.miHoYo.GenshinImpact:UnityKillsMe\0",
+        "com.miHoYo.GenshinImpact"
+    ));
+    assert!(!cmdline_matches_package(
+        b"com.miHoYo.GenshinImpact.helper\0",
+        "com.miHoYo.GenshinImpact"
+    ));
+    assert!(!cmdline_matches_package(b"\0", "com.miHoYo.GenshinImpact"));
+    assert!(!cmdline_matches_package(b"com.miHoYo.GenshinImpact\0", "   "));
+
+    assert_eq!(GuardConfig::default().app_death_grace_secs, 90);
+    assert!(GuardConfig::default().game_package.is_none());
+
+    let args = vec![
+        "4321".to_string(),
+        "20".to_string(),
+        "48.0".to_string(),
+        "85.0".to_string(),
+        "--game-pkg".to_string(),
+        " flar2.devcheck ".to_string(),
+        "--app-grace".to_string(),
+        "120".to_string(),
+    ];
+    let parsed = GuardConfig::from_args(&args);
+    assert_eq!(parsed.app_pid, Some(4321));
+    assert_eq!(parsed.game_package.as_deref(), Some("flar2.devcheck"));
+    assert_eq!(parsed.app_death_grace_secs, 120);
+
+    let low_daemon = WatchdogDaemon::new(GuardConfig {
+        app_death_grace_secs: 5,
+        ..Default::default()
+    });
+    assert_eq!(low_daemon.config().app_death_grace_secs, 15);
+
+    let high_daemon = WatchdogDaemon::new(GuardConfig {
+        app_death_grace_secs: 999,
+        ..Default::default()
+    });
+    assert_eq!(high_daemon.config().app_death_grace_secs, 300);
+}

@@ -56,7 +56,6 @@ class GameDetectorService : Service() {
     private var orientationSyncJob: Job? = null
     private var startupReconcileJob: Job? = null
     private var startupReconcileScheduled = false
-    private var directJniBlockedBySelinux = false
     private var displayManager: DisplayManager? = null
     private var isDisplayListenerRegistered = false
 
@@ -126,6 +125,9 @@ class GameDetectorService : Service() {
             private set
 
         @Volatile
+        private var directJniBlockedBySelinux: Boolean = false
+
+        @Volatile
         var pendingManualLaunchPackage: String? = null
             private set
 
@@ -134,6 +136,9 @@ class GameDetectorService : Service() {
 
         val activeGamePackage: String?
             get() = _activeGamePackageFlow.value
+
+        private val FOCUS_PKG_REGEX = Regex("""u\d+\s+([a-zA-Z0-9._]+)/""")
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         private val IGNORED_PACKAGES = setOf(
             "com.android.systemui",
@@ -148,6 +153,44 @@ class GameDetectorService : Service() {
             "com.google.android.webview",
             "com.google.android.inputmethod.latin"
         )
+
+        internal fun isIgnoredTransitionPackageName(packageName: String): Boolean {
+            val lower = packageName.lowercase(Locale.US)
+            return lower.startsWith("com.agate.gamebooster") ||
+                IGNORED_PACKAGES.contains(packageName) ||
+                lower.contains("inputmethod") ||
+                lower.contains("keyboard") ||
+                lower.contains(".ime") ||
+                lower.contains("login") ||
+                lower.contains("auth")
+        }
+
+        internal fun parseForegroundWindowState(
+            focusOutput: String,
+            selfPackageName: String,
+            isIgnored: (String) -> Boolean = ::isIgnoredTransitionPackageName
+        ): Pair<String?, Boolean> {
+            if (focusOutput.isBlank()) return null to false
+            val lines = focusOutput.lineSequence().map { it.trim() }.toList()
+            var selfInFocusedApp = false
+            for (line in lines) {
+                if (!line.contains("mCurrentFocus")) continue
+                val pkg = FOCUS_PKG_REGEX.find(line)?.groupValues?.getOrNull(1) ?: continue
+                if (pkg == selfPackageName) {
+                    selfInFocusedApp = true
+                }
+                if (!isIgnored(pkg)) return pkg to false
+            }
+            for (line in lines) {
+                if (!line.contains("mFocusedApp")) continue
+                val pkg = FOCUS_PKG_REGEX.find(line)?.groupValues?.getOrNull(1) ?: continue
+                if (pkg == selfPackageName) {
+                    selfInFocusedApp = true
+                }
+                if (!isIgnored(pkg)) return pkg to false
+            }
+            return null to selfInFocusedApp
+        }
 
         fun startMonitoring(context: Context) {
             if (!GameConfigManager.isAutoDetectEnabled(context)) return
@@ -237,15 +280,7 @@ class GameDetectorService : Service() {
                     if (!startupReconcileScheduled) {
                         startupReconcileScheduled = true
                         startupReconcileJob = serviceScope.launch(Dispatchers.IO) {
-                            if (RootManager.isRootGranted()) {
-                                UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = applicationContext)
-                            }
-                            if (currentGame == null &&
-                                manualSessionPackage == null &&
-                                pendingManualLaunchPackage == null
-                            ) {
-                                kernelTuner.reconcileStartupState(applicationContext)
-                            }
+                            recoverOrReconcileStartup()
                         }
                     }
                 }
@@ -300,16 +335,13 @@ class GameDetectorService : Service() {
 
         monitorJob = serviceScope.launch(Dispatchers.IO) {
             reconcileJob?.join()
-            delay(600L)
-            val initialPkg = queryRecentForegroundViaUsageStats(usageStatsManager, lookbackMs = 15_000L)
-                ?: if (!UsageMonitorHelper.hasUsageStatsAccess(applicationContext) && RootManager.isRootGranted()) {
-                    getForegroundAppPackageViaRoot()
-                } else {
-                    null
-                }
-            if (!initialPkg.isNullOrEmpty()) {
-                withContext(Dispatchers.Main) {
-                    handleForegroundTransition(initialPkg)
+            if (currentGame == null && manualSessionPackage == null) {
+                delay(350L)
+                val initialPkg = detectCurrentForegroundPackage(usageStatsManager)
+                if (!initialPkg.isNullOrEmpty() && currentGame == null) {
+                    withContext(Dispatchers.Main) {
+                        handleForegroundTransition(initialPkg)
+                    }
                 }
             }
 
@@ -317,6 +349,12 @@ class GameDetectorService : Service() {
                 if (!isScreenInteractive) {
                     screenWakeSignal.receive()
                     lastEventTimestampMs = System.currentTimeMillis() - 2_000L
+                    val wakePkg = detectCurrentForegroundPackage(usageStatsManager)
+                    if (!wakePkg.isNullOrEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            handleForegroundTransition(wakePkg)
+                        }
+                    }
                     continue
                 }
 
@@ -396,27 +434,98 @@ class GameDetectorService : Service() {
         }
     }
 
-    private fun getForegroundAppPackageViaRoot(): String? {
-        val focusLine = RootManager.readCommand("dumpsys window 2>/dev/null | grep mCurrentFocus").trim()
-        if (focusLine.isNotEmpty()) {
-            val match = Regex("""u\d+\s+([a-zA-Z0-9._]+)/""").find(focusLine)
-            if (match != null) {
-                val pkg = match.groupValues[1]
-                if (!isIgnoredTransitionPackage(pkg)) return pkg
-            }
+    private suspend fun recoverOrReconcileStartup() {
+        val appCtx = applicationContext
+        val hasRoot = RootManager.ensureRootGranted()
+        if (hasRoot) {
+            UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = appCtx)
         }
-        return null
+
+        if (currentGame != null || manualSessionPackage != null || pendingManualLaunchPackage != null) {
+            return
+        }
+
+        val usageStatsManager = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
+        val persistedPkg = GameConfigManager.getActiveSessionPackage(appCtx)
+        val wasManual = GameConfigManager.wasActiveSessionManual(appCtx)
+        val (rootFg, isSelfFocused) = if (hasRoot) {
+            getForegroundWindowStateViaRoot()
+        } else {
+            null to false
+        }
+        val detectedFg = when {
+            !rootFg.isNullOrEmpty() -> rootFg
+            isSelfFocused -> null
+            else -> queryRecentForegroundViaUsageStats(usageStatsManager, lookbackMs = 120_000L)
+        }
+
+        val recoveryPkg: String? = when {
+            !detectedFg.isNullOrEmpty() &&
+                (GameConfigManager.isGameEnabled(appCtx, detectedFg) ||
+                    (wasManual && detectedFg == persistedPkg)) -> detectedFg
+            detectedFg.isNullOrEmpty() && !isSelfFocused && !persistedPkg.isNullOrEmpty() && hasRoot &&
+                isPackageProcessRunningViaRoot(persistedPkg) &&
+                (GameConfigManager.isGameEnabled(appCtx, persistedPkg) || wasManual) -> persistedPkg
+            else -> null
+        }
+
+        if (recoveryPkg != null) {
+            Log.i(
+                TAG,
+                "Recovering active game session after restart: $recoveryPkg (wasManual=$wasManual)"
+            )
+            if (wasManual && recoveryPkg == persistedPkg) {
+                manualSessionPackage = recoveryPkg
+            }
+            withContext(Dispatchers.Main) {
+                startGameSession(recoveryPkg)
+            }
+            return
+        }
+
+        if (!persistedPkg.isNullOrEmpty()) {
+            GameConfigManager.clearActiveSession(appCtx)
+        }
+
+        if (currentGame == null &&
+            manualSessionPackage == null &&
+            pendingManualLaunchPackage == null
+        ) {
+            kernelTuner.reconcileStartupState(appCtx)
+        }
+    }
+
+    private fun detectCurrentForegroundPackage(usageStatsManager: UsageStatsManager?): String? {
+        if (RootManager.ensureRootGranted()) {
+            val (viaRoot, isSelfFocused) = getForegroundWindowStateViaRoot()
+            if (!viaRoot.isNullOrEmpty()) return viaRoot
+            if (isSelfFocused) return null
+        }
+        return queryRecentForegroundViaUsageStats(usageStatsManager, lookbackMs = 120_000L)
+    }
+
+    private fun getForegroundWindowStateViaRoot(): Pair<String?, Boolean> {
+        val focusOutput = RootManager.readCommand(
+            "dumpsys window 2>/dev/null | grep -E \"mCurrentFocus|mFocusedApp\""
+        )
+        return parseForegroundWindowState(focusOutput, packageName)
+    }
+
+    private fun getForegroundAppPackageViaRoot(): String? {
+        return getForegroundWindowStateViaRoot().first
+    }
+
+    private fun isPackageProcessRunningViaRoot(packageName: String): Boolean {
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) return false
+        val out = RootManager.readCommand(
+            "pidof ${RootManager.quoteShellArg(trimmed)} 2>/dev/null"
+        ).trim()
+        return out.split(WHITESPACE_REGEX).any { it.toIntOrNull() != null }
     }
 
     private fun isIgnoredTransitionPackage(packageName: String): Boolean {
-        val lower = packageName.lowercase(Locale.US)
-        return lower.startsWith("com.agate.gamebooster") ||
-            IGNORED_PACKAGES.contains(packageName) ||
-            lower.contains("inputmethod") ||
-            lower.contains("keyboard") ||
-            lower.contains(".ime") ||
-            lower.contains("login") ||
-            lower.contains("auth")
+        return isIgnoredTransitionPackageName(packageName)
     }
 
     private fun handleForegroundTransition(packageName: String) {
@@ -458,6 +567,9 @@ class GameDetectorService : Service() {
         lastAppliedPanelOrientation = PanelTouchController.resolvePanelOrientation(applicationContext)
         startOrientationSync()
         syncPanelOrientationDebounced(force = true, delayMs = 350L)
+        withContext(Dispatchers.IO) {
+            GameConfigManager.setActiveSession(applicationContext, packageName, isManual = true)
+        }
         Log.i(TAG, "Manual game launch session registered: $packageName")
         startSafetyNetWatchdog()
         startOverlayIfEnabled(packageName)
@@ -471,15 +583,21 @@ class GameDetectorService : Service() {
 
         val appCtx = applicationContext
         withContext(Dispatchers.IO) {
-            val isCpuLock = GameConfigManager.isAppCpuLockEnabled(appCtx, packageName)
             val assignedTouchProfile = GameConfigManager.getCustomTouchProfile(appCtx, packageName)
             val bypass = GameConfigManager.isAppBypassCharging(appCtx, packageName)
             val isGyroLock = GameConfigManager.isAppGyroLockEnabled(appCtx, packageName)
             val perfLevel = GameConfigManager.getGamePerfLevel(appCtx, packageName)
+            val isCpuLock = (perfLevel == "extreme")
             val refreshRate = GameConfigManager.getGameRefreshRate(appCtx, packageName)
             val thermalBypass = GameConfigManager.isThermalBypassEnabled(appCtx)
             val fpsgoBypass = GameConfigManager.isAppFpsgoDisabled(appCtx, packageName)
             lastAppliedPanelOrientation = PanelTouchController.resolvePanelOrientation(appCtx)
+
+            GameConfigManager.setActiveSession(
+                appCtx,
+                packageName,
+                isManual = (manualSessionPackage == packageName)
+            )
 
             kernelTuner.applyExtremeMode(
                 enableCpuLock = isCpuLock,
@@ -509,7 +627,9 @@ class GameDetectorService : Service() {
             return
         }
         try {
-            val overlayIntent = Intent(this, FloatingOverlayService::class.java)
+            val overlayIntent = Intent(this, FloatingOverlayService::class.java).apply {
+                putExtra(FloatingOverlayService.EXTRA_GAME_PACKAGE, packageName)
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(overlayIntent)
             } else {
@@ -535,6 +655,7 @@ class GameDetectorService : Service() {
 
         val appCtx = applicationContext
         withContext(Dispatchers.IO) {
+            GameConfigManager.clearActiveSession(appCtx)
             kernelTuner.restoreDefaultMode(appCtx)
         }
 
@@ -555,12 +676,15 @@ class GameDetectorService : Service() {
             val initFloor = GameConfigManager.getBatteryProtectionFloor(appCtx)
             val initBatThresh = GameConfigManager.getThermalThresholdBattery(appCtx)
             val initSocThresh = GameConfigManager.getThermalThresholdSoc(appCtx)
+            val guardedPkg = currentGame ?: manualSessionPackage
             DetachedGuardManager.startGuard(
                 appPid = myPid,
                 batteryFloor = initFloor,
                 batTempLimit = initBatThresh,
                 socTempLimit = initSocThresh,
-                context = appCtx
+                context = appCtx,
+                gamePackage = guardedPkg,
+                appDeathGraceSecs = 90
             )
 
             while (currentGame != null) {
@@ -698,6 +822,7 @@ class GameDetectorService : Service() {
         GyroBoostController.stopGameSession()
         stopService(Intent(this, FloatingOverlayService::class.java))
         CoroutineScope(Dispatchers.IO).launch {
+            GameConfigManager.clearActiveSession(appCtx)
             if (hadActiveGame) {
                 kernelTuner.restoreDefaultMode(appCtx)
             } else {

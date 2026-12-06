@@ -42,6 +42,26 @@ object RootManager {
         }
     }
 
+    fun ensureRootGranted(): Boolean {
+        if (isRootGranted()) return true
+        return try {
+            synchronized(shellLock) {
+                val cached = Shell.getCachedShell()
+                if (cached != null && !cached.isRoot) {
+                    try {
+                        cached.close()
+                    } catch (_: Exception) {}
+                }
+            }
+            val shell = Shell.getShell()
+            Log.i(TAG, "Shell obtained synchronously: isRoot=${shell.isRoot}")
+            shell.isRoot
+        } catch (e: Exception) {
+            Log.w(TAG, "ensureRootGranted failed: ${e.message}")
+            false
+        }
+    }
+
     fun isRootGranted(): Boolean {
         return try {
             val cached = Shell.getCachedShell()

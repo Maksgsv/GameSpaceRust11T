@@ -95,7 +95,9 @@ object RustEngineBridge {
         appPid: Int = Process.myPid(),
         batteryFloorPercent: Int = 20,
         maxBatteryTempC: Float = 48.0f,
-        maxSocTempC: Float = 85.0f
+        maxSocTempC: Float = 85.0f,
+        gamePackage: String? = null,
+        appDeathGraceSecs: Int = 90
     ) {
         if (!ensureBinariesReady(context)) return
         val cliPath = resolveCliPath(context) ?: return
@@ -104,6 +106,13 @@ object RustEngineBridge {
         val floor = batteryFloorPercent.coerceIn(10, 50)
         val bat = String.format(Locale.US, "%.1f", maxBatteryTempC.coerceIn(45.0f, 55.0f))
         val soc = String.format(Locale.US, "%.1f", maxSocTempC.coerceIn(78.0f, 95.0f))
+        val trimmedPkg = gamePackage?.trim()?.takeIf { it.isNotEmpty() }
+        val grace = appDeathGraceSecs.coerceIn(15, 300)
+        val pkgFlag = if (trimmedPkg != null) {
+            " --game-pkg ${RootManager.quoteShellArg(trimmedPkg)} --app-grace $grace"
+        } else {
+            ""
+        }
         execCliArgs("guard", "heartbeat", context = context)
         RootManager.execute(
             "if [ -f \"$AGATE_DIR/guard.pid\" ]; then " +
@@ -112,7 +121,7 @@ object RustEngineBridge {
                 "fi; " +
                 "pkill -f \"libgamespace_cli\\.so guard-daemon\" >/dev/null 2>&1 || true; " +
                 "rm -f \"$AGATE_DIR/guard.stop\"; " +
-                "setsid nohup $quotedBin guard-daemon $pid $floor $bat $soc </dev/null >/dev/null 2>&1 &"
+                "setsid nohup $quotedBin guard-daemon $pid $floor $bat $soc$pkgFlag </dev/null >/dev/null 2>&1 &"
         )
     }
 

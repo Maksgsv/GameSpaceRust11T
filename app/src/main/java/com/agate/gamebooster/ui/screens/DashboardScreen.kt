@@ -13,7 +13,7 @@ import androidx.compose.animation.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
@@ -31,11 +32,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -46,10 +53,14 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import com.agate.gamebooster.kernel.GyroBoostController
 import com.agate.gamebooster.kernel.KernelTuner
 import com.agate.gamebooster.kernel.PanelTouchController
@@ -161,6 +172,20 @@ fun DashboardScreen() {
         refreshLibrary()
     }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                autoGameDetection = GameConfigManager.isAutoDetectEnabled(context)
+                refreshLibrary()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     LaunchedEffect(selectedTab) {
         if (selectedTab == 0) {
             readMiniTelemetryAsync()
@@ -185,7 +210,7 @@ fun DashboardScreen() {
                 .fillMaxHeight()
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.End))
                 .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.End))
-                .padding(start = 16.dp, end = 20.dp, top = 34.dp, bottom = 12.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)
         ) {
             when (selectedTab) {
                 0 -> GamesTab(
@@ -193,7 +218,6 @@ fun DashboardScreen() {
                     selectedPackageName = selectedGamePackage,
                     onSelectGame = { selectedGamePackage = it },
                     isRootGranted = isRootGranted,
-                    availableRamMb = availableRamMb,
                     socTempC = socTempC,
                     batTempC = batTempC,
                     autoGameDetection = autoGameDetection,
@@ -210,56 +234,6 @@ fun DashboardScreen() {
                     onMenuClick = { selectedGameForOption = it },
                     onLaunchGame = { app ->
                         launchGameWithExtremeMode(context, coroutineScope, app)
-                    },
-                    onSelectPerfLevel = { pkg, level ->
-                        libraryApps = libraryApps.map {
-                            if (it.packageName == pkg) {
-                                it.copy(perfLevel = level, isCpuLockEnabled = (level == "extreme"))
-                            } else it
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            GameConfigManager.setGamePerfLevel(context, pkg, level)
-                        }
-                    },
-                    onSelectRefreshRate = { pkg, hz ->
-                        libraryApps = libraryApps.map {
-                            if (it.packageName == pkg) it.copy(refreshRate = hz) else it
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            GameConfigManager.setGameRefreshRate(context, pkg, hz)
-                        }
-                    },
-                    onToggleBypass = { pkg, enabled ->
-                        libraryApps = libraryApps.map {
-                            if (it.packageName == pkg) it.copy(isBypassEnabled = enabled) else it
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            GameConfigManager.setAppBypassCharging(context, pkg, enabled)
-                        }
-                    },
-                    onToggleFpsgo = { pkg, disabled ->
-                        libraryApps = libraryApps.map {
-                            if (it.packageName == pkg) it.copy(isFpsgoDisabled = disabled) else it
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            GameConfigManager.setAppFpsgoDisabled(context, pkg, disabled)
-                        }
-                    },
-                    onToggleGyro = { pkg, enabled ->
-                        libraryApps = libraryApps.map {
-                            if (it.packageName == pkg) it.copy(isGyroLockEnabled = enabled) else it
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            GameConfigManager.setAppGyroLockEnabled(context, pkg, enabled)
-                        }
-                    },
-                    onToggleSidebar = { pkg, enabled ->
-                        libraryApps = libraryApps.map {
-                            if (it.packageName == pkg) it.copy(isOverlayEnabled = enabled) else it
-                        }
-                        coroutineScope.launch(Dispatchers.IO) {
-                            GameConfigManager.setAppOverlayEnabled(context, pkg, enabled)
-                        }
                     }
                 )
                 1 -> SettingsTab(
@@ -487,26 +461,10 @@ private fun DashboardNavRail(
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Start))
                 .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Start))
-                .padding(vertical = 8.dp),
+                .padding(vertical = 12.dp),
             containerColor = Color.Transparent,
             contentColor = colorScheme.onSurface,
-            windowInsets = WindowInsets(0, 0, 0, 0),
-            header = {
-                Surface(
-                    modifier = Modifier.size(40.dp),
-                    shape = MaterialTheme.shapes.medium,
-                    color = colorScheme.primaryContainer
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "GS",
-                            color = colorScheme.onPrimaryContainer,
-                            fontWeight = FontWeight.Black,
-                            fontSize = 15.sp
-                        )
-                    }
-                }
-            }
+            windowInsets = WindowInsets(0, 0, 0, 0)
         ) {
             Spacer(modifier = Modifier.weight(1f))
 
@@ -619,30 +577,22 @@ private fun GamesTab(
     selectedPackageName: String?,
     onSelectGame: (String) -> Unit,
     isRootGranted: Boolean?,
-    availableRamMb: Long,
     socTempC: Int?,
     batTempC: Int?,
     autoGameDetection: Boolean,
     onToggleAutoDetection: (Boolean) -> Unit,
     onAddGameClick: () -> Unit,
     onMenuClick: (AppEntry) -> Unit,
-    onLaunchGame: (AppEntry) -> Unit,
-    onSelectPerfLevel: (String, String) -> Unit,
-    onSelectRefreshRate: (String, Int) -> Unit,
-    onToggleBypass: (String, Boolean) -> Unit,
-    onToggleFpsgo: (String, Boolean) -> Unit,
-    onToggleGyro: (String, Boolean) -> Unit,
-    onToggleSidebar: (String, Boolean) -> Unit
+    onLaunchGame: (AppEntry) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
     Column(modifier = Modifier.fillMaxSize()) {
-
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 8.dp),
+                .height(36.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -652,198 +602,153 @@ private fun GamesTab(
             ) {
                 Text(
                     text = "Game Space",
-                    fontSize = 19.sp,
-                    fontWeight = FontWeight.Bold,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.2).sp,
                     color = colorScheme.onSurface
                 )
-                if (isRootGranted != null) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isRootGranted) colorScheme.secondaryContainer else colorScheme.errorContainer,
-                        border = BorderStroke(
-                            0.6.dp,
-                            if (isRootGranted) colorScheme.primary else colorScheme.error
-                        )
-                    ) {
-                        Text(
-                            text = if (isRootGranted) "Root OK" else "No Root",
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isRootGranted) colorScheme.onSecondaryContainer else colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
-                    }
-                }
-                Surface(
-                    shape = MaterialTheme.shapes.small,
-                    color = colorScheme.surfaceContainerHigh
-                ) {
-                    Text(
-                        text = String.format(Locale.US, "%d GAMES", libraryApps.size),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
-                ) {
-                    val telemetryText = if (socTempC != null && batTempC != null) {
-                        String.format(
-                            Locale.US,
-                            "RAM %.1fG · SoC %d°C · Bat %d°C",
-                            availableRamMb / 1024f,
-                            socTempC,
-                            batTempC
-                        )
-                    } else {
-                        String.format(Locale.US, "RAM %.1fG", availableRamMb / 1024f)
-                    }
-                    Text(
-                        text = telemetryText,
-                        fontSize = 10.5.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
-
-                Surface(
-                    shape = CircleShape,
-                    color = colorScheme.surfaceContainerHigh,
-                    modifier = Modifier.clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleAutoDetection(!autoGameDetection)
-                    }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Auto-boost",
-                            fontSize = 11.sp,
-                            color = colorScheme.onSurfaceVariant,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Switch(
-                            checked = autoGameDetection,
-                            onCheckedChange = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onToggleAutoDetection(it)
-                            },
-                            modifier = Modifier.height(24.dp),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colorScheme.onPrimary,
-                                checkedTrackColor = colorScheme.primary,
-                                uncheckedThumbColor = colorScheme.outline,
-                                uncheckedTrackColor = colorScheme.surfaceContainerHighest
-                            )
-                        )
-                    }
-                }
-
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onAddGameClick()
-                    },
-                    modifier = Modifier.height(34.dp),
-                    shape = CircleShape,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colorScheme.primary,
-                        contentColor = colorScheme.onPrimary
+                Text(
+                    text = "·",
+                    fontSize = 14.sp,
+                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                )
+                Text(
+                    text = String.format(
+                        Locale.US,
+                        if (libraryApps.size == 1) "%d game" else "%d games",
+                        libraryApps.size
                     ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "Add game",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colorScheme.onSurfaceVariant,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
             }
-        }
-
-        if (libraryApps.isNotEmpty()) {
-            val activeApp = libraryApps.firstOrNull { it.packageName == selectedPackageName }
-                ?: libraryApps.first()
 
             Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(bottom = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleAutoDetection(!autoGameDetection)
+                    }
+                    .padding(start = 6.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Text(
+                    text = "Auto-boost",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colorScheme.onSurfaceVariant
+                )
+                Switch(
+                    checked = autoGameDetection,
+                    onCheckedChange = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onToggleAutoDetection(it)
+                    },
+                    modifier = Modifier.height(24.dp),
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colorScheme.onPrimary,
+                        checkedTrackColor = colorScheme.primary,
+                        uncheckedThumbColor = colorScheme.outline,
+                        uncheckedTrackColor = colorScheme.surfaceContainerHighest
+                    )
+                )
+            }
+        }
 
-                LazyColumn(
-                    modifier = Modifier
-                        .weight(0.38f)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 4.dp)
+        Spacer(modifier = Modifier.height(12.dp))
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (libraryApps.isNotEmpty()) {
+                val activePackage = libraryApps.firstOrNull { it.packageName == selectedPackageName }?.packageName
+                    ?: libraryApps.first().packageName
+                val cardGap = 12.dp
+                val cardWidth = ((maxWidth - cardGap * 2) / 3f).coerceIn(216.dp, 280.dp)
+
+                LazyRow(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(cardGap)
                 ) {
                     items(libraryApps, key = { it.packageName }) { app ->
-                        GameLibraryListItem(
+                        GameProfileSliderCard(
                             app = app,
-                            isSelected = app.packageName == activeApp.packageName,
-                            onClick = {
+                            cardWidth = cardWidth,
+                            isSelected = app.packageName == activePackage,
+                            onSelect = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onSelectGame(app.packageName)
+                            },
+                            onCustomizeClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onMenuClick(app)
+                            },
+                            onPlayClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLaunchGame(app)
+                            }
+                        )
+                    }
+
+                    item(key = "add_game_slider_card") {
+                        AddGameSliderCard(
+                            cardWidth = cardWidth,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onAddGameClick()
                             }
                         )
                     }
                 }
-
-                ActiveGameCommandCard(
-                    app = activeApp,
-                    modifier = Modifier
-                        .weight(0.62f)
-                        .fillMaxHeight(),
-                    onCustomizeClick = { onMenuClick(activeApp) },
-                    onSelectPerfLevel = { level -> onSelectPerfLevel(activeApp.packageName, level) },
-                    onSelectRefreshRate = { hz -> onSelectRefreshRate(activeApp.packageName, hz) },
-                    onToggleBypass = { onToggleBypass(activeApp.packageName, !activeApp.isBypassEnabled) },
-                    onToggleFpsgo = { onToggleFpsgo(activeApp.packageName, !activeApp.isFpsgoDisabled) },
-                    onToggleGyro = { onToggleGyro(activeApp.packageName, !activeApp.isGyroLockEnabled) },
-                    onToggleSidebar = { onToggleSidebar(activeApp.packageName, !activeApp.isOverlayEnabled) },
-                    onPlayClick = { onLaunchGame(activeApp) }
-                )
-            }
-        } else {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                EmptyLibraryCard(onAddGameClick = onAddGameClick)
+            } else {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    EmptyLibraryCard(onAddGameClick = onAddGameClick)
+                }
             }
         }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        DeviceStatusStrip(
+            isRootGranted = isRootGranted,
+            socTempC = socTempC,
+            batTempC = batTempC
+        )
+    }
+}
+
+private fun formatActiveFeatureSummary(app: AppEntry): String {
+    val isEco = app.perfLevel == "powersave"
+    val enabled = buildList {
+        if (app.isBypassEnabled && !isEco) add("Bypass")
+        if (app.isFpsgoDisabled && !isEco) add("FPSGO off")
+        if (app.isGyroLockEnabled && !isEco) add("Gyro")
+        if (app.isOverlayEnabled) add("Sidebar")
+    }
+    return if (enabled.isNotEmpty()) {
+        enabled.joinToString(" · ")
+    } else {
+        "Touch ${app.touchProfile.modeLabel}"
     }
 }
 
 @Composable
-private fun GameLibraryListItem(
+private fun GameProfileSliderCard(
     app: AppEntry,
+    cardWidth: Dp,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onSelect: () -> Unit,
+    onCustomizeClick: () -> Unit,
+    onPlayClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val perfShort = when (app.perfLevel) {
@@ -853,313 +758,154 @@ private fun GameLibraryListItem(
     }
 
     Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = MaterialTheme.shapes.large,
-        color = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainer,
+        onClick = onSelect,
+        modifier = Modifier
+            .width(cardWidth)
+            .fillMaxHeight(),
+        shape = RoundedCornerShape(16.dp),
+        color = colorScheme.surfaceContainer,
         border = BorderStroke(
-            width = if (isSelected) 1.5.dp else 0.7.dp,
-            color = if (isSelected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.6f)
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) colorScheme.primary else colorScheme.outlineVariant.copy(alpha = 0.55f)
         )
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AppIconView(
-                drawable = app.icon,
-                packageName = app.packageName,
+        Column(modifier = Modifier.fillMaxSize()) {
+            Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
-            )
-            Spacer(modifier = Modifier.width(10.dp))
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = app.appName,
-                    fontSize = 13.sp,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                    color = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = String.format(Locale.US, "%s · %dHz", perfShort, app.refreshRate),
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isSelected) colorScheme.onSecondaryContainer.copy(alpha = 0.85f) else colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ActiveGameCommandCard(
-    app: AppEntry,
-    modifier: Modifier = Modifier,
-    onCustomizeClick: () -> Unit,
-    onSelectPerfLevel: (String) -> Unit,
-    onSelectRefreshRate: (Int) -> Unit,
-    onToggleBypass: () -> Unit,
-    onToggleFpsgo: () -> Unit,
-    onToggleGyro: () -> Unit,
-    onToggleSidebar: () -> Unit,
-    onPlayClick: () -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
-        tonalElevation = 1.dp
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(
+                        if (isSelected) colorScheme.surfaceContainerHigh
+                        else colorScheme.surfaceContainerLow
+                    ),
+                contentAlignment = Alignment.Center
             ) {
                 AppIconView(
                     drawable = app.icon,
                     packageName = app.packageName,
                     modifier = Modifier
-                        .size(52.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(1.dp, colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .border(
+                            1.dp,
+                            colorScheme.outlineVariant.copy(alpha = 0.3f),
+                            RoundedCornerShape(16.dp)
+                        )
                 )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = app.appName,
-                        fontSize = 16.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "${app.packageName} · Touch ${app.touchProfile.modeLabel}",
-                        fontSize = 10.5.sp,
-                        color = colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onCustomizeClick()
-                    },
-                    modifier = Modifier.height(34.dp),
-                    shape = CircleShape,
-                    border = BorderStroke(1.dp, colorScheme.outline),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                ) {
-                    Icon(
-                        imageVector = AppIcons.Tune,
-                        contentDescription = null,
-                        tint = colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = "Customize",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.primary
-                    )
+                if (isSelected) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 12.dp, end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colorScheme.primary)
+                        )
+                        Text(
+                            text = "Active",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colorScheme.primary
+                        )
+                    }
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Performance Mode",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onSurfaceVariant
-                )
-                ConsoleSegmentedRow(
-                    options = listOf("powersave" to "Eco", "balanced" to "Balanced", "extreme" to "Extreme"),
-                    selectedKey = app.perfLevel,
-                    onSelect = { lvl ->
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSelectPerfLevel(lvl)
-                    }
-                )
-            }
+            HorizontalDivider(
+                thickness = 1.dp,
+                color = colorScheme.outlineVariant.copy(alpha = 0.35f)
+            )
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Display Refresh Rate",
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onSurfaceVariant
-                )
-                ConsoleSegmentedRow(
-                    options = listOf(60 to "60 Hz", 90 to "90 Hz", 120 to "120 Hz"),
-                    selectedKey = app.refreshRate,
-                    onSelect = { hz ->
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSelectRefreshRate(hz)
-                    }
-                )
-            }
-
-            val isEcoMode = app.perfLevel == "powersave"
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                QuickFilterChip(
-                    label = "Bypass",
-                    selected = app.isBypassEnabled && !isEcoMode,
-                    enabled = !isEcoMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleBypass()
-                    }
-                )
-                QuickFilterChip(
-                    label = "FPSGO Off",
-                    selected = app.isFpsgoDisabled && !isEcoMode,
-                    enabled = !isEcoMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleFpsgo()
-                    }
-                )
-                QuickFilterChip(
-                    label = "Gyro 400Hz",
-                    selected = app.isGyroLockEnabled && !isEcoMode,
-                    enabled = !isEcoMode,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleGyro()
-                    }
-                )
-                QuickFilterChip(
-                    label = "Sidebar",
-                    selected = app.isOverlayEnabled,
-                    enabled = true,
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleSidebar()
-                    }
-                )
-            }
-
-            Button(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onPlayClick()
-                },
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp),
-                shape = CircleShape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colorScheme.primary,
-                    contentColor = colorScheme.onPrimary
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 0.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.PlayArrow,
-                    contentDescription = "Play",
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "PLAY",
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
+                    text = app.appName,
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun <T> ConsoleSegmentedRow(
-    options: List<Pair<T, String>>,
-    selectedKey: T,
-    onSelect: (T) -> Unit
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        shape = CircleShape,
-        color = colorScheme.surfaceContainerHigh,
-        border = BorderStroke(0.8.dp, colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(36.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(2.dp),
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            options.forEach { (key, label) ->
-                val isSelected = selectedKey == key
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = String.format(Locale.US, "%s · %d Hz", perfShort, app.refreshRate),
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (isSelected) colorScheme.primary else colorScheme.onSurfaceVariant,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = formatActiveFeatureSummary(app),
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = colorScheme.outlineVariant.copy(alpha = 0.4f)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(if (isSelected) colorScheme.secondaryContainer else Color.Transparent)
-                        .then(
-                            if (isSelected) {
-                                Modifier.border(1.dp, colorScheme.primary, CircleShape)
-                            } else {
-                                Modifier
-                            }
-                        )
-                        .clickable { onSelect(key) },
-                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (isSelected) {
+                    Button(
+                        onClick = onPlayClick,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isSelected) colorScheme.primary else colorScheme.secondaryContainer,
+                            contentColor = if (isSelected) colorScheme.onPrimary else colorScheme.onSecondaryContainer
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.Check,
+                            imageVector = Icons.Default.PlayArrow,
                             contentDescription = null,
-                            tint = colorScheme.onSecondaryContainer,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(18.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Play",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
-                    Text(
-                        text = label,
-                        fontSize = 11.sp,
-                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                        color = if (isSelected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
+                    Surface(
+                        onClick = onCustomizeClick,
+                        modifier = Modifier.size(48.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = Color.Transparent,
+                        border = BorderStroke(1.dp, colorScheme.outlineVariant)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "Customize ${app.appName}",
+                                tint = colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1167,61 +913,183 @@ private fun <T> ConsoleSegmentedRow(
 }
 
 @Composable
-private fun QuickFilterChip(
-    label: String,
-    selected: Boolean,
-    enabled: Boolean = true,
-    modifier: Modifier = Modifier,
+private fun AddGameSliderCard(
+    cardWidth: Dp,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = modifier.height(32.dp),
-        shape = RoundedCornerShape(8.dp),
-        color = when {
-            !enabled -> colorScheme.surfaceContainerLow
-            selected -> colorScheme.secondaryContainer
-            else -> colorScheme.surfaceContainerHigh
-        },
-        border = BorderStroke(
-            width = if (selected && enabled) 1.dp else 0.7.dp,
-            color = when {
-                !enabled -> colorScheme.outlineVariant.copy(alpha = 0.45f)
-                selected -> colorScheme.primary
-                else -> colorScheme.outlineVariant
+    val dashColor = colorScheme.outlineVariant.copy(alpha = 0.7f)
+
+    Box(
+        modifier = Modifier
+            .width(cardWidth)
+            .fillMaxHeight()
+            .clip(RoundedCornerShape(16.dp))
+            .background(colorScheme.surfaceContainerLow)
+            .drawBehind {
+                val strokePx = 1.2.dp.toPx()
+                val inset = strokePx / 2f + 0.5f
+                val cornerPx = (16.dp.toPx() - inset).coerceAtLeast(0f)
+                drawRoundRect(
+                    color = dashColor,
+                    topLeft = Offset(inset, inset),
+                    size = Size(size.width - inset * 2f, size.height - inset * 2f),
+                    cornerRadius = CornerRadius(cornerPx, cornerPx),
+                    style = Stroke(
+                        width = strokePx,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                    )
+                )
             }
-        )
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 16.dp)
+        ) {
+            Surface(
+                modifier = Modifier.size(56.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = colorScheme.surfaceContainerHigh
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Add,
+                        contentDescription = null,
+                        tint = colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+            Text(
+                text = "Add game",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = colorScheme.onSurface
+            )
+            Text(
+                text = "Choose installed apps",
+                fontSize = 12.sp,
+                color = colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceStatusStrip(
+    isRootGranted: Boolean?,
+    socTempC: Int?,
+    batTempC: Int?
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(40.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp),
-            horizontalArrangement = Arrangement.Center,
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (selected && enabled) {
-                Icon(
-                    imageVector = Icons.Default.Check,
-                    contentDescription = null,
-                    tint = colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(12.dp)
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Root",
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariant
                 )
-                Spacer(modifier = Modifier.width(3.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when (isRootGranted) {
+                                    true -> colorScheme.primary
+                                    false -> colorScheme.error
+                                    null -> colorScheme.outline
+                                }
+                            )
+                    )
+                    Text(
+                        text = when (isRootGranted) {
+                            true -> "OK"
+                            false -> "No Root"
+                            null -> "Checking"
+                        },
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colorScheme.onSurface
+                    )
+                }
             }
-            Text(
-                text = label,
-                fontSize = 10.sp,
-                fontWeight = if (selected && enabled) FontWeight.Bold else FontWeight.Medium,
-                color = when {
-                    !enabled -> colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                    selected -> colorScheme.onSecondaryContainer
-                    else -> colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(16.dp)
+                    .background(colorScheme.outlineVariant.copy(alpha = 0.4f))
             )
+
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "SoC",
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = socTempC?.let { String.format(Locale.US, "%d°C", it) } ?: "--",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurface,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .height(16.dp)
+                    .background(colorScheme.outlineVariant.copy(alpha = 0.4f))
+            )
+
+            Row(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Battery",
+                    fontSize = 12.sp,
+                    color = colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = batTempC?.let { String.format(Locale.US, "%d°C", it) } ?: "--",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurface,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
         }
     }
 }
@@ -1234,7 +1102,7 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
     Surface(
         modifier = Modifier
             .width(420.dp)
-            .padding(16.dp),
+            .padding(8.dp),
         shape = RoundedCornerShape(20.dp),
         color = colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, colorScheme.outlineVariant)
@@ -1283,7 +1151,7 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = "Add Games",
+                    text = "Add game",
                     fontSize = 12.5.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -1811,7 +1679,10 @@ private fun SettingsTab(
                                 rowModes.forEach { (mode, name) ->
                                     val isSelected = ThemeManager.currentColorMode == mode
                                     Surface(
-                                        onClick = { ThemeManager.setColorMode(context, mode) },
+                                        onClick = {
+                                            ThemeManager.setColorMode(context, mode)
+                                            FloatingOverlayService.refreshTheme()
+                                        },
                                         modifier = Modifier.weight(1f),
                                         shape = MaterialTheme.shapes.small,
                                         color = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh,
@@ -3107,9 +2978,17 @@ private fun AuditStatusItem(title: String, isOk: Boolean, status: String = "") {
     }
 }
 
+internal fun clearAppIconBitmapCache() {
+    AppIconBitmapCache.clear()
+}
+
 private object AppIconBitmapCache {
     private const val MAX_ICON_PX = 128
     private val cache = LruCache<String, androidx.compose.ui.graphics.ImageBitmap>(64)
+
+    fun clear() {
+        cache.evictAll()
+    }
 
     fun getCached(packageName: String): androidx.compose.ui.graphics.ImageBitmap? = cache.get(packageName)
 
@@ -3232,31 +3111,39 @@ private suspend fun applyAndLaunchGame(
     app: AppEntry
 ) {
     val appContext = context.applicationContext
+    val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)
+        ?: appContext.packageManager.getLaunchIntentForPackage(app.packageName)
+    if (launchIntent == null) {
+        GameDetectorService.clearManualLaunchPending(app.packageName)
+        return
+    }
     GameDetectorService.markManualLaunchPending(app.packageName)
     try {
         val tuner = KernelTuner()
-        val customProfile = GameConfigManager.getGameTouchProfile(appContext, app.packageName)
+        val customProfile = GameConfigManager.getCustomTouchProfile(appContext, app.packageName)
+        val perfLevel = GameConfigManager.getGamePerfLevel(appContext, app.packageName)
+        val enableCpuLock = (perfLevel == "extreme")
+        val enableBypass = GameConfigManager.isAppBypassCharging(appContext, app.packageName)
+        val enableGyroLock = GameConfigManager.isAppGyroLockEnabled(appContext, app.packageName)
+        val enableFpsgoBypass = GameConfigManager.isAppFpsgoDisabled(appContext, app.packageName)
+        val refreshRate = GameConfigManager.getGameRefreshRate(appContext, app.packageName)
         val thermalBypass = GameConfigManager.isThermalBypassEnabled(appContext)
         tuner.applyExtremeMode(
-            enableCpuLock = app.isCpuLockEnabled,
+            enableCpuLock = enableCpuLock,
             touchProfile = customProfile,
-            enableBypassCharging = app.isBypassEnabled,
-            enableGyroLock = app.isGyroLockEnabled,
+            enableBypassCharging = enableBypass,
+            enableGyroLock = enableGyroLock,
             enableThermalBypass = thermalBypass,
-            enableFpsgoBypass = app.isFpsgoDisabled,
-            perfLevel = app.perfLevel,
-            refreshRate = app.refreshRate,
+            enableFpsgoBypass = enableFpsgoBypass,
+            perfLevel = perfLevel,
+            refreshRate = refreshRate,
             context = appContext
         )
 
         withContext(Dispatchers.Main) {
             GameDetectorService.notifyManualLaunch(appContext, app.packageName)
-
-            val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)
-            if (launchIntent != null) {
-                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(launchIntent)
-            }
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(launchIntent)
         }
     } catch (e: Throwable) {
         GameDetectorService.clearManualLaunchPending(app.packageName)

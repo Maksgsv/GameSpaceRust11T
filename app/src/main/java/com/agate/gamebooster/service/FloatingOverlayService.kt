@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.PixelFormat
 import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
@@ -24,6 +25,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.ComposeView
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
@@ -49,7 +51,6 @@ import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.ui.screens.DualSidebarOverlay
 import com.agate.gamebooster.ui.screens.SidebarControlState
-import com.agate.gamebooster.ui.screens.SidebarEdgeHandle
 import com.agate.gamebooster.ui.screens.SidebarShortcutApp
 import com.agate.gamebooster.ui.theme.GameBoosterTheme
 import com.agate.gamebooster.ui.theme.ThemeManager
@@ -70,6 +71,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     companion object {
         private const val TAG = "FloatingOverlayService"
+        const val EXTRA_GAME_PACKAGE = "extra_game_package"
         private val _isRunningFlow = MutableStateFlow(false)
         val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
 
@@ -86,6 +88,10 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         fun refreshShortcuts() {
             activeInstance?.reloadShortcutsAsync()
         }
+
+        fun refreshTheme() {
+            activeInstance?.applyEdgeHandleThemeColors()
+        }
     }
 
     private val job = SupervisorJob()
@@ -95,10 +101,14 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private val kernelTuner = KernelTuner()
     private val telemetryBgController = TelemetryAndBackgroundController()
 
-    private var edgeHandleView: ComposeView? = null
+    private var edgeHandleView: FrameLayout? = null
+    private var edgeHandlePill: FrameLayout? = null
+    private var edgeHandlePillBackground: GradientDrawable? = null
+    private var edgeHandleBarBackground: GradientDrawable? = null
     private var edgeHandleParams: WindowManager.LayoutParams? = null
 
     private var dualPanelContainer: FrameLayout? = null
+    private var dualPanelComposeView: ComposeView? = null
     private var isDualPanelAttached = false
     private var collapseJob: Job? = null
     private var brightnessJob: Job? = null
@@ -106,6 +116,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     @Volatile
     private var loadedMappingPackage: String? = null
+
+    @Volatile
+    private var boundGamePackage: String? = null
 
     private lateinit var touchInjector: TouchInjector
     private lateinit var touchEngine: TouchEngine
@@ -177,13 +190,30 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         attachEdgeHandleWindow()
         reloadShortcutsAsync()
         loadInitialMappingProfileAsync()
+        refreshLiveControlStateAsync()
+        scope.launch {
+            GameDetectorService.activeGamePackageFlow.collect { activePkg ->
+                if (!activePkg.isNullOrEmpty() && activePkg != boundGamePackage) {
+                    boundGamePackage = activePkg
+                }
+                refreshLiveControlStateAsync()
+                if (::touchOverlayManager.isInitialized && currentMappingPackage() != loadedMappingPackage) {
+                    loadInitialMappingProfileAsync()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val extraPkg = intent?.getStringExtra(EXTRA_GAME_PACKAGE)?.trim()?.takeIf { it.isNotEmpty() }
+        if (extraPkg != null) {
+            boundGamePackage = extraPkg
+        }
+        refreshLiveControlStateAsync()
         if (::touchOverlayManager.isInitialized && currentMappingPackage() != loadedMappingPackage) {
             loadInitialMappingProfileAsync()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -218,19 +248,63 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         }
         edgeHandleParams = params
 
-        edgeHandleView = ComposeView(this).apply {
-            setViewTreeLifecycleOwner(this@FloatingOverlayService)
-            setViewTreeSavedStateRegistryOwner(this@FloatingOverlayService)
+        val density = resources.displayMetrics.density
+        fun dp(v: Float): Int = (v * density + 0.5f).toInt().coerceAtLeast(1)
+
+        val colorScheme = ThemeManager.buildM3DarkColorScheme(this, ThemeManager.currentColorMode)
+        val pillFillArgb = colorScheme.surfaceContainerLow.copy(alpha = 0.85f).toArgb()
+        val pillStrokeArgb = colorScheme.primary.copy(alpha = 0.75f).toArgb()
+        val barArgb = colorScheme.primary.toArgb()
+
+        val outerRadius = dp(10f).toFloat()
+        val innerRadius = dp(2f).toFloat()
+        val pillDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            setColor(pillFillArgb)
+            setStroke(dp(1f), pillStrokeArgb)
+            cornerRadii = buildEdgeHandleRadii(isLeft, outerRadius, innerRadius)
+        }
+        edgeHandlePillBackground = pillDrawable
+
+        val barDrawable = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = innerRadius
+            setColor(barArgb)
+        }
+        edgeHandleBarBackground = barDrawable
+
+        val barView = View(this).apply {
+            background = barDrawable
+        }
+
+        val pillContainer = FrameLayout(this).apply {
+            background = pillDrawable
+            addView(
+                barView,
+                FrameLayout.LayoutParams(dp(2.5f), dp(28f), Gravity.CENTER)
+            )
+        }
+        edgeHandlePill = pillContainer
+
+        edgeHandleView = FrameLayout(this).apply {
+            minimumWidth = dp(18f)
+            minimumHeight = dp(92f)
+            addView(
+                pillContainer,
+                FrameLayout.LayoutParams(
+                    dp(7f),
+                    dp(64f),
+                    Gravity.CENTER_VERTICAL or (if (isLeft) Gravity.START else Gravity.END)
+                ).apply {
+                    marginStart = if (isLeft) dp(2f) else 0
+                    marginEnd = if (isLeft) 0 else dp(2f)
+                }
+            )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
                     if (view.width > 0 && view.height > 0) {
                         view.systemGestureExclusionRects = listOf(Rect(0, 0, view.width, view.height))
                     }
-                }
-            }
-            setContent {
-                GameBoosterTheme {
-                    SidebarEdgeHandle(isLeftEdge = isLeftEdgeState.value)
                 }
             }
         }
@@ -422,6 +496,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             }
         }
 
+        dualPanelComposeView = composePanel
         backInterceptWrapper.addView(
             composePanel,
             FrameLayout.LayoutParams(
@@ -441,6 +516,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun detachDualPanelWindow() {
+        dualPanelComposeView?.disposeComposition()
+        dualPanelComposeView = null
         if (isDualPanelAttached && dualPanelContainer != null) {
             try {
                 windowManager.removeView(dualPanelContainer)
@@ -450,18 +527,34 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         }
     }
 
+    private fun resolveActiveGamePackage(context: Context = applicationContext): String? {
+        val liveDetectorPkg = GameDetectorService.activeGamePackage?.trim()?.takeIf { it.isNotEmpty() }
+        if (liveDetectorPkg != null) {
+            boundGamePackage = liveDetectorPkg
+            return liveDetectorPkg
+        }
+        val explicitPkg = boundGamePackage?.trim()?.takeIf { it.isNotEmpty() }
+        if (explicitPkg != null) {
+            return explicitPkg
+        }
+        return GameConfigManager.getActiveSessionPackage(context)
+    }
+
     private fun refreshLiveControlStateAsync() {
         scope.launch(Dispatchers.IO) {
-            val activePkg = GameDetectorService.activeGamePackage
+            val appCtx = this@FloatingOverlayService
+            val activePkg = resolveActiveGamePackage(appCtx)
             val perfLevel = if (activePkg != null) {
-                GameConfigManager.getGamePerfLevel(this@FloatingOverlayService, activePkg)
+                GameConfigManager.getGamePerfLevel(appCtx, activePkg)
+            } else if (GameConfigManager.isGlobalCpuLockDefault(appCtx)) {
+                "extreme"
             } else {
-                controlState.value.perfLevel
+                "balanced"
             }
             val refreshRate = if (activePkg != null) {
-                GameConfigManager.getGameRefreshRate(this@FloatingOverlayService, activePkg)
+                GameConfigManager.getGameRefreshRate(appCtx, activePkg)
             } else {
-                controlState.value.refreshRate
+                120
             }
             val touchProfile = if (activePkg != null) {
                 GameConfigManager.getCustomTouchProfile(this@FloatingOverlayService, activePkg)
@@ -530,7 +623,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         controlState.value = controlState.value.copy(perfLevel = level)
         val appCtx = applicationContext
         scope.launch(Dispatchers.IO) {
-            val activePkg = GameDetectorService.activeGamePackage
+            val activePkg = resolveActiveGamePackage(appCtx)
             if (activePkg != null) {
                 GameConfigManager.setGamePerfLevel(appCtx, activePkg, level)
             }
@@ -582,7 +675,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun handleRefreshRateChange(hz: Int) {
         controlState.value = controlState.value.copy(refreshRate = hz)
         scope.launch(Dispatchers.IO) {
-            GameDetectorService.activeGamePackage?.let {
+            resolveActiveGamePackage(this@FloatingOverlayService)?.let {
                 GameConfigManager.setGameRefreshRate(this@FloatingOverlayService, it, hz)
             }
             kernelTuner.setDisplayRefreshRate(hz)
@@ -600,7 +693,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         touchCommitJob = scope.launch(Dispatchers.IO) {
 
             delay(40L)
-            val activePkg = GameDetectorService.activeGamePackage
+            val activePkg = resolveActiveGamePackage(appCtx)
             if (activePkg != null) {
                 GameConfigManager.saveCustomTouchProfile(appCtx, activePkg, profile)
                 kernelTuner.touch.applyTouchProfile(profile, appCtx)
@@ -613,7 +706,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     private fun handleGyroLockToggle(enable: Boolean) {
         scope.launch(Dispatchers.IO) {
-            GameDetectorService.activeGamePackage?.let {
+            resolveActiveGamePackage(this@FloatingOverlayService)?.let {
                 GameConfigManager.setAppGyroLockEnabled(this@FloatingOverlayService, it, enable)
             }
             GyroBoostController.setGameSessionLock(this@FloatingOverlayService, enable)
@@ -626,7 +719,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         scope.launch(Dispatchers.IO) {
             com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(appCtx)
             com.agate.gamebooster.kernel.KernelSnapshotManager.markTuningApplied(appCtx)
-            GameDetectorService.activeGamePackage?.let {
+            resolveActiveGamePackage(appCtx)?.let {
                 GameConfigManager.setAppBypassCharging(appCtx, it, enable)
             }
             val floor = GameConfigManager.getBatteryProtectionFloor(appCtx)
@@ -723,7 +816,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun currentMappingPackage(): String =
-        GameDetectorService.activeGamePackage ?: "global"
+        resolveActiveGamePackage(applicationContext) ?: "global"
 
     private fun applyMappingStoreState(store: GameMappingStore) {
         val active = store.activeProfile()
@@ -903,10 +996,49 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         }
     }
 
+    private fun applyEdgeHandleThemeColors() {
+        scope.launch(Dispatchers.Main) {
+            val colorScheme = ThemeManager.buildM3DarkColorScheme(
+                this@FloatingOverlayService,
+                ThemeManager.currentColorMode
+            )
+            val density = resources.displayMetrics.density
+            val strokePx = (1f * density + 0.5f).toInt().coerceAtLeast(1)
+            edgeHandlePillBackground?.apply {
+                setColor(colorScheme.surfaceContainerLow.copy(alpha = 0.85f).toArgb())
+                setStroke(strokePx, colorScheme.primary.copy(alpha = 0.75f).toArgb())
+            }
+            edgeHandleBarBackground?.setColor(colorScheme.primary.toArgb())
+            edgeHandleView?.invalidate()
+        }
+    }
+
+    private fun buildEdgeHandleRadii(isLeft: Boolean, outer: Float, inner: Float): FloatArray {
+        return if (isLeft) {
+            floatArrayOf(inner, inner, outer, outer, outer, outer, inner, inner)
+        } else {
+            floatArrayOf(outer, outer, inner, inner, inner, inner, outer, outer)
+        }
+    }
+
     private fun repositionEdgeHandleForCurrentDisplay() {
         val params = edgeHandleParams ?: return
         val handle = edgeHandleView ?: return
         val isLeft = isLeftEdgeState.value
+        val density = resources.displayMetrics.density
+        val marginPx = (2f * density + 0.5f).toInt().coerceAtLeast(1)
+        val outerRadius = (10f * density + 0.5f)
+        val innerRadius = (2f * density + 0.5f)
+        edgeHandlePill?.let { pill ->
+            val lp = pill.layoutParams as? FrameLayout.LayoutParams
+            if (lp != null) {
+                lp.gravity = Gravity.CENTER_VERTICAL or (if (isLeft) Gravity.START else Gravity.END)
+                lp.marginStart = if (isLeft) marginPx else 0
+                lp.marginEnd = if (isLeft) 0 else marginPx
+                pill.layoutParams = lp
+            }
+        }
+        edgeHandlePillBackground?.cornerRadii = buildEdgeHandleRadii(isLeft, outerRadius, innerRadius)
         val screenHeight = resources.displayMetrics.heightPixels.coerceAtLeast(480)
         val yFraction = GameConfigManager.getSidebarHandleYFraction(this)
         params.gravity = Gravity.TOP or (if (isLeft) Gravity.START else Gravity.END)
@@ -960,7 +1092,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         } else {
             null
         }
-        GyroBoostController.stopGameSession()
+        if (GameDetectorService.activeGamePackage == null) {
+            GyroBoostController.stopGameSession()
+        }
         if (::touchOverlayManager.isInitialized) {
             touchOverlayManager.destroy()
         }
@@ -977,6 +1111,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 windowManager.removeView(edgeHandleView)
             } catch (ignored: Exception) {}
             edgeHandleView = null
+            edgeHandlePill = null
+            edgeHandlePillBackground = null
+            edgeHandleBarBackground = null
         }
         if (pendingEditSave != null || shouldStopRecording || shouldRestoreCharging) {
             CoroutineScope(Dispatchers.IO).launch {

@@ -6,9 +6,6 @@ import java.util.Locale
 
 class PowerController {
 
-    @Volatile
-    private var directJniBlockedBySelinux = false
-
     fun setBypassCharging(
         enable: Boolean,
         floor: Int = 20,
@@ -100,5 +97,10 @@ class PowerController {
             directJniBlockedBySelinux = true
         }
         return RustEngineBridge.execStatusJson()?.optInt("batteryPct", -1) ?: -1
+    }
+
+    companion object {
+        @Volatile
+        private var directJniBlockedBySelinux = false
     }
 }

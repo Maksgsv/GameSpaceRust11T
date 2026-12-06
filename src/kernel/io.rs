@@ -184,6 +184,67 @@ pub fn cmdline_matches_cli_subcommand(cmdline_bytes: &[u8], subcommand: &str) ->
         && argv1 == subcommand.as_bytes()
 }
 
+pub fn cmdline_matches_package(cmdline_bytes: &[u8], package_name: &str) -> bool {
+    let trimmed = package_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Some(argv0) = cmdline_bytes.split(|&b| b == 0).find(|p| !p.is_empty()) else {
+        return false;
+    };
+    let pkg_bytes = trimmed.as_bytes();
+    argv0 == pkg_bytes
+        || (argv0.len() > pkg_bytes.len()
+            && argv0.starts_with(pkg_bytes)
+            && argv0[pkg_bytes.len()] == b':')
+}
+
+pub fn is_package_process_alive(package_name: &str) -> bool {
+    let trimmed = package_name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        let Ok(pid) = name_str.parse::<i32>() else {
+            continue;
+        };
+        if pid <= 0 {
+            continue;
+        }
+        let cmdline_path = entry.path().join("cmdline");
+        if let Ok(cmdline) = std::fs::read(&cmdline_path) {
+            if cmdline_matches_package(&cmdline, trimmed) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+pub fn set_process_oom_score_adj(pid: i32, score_adj: i32) -> bool {
+    if pid <= 0 {
+        return false;
+    }
+    let clamped = score_adj.clamp(-1000, 1000);
+    let path = format!("/proc/{pid}/oom_score_adj");
+    if let Ok(current) = std::fs::read_to_string(&path) {
+        if current.trim().parse::<i32>().ok() == Some(clamped) {
+            return true;
+        }
+    }
+    std::fs::write(&path, clamped.to_string()).is_ok()
+}
+
 pub fn signal_cli_subcommand(subcommand: &str, signal: i32) -> usize {
     #[cfg(unix)]
     {

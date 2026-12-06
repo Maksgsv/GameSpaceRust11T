@@ -97,46 +97,6 @@ data class SidebarControlState(
     val activeMappingProfileName: String = "Profile 1"
 )
 
-@Composable
-fun SidebarEdgeHandle(
-    isLeftEdge: Boolean,
-    modifier: Modifier = Modifier
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val pillShape = RoundedCornerShape(
-        topStart = if (isLeftEdge) 2.dp else 10.dp,
-        bottomStart = if (isLeftEdge) 2.dp else 10.dp,
-        topEnd = if (isLeftEdge) 10.dp else 2.dp,
-        bottomEnd = if (isLeftEdge) 10.dp else 2.dp
-    )
-
-    Box(
-        modifier = modifier
-            .width(18.dp)
-            .height(92.dp),
-        contentAlignment = if (isLeftEdge) Alignment.CenterStart else Alignment.CenterEnd
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 2.dp)
-                .width(7.dp)
-                .height(64.dp)
-                .clip(pillShape)
-                .background(colorScheme.surfaceContainerLow.copy(alpha = 0.85f))
-                .border(1.dp, colorScheme.primary.copy(alpha = 0.75f), pillShape),
-            contentAlignment = Alignment.Center
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(2.5.dp)
-                    .height(28.dp)
-                    .clip(CircleShape)
-                    .background(colorScheme.primary)
-            )
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DualSidebarOverlay(

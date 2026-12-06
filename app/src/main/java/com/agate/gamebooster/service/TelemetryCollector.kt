@@ -19,6 +19,11 @@ class TelemetryCollector(
     private val scope: CoroutineScope,
     context: Context? = null
 ) {
+    companion object {
+        @Volatile
+        private var directJniBlockedBySelinux: Boolean = false
+    }
+
     private val powerManager: PowerManager? =
         context?.applicationContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
@@ -27,9 +32,6 @@ class TelemetryCollector(
 
     private var job: Job? = null
     private val nativeBuf = LongArray(12)
-
-    @Volatile
-    private var directJniBlockedBySelinux: Boolean = false
 
     private var lastFrameCount: Long = -1L
     private var lastSampleTimeMs: Long = 0L
@@ -60,7 +62,6 @@ class TelemetryCollector(
     fun stop() {
         job?.cancel()
         job = null
-        directJniBlockedBySelinux = false
         lastFrameCount = -1L
         lastSampleTimeMs = 0L
         currentFps = 0
@@ -97,7 +98,9 @@ class TelemetryCollector(
         val chargeStopJni = if (jniOk) nativeBuf[10].toInt() else -1
 
         val coreSelinuxDenied = !jniOk ||
-            (socMilliCJni <= 0L && batDeciCJni <= 0L && chargeStopJni < 0)
+            socMilliCJni <= 0L ||
+            batDeciCJni <= 0L ||
+            chargeStopJni < 0
         val needsCliFallback = coreSelinuxDenied ||
             socMilliCJni <= 0L ||
             batDeciCJni <= 0L ||

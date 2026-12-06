@@ -6,7 +6,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::error::Result;
 #[cfg(unix)]
 use crate::kernel::io::signal_cli_subcommand;
-use crate::kernel::io::{is_pid_alive, set_mode_and_owner};
+use crate::kernel::io::{
+    is_package_process_alive, is_pid_alive, set_mode_and_owner, set_process_oom_score_adj,
+};
 use crate::kernel::power::PowerSafetyConfig;
 use crate::kernel::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
 use crate::kernel::KernelManager;
@@ -17,24 +19,23 @@ pub const PID_FILE: &str = "guard.pid";
 
 #[derive(Debug, Clone)]
 pub struct GuardConfig {
-
     pub app_pid: Option<i32>,
-
+    pub game_package: Option<String>,
     pub state_dir: PathBuf,
     pub battery_floor_percent: u8,
     pub battery_hysteresis_percent: u8,
     pub max_battery_temp_c: f32,
     pub max_soc_temp_c: f32,
-
     pub poll_interval_secs: u64,
-
     pub heartbeat_timeout_secs: u64,
+    pub app_death_grace_secs: u64,
 }
 
 impl Default for GuardConfig {
     fn default() -> Self {
         Self {
             app_pid: None,
+            game_package: None,
             state_dir: PathBuf::from(DEFAULT_AGATE_DIR),
             battery_floor_percent: 20,
             battery_hysteresis_percent: 5,
@@ -42,6 +43,7 @@ impl Default for GuardConfig {
             max_soc_temp_c: 85.0,
             poll_interval_secs: 5,
             heartbeat_timeout_secs: 25,
+            app_death_grace_secs: 90,
         }
     }
 }
@@ -82,6 +84,21 @@ impl GuardConfig {
                 "--timeout" => {
                     if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u64>().ok()) {
                         cfg.heartbeat_timeout_secs = v;
+                    }
+                    i += 2;
+                }
+                "--game-pkg" => {
+                    if let Some(pkg) = args.get(i + 1) {
+                        let trimmed = pkg.trim();
+                        if !trimmed.is_empty() {
+                            cfg.game_package = Some(trimmed.to_string());
+                        }
+                    }
+                    i += 2;
+                }
+                "--app-grace" => {
+                    if let Some(v) = args.get(i + 1).and_then(|s| s.parse::<u64>().ok()) {
+                        cfg.app_death_grace_secs = v;
                     }
                     i += 2;
                 }
@@ -137,6 +154,7 @@ impl WatchdogDaemon {
         config.max_battery_temp_c = bat.clamp(45.0, 55.0);
         config.max_soc_temp_c = soc.clamp(78.0, 95.0);
         config.heartbeat_timeout_secs = config.heartbeat_timeout_secs.clamp(10, 120);
+        config.app_death_grace_secs = config.app_death_grace_secs.clamp(15, 300);
 
         let mut kernel = KernelManager::with_state_dir(&config.state_dir);
         kernel.power = crate::kernel::power::PowerController::with_state_dir(
@@ -209,6 +227,7 @@ impl WatchdogDaemon {
         );
 
         let poll_dur = Duration::from_secs(self.config.poll_interval_secs.max(1));
+        let mut app_vanished_since: Option<u64> = None;
 
         loop {
 
@@ -218,24 +237,59 @@ impl WatchdogDaemon {
                 break;
             }
 
+            let now = current_epoch_secs();
+            let mut in_restart_grace = false;
             if let Some(pid) = self.config.app_pid {
-                if !is_pid_alive(pid) {
-                    log::warn!("App PID {} vanished; executing emergency stock revert", pid);
-                    self.emergency_revert();
-                    break;
+                if is_pid_alive(pid) {
+                    app_vanished_since = None;
+                    let _ = set_process_oom_score_adj(pid, 50);
+                } else {
+                    let game_alive = self
+                        .config
+                        .game_package
+                        .as_deref()
+                        .map(is_package_process_alive)
+                        .unwrap_or(false);
+                    if game_alive {
+                        let vanished_at = *app_vanished_since.get_or_insert(now);
+                        let vanished_elapsed = now.saturating_sub(vanished_at);
+                        if vanished_elapsed >= self.config.app_death_grace_secs {
+                            log::warn!(
+                                "App PID {} vanished for {}s >= grace {}s; executing emergency stock revert",
+                                pid,
+                                vanished_elapsed,
+                                self.config.app_death_grace_secs
+                            );
+                            self.emergency_revert();
+                            break;
+                        }
+                        if vanished_elapsed == 0 {
+                            log::warn!(
+                                "App PID {} vanished while game alive; holding tuning for {}s restart grace",
+                                pid,
+                                self.config.app_death_grace_secs
+                            );
+                        }
+                        in_restart_grace = true;
+                    } else {
+                        log::warn!("App PID {} vanished; executing emergency stock revert", pid);
+                        self.emergency_revert();
+                        break;
+                    }
                 }
             }
 
-            let now = current_epoch_secs();
-            if let Some(age) = self.heartbeat_age_secs(now, started_epoch) {
-                if age > self.config.heartbeat_timeout_secs {
-                    log::warn!(
-                        "Heartbeat stale ({}s > {}s); executing emergency stock revert",
-                        age,
-                        self.config.heartbeat_timeout_secs
-                    );
-                    self.emergency_revert();
-                    break;
+            if !in_restart_grace {
+                if let Some(age) = self.heartbeat_age_secs(now, started_epoch) {
+                    if age > self.config.heartbeat_timeout_secs {
+                        log::warn!(
+                            "Heartbeat stale ({}s > {}s); executing emergency stock revert",
+                            age,
+                            self.config.heartbeat_timeout_secs
+                        );
+                        self.emergency_revert();
+                        break;
+                    }
                 }
             }
 

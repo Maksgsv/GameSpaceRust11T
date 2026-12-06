@@ -25,6 +25,9 @@ object GameConfigManager {
     private const val KEY_BATTERY_FLOOR = "system_battery_floor"
     private const val KEY_THERMAL_THRESH_BAT = "thermal_thresh_bat"
     private const val KEY_THERMAL_THRESH_SOC = "thermal_thresh_soc"
+    private const val KEY_ACTIVE_SESSION_PACKAGE = "active_session_package"
+    private const val KEY_ACTIVE_SESSION_MANUAL = "active_session_manual"
+    private const val KEY_ACTIVE_SESSION_AT_MS = "active_session_at_ms"
 
     fun isAutoDetectEnabled(context: Context): Boolean {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -114,7 +117,7 @@ object GameConfigManager {
 
     fun getEnabledPackages(context: Context): Set<String> {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getStringSet(KEY_ENABLED_GAMES, null) ?: emptySet()
+        return prefs.getStringSet(KEY_ENABLED_GAMES, null)?.toSet() ?: emptySet()
     }
 
     fun isGameEnabled(context: Context, packageName: String): Boolean {
@@ -438,5 +441,51 @@ object GameConfigManager {
             isGyroLockEnabled = prefs.getBoolean("gyro_lock_$pkgName", true),
             isFpsgoDisabled = prefs.getBoolean(KEY_FPSGO_PREFIX + pkgName, true)
         )
+    }
+
+    fun setActiveSession(context: Context, packageName: String, isManual: Boolean) {
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) {
+            clearActiveSession(context)
+            return
+        }
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_ACTIVE_SESSION_PACKAGE, trimmed)
+            .putBoolean(KEY_ACTIVE_SESSION_MANUAL, isManual)
+            .putLong(KEY_ACTIVE_SESSION_AT_MS, System.currentTimeMillis())
+            .commit()
+    }
+
+    fun clearActiveSession(context: Context) {
+        context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ACTIVE_SESSION_PACKAGE)
+            .remove(KEY_ACTIVE_SESSION_MANUAL)
+            .remove(KEY_ACTIVE_SESSION_AT_MS)
+            .commit()
+    }
+
+    fun getActiveSessionPackage(
+        context: Context,
+        maxAgeMs: Long = 12L * 60L * 60L * 1000L
+    ): String? {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val pkg = prefs.getString(KEY_ACTIVE_SESSION_PACKAGE, null)?.trim()
+        if (pkg.isNullOrEmpty()) return null
+        val startedAt = prefs.getLong(KEY_ACTIVE_SESSION_AT_MS, 0L)
+        if (startedAt <= 0L || System.currentTimeMillis() - startedAt > maxAgeMs) {
+            return null
+        }
+        return pkg
+    }
+
+    fun wasActiveSessionManual(context: Context): Boolean {
+        val prefs = context.applicationContext
+            .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_ACTIVE_SESSION_MANUAL, false)
     }
 }

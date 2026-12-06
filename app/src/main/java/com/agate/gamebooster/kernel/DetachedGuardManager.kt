@@ -10,7 +10,9 @@ object DetachedGuardManager {
         batteryFloor: Int = 20,
         batTempLimit: Int = 480,
         socTempLimit: Int = 85000,
-        context: Context? = null
+        context: Context? = null,
+        gamePackage: String? = null,
+        appDeathGraceSecs: Int = 90
     ) {
         val batLimitC = if (batTempLimit > 150) batTempLimit / 10.0f else batTempLimit.toFloat()
         val socLimitC = if (socTempLimit > 1000) socTempLimit / 1000.0f else socTempLimit.toFloat()
@@ -19,7 +21,9 @@ object DetachedGuardManager {
             appPid = appPid,
             batteryFloorPercent = batteryFloor,
             maxBatteryTempC = batLimitC,
-            maxSocTempC = socLimitC
+            maxSocTempC = socLimitC,
+            gamePackage = gamePackage,
+            appDeathGraceSecs = appDeathGraceSecs
         )
     }
 

@@ -8,6 +8,7 @@ import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
+import com.agate.gamebooster.ui.screens.clearAppIconBitmapCache
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,6 +34,18 @@ class GameBoosterApp : Application() {
                 GameDetectorService.startMonitoring(this@GameBoosterApp)
             }
         }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+            clearAppIconBitmapCache()
+        }
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        clearAppIconBitmapCache()
     }
 
     companion object {
