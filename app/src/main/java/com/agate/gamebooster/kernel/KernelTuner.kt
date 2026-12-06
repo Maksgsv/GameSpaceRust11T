@@ -28,12 +28,16 @@ class KernelTuner {
         private fun getValidContext(provided: Context?): Context? {
             return (provided ?: appContext)?.applicationContext
         }
+
+        internal fun sanitizeRefreshRate(hz: Int): Int =
+            if (hz == 60 || hz == 90 || hz == 120) hz else 120
     }
 
     fun setDisplayRefreshRate(hz: Int, context: Context? = null) {
         val ctx = getValidContext(context)
         if (hz > 0) {
-            RustEngineBridge.execCliArgs("refresh", hz.toString(), context = ctx)
+            val safeHz = sanitizeRefreshRate(hz)
+            RustEngineBridge.execCliArgs("refresh", safeHz.toString(), context = ctx)
         } else {
             RustEngineBridge.execCliArgs("refresh", "restore", context = ctx)
         }
@@ -104,7 +108,7 @@ class KernelTuner {
             put("panel_orientation", panelOrientation)
         }
 
-        val safeRefreshRate = if (refreshRate == 60 || refreshRate == 90 || refreshRate == 120) refreshRate else 120
+        val safeRefreshRate = sanitizeRefreshRate(refreshRate)
         val tuningJson = JSONObject().apply {
             put("level", rustLevel)
             put("thermal_bypass", enableThermalBypass && !isBatterySaver)

@@ -51,10 +51,7 @@ object RustEngineBridge {
             GameSpaceNative.nativeInit()
         }
 
-        val ok = RootManager.execute(
-            "mkdir -p \"$AGATE_DIR\" && chmod 700 \"$AGATE_DIR\" && chown 0:0 \"$AGATE_DIR\" && " +
-                "rm -f \"$AGATE_DIR/gamespace_cli\" \"$AGATE_DIR/gamespace_guard\" 2>/dev/null || true"
-        )
+        val ok = RootManager.execute(buildPrepareStateDirCommand())
         prepared = ok
         Log.i(TAG, "Using APK-signed native CLI binary at $cliPath (state dir ready=$ok)")
         return ok
@@ -89,6 +86,13 @@ object RustEngineBridge {
         }
     }
 
+    internal fun buildPrepareStateDirCommand(agateDir: String = AGATE_DIR): String {
+        val qDir = RootManager.quoteShellArg(agateDir)
+        val qLegacyCli = RootManager.quoteShellArg("$agateDir/gamespace_cli")
+        val qLegacyGuard = RootManager.quoteShellArg("$agateDir/gamespace_guard")
+        return "mkdir -p $qDir && chmod 700 $qDir && chown 0:0 $qDir && (rm -f $qLegacyCli $qLegacyGuard 2>/dev/null || true)"
+    }
+
     internal fun buildStopOldGuardPidSnippet(agateDir: String = AGATE_DIR): String {
         val quotedPidFile = RootManager.quoteShellArg("$agateDir/guard.pid")
         return "if [ -f $quotedPidFile ]; then " +
@@ -114,7 +118,7 @@ object RustEngineBridge {
         if (!ensureBinariesReady(context)) return
         val cliPath = resolveCliPath(context) ?: return
         val quotedBin = RootManager.quoteShellArg(cliPath)
-        val pid = if (appPid > 0) appPid else Process.myPid()
+        val pid = if (appPid > 1) appPid else Process.myPid()
         val floor = batteryFloorPercent.coerceIn(10, 50)
         val safeBat = if (maxBatteryTempC.isFinite()) maxBatteryTempC.coerceIn(45.0f, 55.0f) else 48.0f
         val safeSoc = if (maxSocTempC.isFinite()) maxSocTempC.coerceIn(78.0f, 95.0f) else 85.0f

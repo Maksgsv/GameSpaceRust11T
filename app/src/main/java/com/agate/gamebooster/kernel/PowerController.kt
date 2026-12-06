@@ -17,7 +17,8 @@ class PowerController {
             RustEngineBridge.execCliArgs("charge-stop", "off")
             return isBypassActive()
         }
-        if (getBatteryCapacity() in 0..safeFloor) {
+        val cap = getBatteryCapacity()
+        if (cap !in 0..100 || cap <= safeFloor) {
             RustEngineBridge.execCliArgs("charge-stop", "off")
             return false
         }
@@ -69,7 +70,11 @@ class PowerController {
             }
             directJniBlockedBySelinux = true
         }
-        val status = RustEngineBridge.execStatusJson() ?: return false
+        val status = RustEngineBridge.execStatusJson()
+        if (status == null) {
+            restoreNormalCharging()
+            return true
+        }
         val cap = status.optInt("batteryPct", -1)
         val batTempC = status.optDouble("batTempC", -1.0).toFloat()
         val stopActive = status.optBoolean("chargeStop", false)

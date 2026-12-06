@@ -328,14 +328,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): enforce Rust battery capacity range, uclamp/snapshot safe revert, and thermal rollback` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (8 + 23 = 31 passed) -> EXIT 0
 
-### [TODO] N-32 — Fix RustEngineBridge state-dir shell precedence & appPid > 1, fail-closed PowerController & KernelTuner refresh-rate sanitization
+### [DONE] N-32 — Fix RustEngineBridge state-dir shell precedence & appPid > 1, fail-closed PowerController & KernelTuner refresh-rate sanitization
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/RustEngineBridge.kt`, `app/src/main/java/com/agate/gamebooster/kernel/PowerController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
 - **Temuan & Rencana Perbaikan:** `ensureBinariesReady()` menuliskan `&& rm ... || true` tanpa subshell sehingga `|| true` menutupi kegagalan `mkdir`/`chmod`/`chown`; `startGuardDaemon` masih menerima `appPid == 1`; `PowerController.setBypassCharging` dan `checkAndEnforceFloor` belum fail-closed saat kapasitas tidak valid atau JSON status null; dan `KernelTuner.setDisplayRefreshRate` belum menyaring nilai refresh rate selain `60`/`90`/`120`. Ditambahkan `buildPrepareStateDirCommand`, guard `appPid > 1`, fail-closed `PowerController`, helper `sanitizeRefreshRate`, serta 2 test baru di `SafetySanitizationTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): fix RustEngineBridge shell grouping, fail-closed PowerController, and refresh rate validation` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-33 — Harden GameDetectorService thermal safety net fail-closed on blind sensors, reuse orientationHandler & guard stopService
 - **Prioritas:** P0

@@ -149,4 +149,24 @@ class SafetySanitizationTest {
             )
         )
     }
+
+    @Test
+    fun rustEngineBridgePrepareStateDirGroupsCleanupSoDirErrorsFail() {
+        val cmd = RustEngineBridge.buildPrepareStateDirCommand("/data/adb/agate")
+        assertTrue(cmd.contains("mkdir -p '/data/adb/agate'"))
+        assertTrue(cmd.contains("chmod 700 '/data/adb/agate'"))
+        assertTrue(cmd.contains("chown 0:0 '/data/adb/agate'"))
+        assertTrue(cmd.contains("&& (rm -f '/data/adb/agate/gamespace_cli' '/data/adb/agate/gamespace_guard' 2>/dev/null || true)"))
+    }
+
+    @Test
+    fun kernelTunerSanitizeRefreshRateAllowsOnly60_90_120() {
+        assertEquals(60, KernelTuner.sanitizeRefreshRate(60))
+        assertEquals(90, KernelTuner.sanitizeRefreshRate(90))
+        assertEquals(120, KernelTuner.sanitizeRefreshRate(120))
+        assertEquals(120, KernelTuner.sanitizeRefreshRate(0))
+        assertEquals(120, KernelTuner.sanitizeRefreshRate(-1))
+        assertEquals(120, KernelTuner.sanitizeRefreshRate(144))
+        assertEquals(120, KernelTuner.sanitizeRefreshRate(240))
+    }
 }
