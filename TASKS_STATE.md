@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1 — 6 item prioritas)
+- **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; lanjut audit Wave 2 karena waktu `02:04 WIB < 05:00 WIB`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `486a8c1 chore: keep single 00:00 schedule and add /lanjut-build slash skill`
+- **Commit Terakhir:** `78c33a7 fix(nightly): isolate TelemetryCollector per-run state and harden polling loop`
 
 ---
 
@@ -106,23 +106,29 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | :--- | :--- | :--- | :--- | :--- |
 | Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md`, `.agents/skills/lanjut-build/SKILL.md` | Clean | Siap untuk jadwal tunggal `00:00–06:00 WIB` dan `/lanjut-build` |
 | 2026-12-07 01:32 WIB | Nightly Autonomous | Rencana Wave 1 (6 item prioritas: `N-01` s/d `N-06`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 1 (`00:00–06:00 WIB`) |
+| 2026-12-07 02:04 WIB | Nightly Autonomous | Wave 1 selesai 6/6 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `< 05:00 WIB`; lanjut perencanaan audit Wave 2 |
 
 ---
 
 ## RINGKASAN HASIL MALAM INI
 
-> *Bagian ini wajib diisi oleh **Agent 2** setelah seluruh item `[IN_PROGRESS]` / `[TODO]` selesai ditangani dan **Final Full Verification** (Rust + Android) lulus.*
+> *Diperbarui setelah Final Gate Wave 1 (`02:04 WIB`); akan difinalisasi ulang setelah gelombang berikutnya atau saat memasuki batas `05:40–06:00 WIB`.*
 
-- **Waktu Selesai:** `-`
-- **Total Item:** `0` (`0 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
-- **Daftar Commit Malam Ini (`main..auto-improve/nightly`):**
-  - `-`
-- **Hasil Final Verification:**
-  - `cargo clippy --all-targets -- -D warnings`: `-`
-  - `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`: `-`
-  - `cargo test`: `-`
-  - `.\gradlew.bat testDebugUnitTest`: `-`
-  - `.\gradlew.bat lintDebug`: `-`
-  - `.\gradlew.bat assembleDebug`: `-`
+- **Waktu Selesai (Sementara Wave 1):** `2026-12-07 02:04 WIB`
+- **Total Item Wave 1:** `6` (`6 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
+- **Daftar Commit Wave 1 (`main..auto-improve/nightly`):**
+  - `0f69233` `fix(nightly): guard FloatingOverlayService init lifecycle and overlay attach failures` (`N-01`)
+  - `82780c9` `fix(nightly): serialize GameDetectorService session transitions and harden watchdog` (`N-02`)
+  - `c0f6c77` `fix(nightly): close uinput pipe streams reliably and guard NaN touch coords` (`N-03`)
+  - `6e047a7` `fix(nightly): reject non-finite thermal readings and remove uinput hot-path alloc` (`N-04`)
+  - `e78975a` `fix(nightly): reject non-finite floats in macro parser and JSON profile store` (`N-05`)
+  - `78c33a7` `fix(nightly): isolate TelemetryCollector per-run state and harden polling loop` (`N-06`)
+- **Hasil Final Verification (Wave 1):**
+  - `cargo clippy --all-targets -- -D warnings`: `EXIT 0`
+  - `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`: `EXIT 0`
+  - `cargo test`: `EXIT 0` (`20 passed; 0 failed`)
+  - `.\gradlew.bat testDebugUnitTest`: `EXIT 0`
+  - `.\gradlew.bat lintDebug`: `EXIT 0`
+  - `.\gradlew.bat assembleDebug`: `EXIT 0`
 - **Catatan & Rekomendasi Review Pagi Hari:**
-  - `-`
+  - Wave 1 berfokus pada lifecycle overlay/service, serialisasi transisi sesi game, FD/stream pipe `uinput-daemon`, sanitasi data thermal/touch/macro/JSON, serta isolasi state `TelemetryCollector`. Melanjutkan ke audit Wave 2 karena waktu masih `02:04 WIB`.
