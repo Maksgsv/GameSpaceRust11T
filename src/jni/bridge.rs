@@ -134,9 +134,11 @@ pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_native
         snap.gpu_mhz.map(|v| v as jlong).unwrap_or(-1),
         snap.gpu_load_pct.map(|v| v as jlong).unwrap_or(-1),
         snap.soc_temp_c
+            .filter(|t| t.is_finite())
             .map(|t| (t * 1000.0).round() as jlong)
             .unwrap_or(-1),
         snap.bat_temp_c
+            .filter(|t| t.is_finite())
             .map(|t| (t * 10.0).round() as jlong)
             .unwrap_or(-1),
         snap.voltage_now_uv.map(|v| v as jlong).unwrap_or(-1),

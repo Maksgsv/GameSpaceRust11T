@@ -289,6 +289,12 @@ pub fn parse_thermal_zone_temp_c(raw_str: &str) -> Result<f32> {
         .trim()
         .parse::<f32>()
         .map_err(|e| GameSpaceError::Parse(format!("thermal temp '{}': {}", raw_str.trim(), e)))?;
+    if !raw.is_finite() {
+        return Err(GameSpaceError::Parse(format!(
+            "thermal temp non-finite '{}'",
+            raw_str.trim()
+        )));
+    }
     if raw > 1000.0 {
         Ok(raw / 1000.0)
     } else if raw > 150.0 {
@@ -303,6 +309,12 @@ pub fn parse_battery_temp_c(raw_str: &str) -> Result<f32> {
         .trim()
         .parse::<f32>()
         .map_err(|e| GameSpaceError::Parse(format!("battery temp '{}': {}", raw_str.trim(), e)))?;
+    if !raw.is_finite() {
+        return Err(GameSpaceError::Parse(format!(
+            "battery temp non-finite '{}'",
+            raw_str.trim()
+        )));
+    }
     Ok(raw / 10.0)
 }
 

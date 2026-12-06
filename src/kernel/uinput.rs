@@ -322,12 +322,12 @@ impl SlotMultiplexer {
     }
 
     fn select_unified_slot(&mut self, owner: SlotOwner, prefer_top: bool) -> Option<(usize, i32)> {
-        let range: Box<dyn Iterator<Item = usize>> = if prefer_top {
-            Box::new((0..MAX_SLOTS).rev())
-        } else {
-            Box::new(0..MAX_SLOTS)
-        };
-        for u in range {
+        for step in 0..MAX_SLOTS {
+            let u = if prefer_top {
+                MAX_SLOTS - 1 - step
+            } else {
+                step
+            };
             if matches!(self.slots[u], SlotOwner::Free) {
                 let tid = self.alloc_tracking_id();
                 self.slots[u] = match owner {

@@ -412,3 +412,19 @@ fn test_cmdline_matches_package_and_guard_grace_config() {
     });
     assert_eq!(high_daemon.config().app_death_grace_secs, 300);
 }
+
+#[test]
+fn test_non_finite_temp_strings_rejected_fail_closed() {
+    for bad in ["NaN", "nan", "inf", "-inf", "infinity", "-Infinity"] {
+        assert!(
+            parse_thermal_zone_temp_c(bad).is_err(),
+            "expected thermal parser to reject '{}'",
+            bad
+        );
+        assert!(
+            parse_battery_temp_c(bad).is_err(),
+            "expected battery parser to reject '{}'",
+            bad
+        );
+    }
+}

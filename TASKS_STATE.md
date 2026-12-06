@@ -58,14 +58,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): close uinput pipe streams reliably and guard NaN touch coords` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-04 — Reject non-finite thermal readings & remove uinput hot-path allocation
+### [DONE] N-04 — Reject non-finite thermal readings & remove uinput hot-path allocation
 - **Prioritas:** P1
 - **Kategori:** Error Handling | UI/FPS
 - **Stack:** Both
 - **Target File:** `src/kernel/io.rs`, `src/kernel/mod.rs`, `src/jni/bridge.rs`, `src/kernel/uinput.rs`, `tests/kernel_tests.rs`
-- **Temuan & Rencana Perbaikan:** `parse_thermal_zone_temp_c` dan `parse_battery_temp_c` masih meloloskan `NaN`/`inf` (`f32::parse` sukses untuk `"NaN"`/`"inf"`), `nativeReadTelemetry` tidak memfilter `is_finite()`, `read_gpu_load_pct()` bisa mengembalikan `None` saat `gpu_loading == 0`, dan `SlotMultiplexer::select_unified_slot` mengalokasikan `Box<dyn Iterator>` di hot path. Tolak nilai non-finite di parser & JNI, kembalikan `Some(0)`/`min(100)` pada GPU load, ganti loop `select_unified_slot` stack-only, dan tambah unit test Rust.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `parse_thermal_zone_temp_c` dan `parse_battery_temp_c` masih meloloskan `NaN`/`inf`, `nativeReadTelemetry` tidak memfilter `is_finite()`, `read_gpu_load_pct()` bisa mengembalikan `None` saat `gpu_loading == 0`, dan `SlotMultiplexer::select_unified_slot` mengalokasikan `Box<dyn Iterator>` di hot path. Parser & JNI kini menolak/memfilter nilai non-finite, `read_gpu_load_pct()` mengembalikan `Some(0)`/`min(100)`, `select_unified_slot` memakai loop stack-only, dan ditambah test `test_non_finite_temp_strings_rejected_fail_closed`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): reject non-finite thermal readings and remove uinput hot-path alloc` | 6 perintah Rust (`clippy` host+ARM64, 20/20 `cargo test`) & Android (`testDebugUnitTest`, `lintDebug`, `assembleDebug`) -> EXIT 0
 
 ### [TODO] N-05 — Reject non-finite floats & precompile regex in MacroScriptParser and JsonProfileManager
 - **Prioritas:** P1

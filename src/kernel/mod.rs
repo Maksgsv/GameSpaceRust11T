@@ -389,13 +389,22 @@ fn read_gpu_freq_mhz() -> Option<u64> {
 }
 
 fn read_gpu_load_pct() -> Option<u64> {
-    if let Ok(raw) = crate::kernel::io::read_node("/sys/module/ged/parameters/gpu_loading") {
-        if let Ok(v) = raw.trim().parse::<u64>() {
-            if v > 0 {
-                return Some(v);
-            }
+    let gpu_loading = crate::kernel::io::read_node("/sys/module/ged/parameters/gpu_loading")
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u64>().ok());
+    if let Some(v) = gpu_loading {
+        if v > 0 {
+            return Some(v.min(100));
         }
     }
-    let raw = crate::kernel::io::read_node("/sys/kernel/ged/hal/gpu_utilization").ok()?;
-    raw.split_whitespace().next()?.parse::<u64>().ok()
+    if let Ok(raw) = crate::kernel::io::read_node("/sys/kernel/ged/hal/gpu_utilization") {
+        if let Some(v) = raw
+            .split_whitespace()
+            .next()
+            .and_then(|s| s.parse::<u64>().ok())
+        {
+            return Some(v.min(100));
+        }
+    }
+    gpu_loading.map(|v| v.min(100))
 }
