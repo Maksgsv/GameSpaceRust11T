@@ -1,7 +1,9 @@
 package com.agate.gamebooster.kernel
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GyroRateEstimatorTest {
@@ -55,5 +57,46 @@ class GyroRateEstimatorTest {
 
         assertNull(estimator.onSample(3_000_000_000L))
         assertEquals(2, estimator.onSample(3_500_000_000L))
+    }
+
+    @Test
+    fun estimatorClampsNonPositiveWindowToSafePositive() {
+        val estimator = GyroRateEstimator(windowNs = 0L)
+        assertNull(estimator.onSample(1_000_000_000L))
+        assertEquals(100, estimator.onSample(1_010_000_000L))
+    }
+
+    @Test
+    fun lockRequestsRollsBackOnFailedHardwareRegistrationAndKeepsManualAcrossSessionStop() {
+        val requests = GyroLockRequests()
+
+        assertFalse(requests.setManual(true) { false })
+        assertFalse(requests.manualLockRequested)
+        assertFalse(requests.shouldBeActive)
+
+        assertFalse(requests.startGameSession { false })
+        assertFalse(requests.gameSessionLockRequested)
+
+        assertFalse(requests.setGameSession(true) { false })
+        assertFalse(requests.gameSessionLockRequested)
+
+        assertTrue(requests.startGameSession { true })
+        assertTrue(requests.setManual(true) { true })
+        assertTrue(requests.manualLockRequested)
+        assertTrue(requests.gameSessionLockRequested)
+
+        var unregistered = false
+        requests.stopGameSession { unregistered = true }
+        assertFalse(unregistered)
+        assertTrue(requests.manualLockRequested)
+        assertTrue(requests.shouldBeActive)
+
+        assertFalse(requests.setManual(false) {
+            unregistered = true
+            false
+        })
+        assertTrue(unregistered)
+        assertFalse(requests.manualLockRequested)
+        assertFalse(requests.shouldBeActive)
     }
 }

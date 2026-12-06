@@ -13,7 +13,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal class GyroRateEstimator(private val windowNs: Long = 500_000_000L) {
+internal class GyroRateEstimator(windowNs: Long = 500_000_000L) {
+    private val safeWindowNs = windowNs.coerceAtLeast(1L)
     private var windowStartNs: Long = 0L
     private var sampleCount: Long = 0L
 
@@ -31,13 +32,60 @@ internal class GyroRateEstimator(private val windowNs: Long = 500_000_000L) {
         }
         sampleCount++
         val elapsedNs = timestampNs - windowStartNs
-        if (elapsedNs >= windowNs) {
+        if (elapsedNs >= safeWindowNs) {
             val hz = ((sampleCount * 1_000_000_000L) / elapsedNs).toInt().coerceAtLeast(0)
             windowStartNs = timestampNs
             sampleCount = 0L
             return hz
         }
         return null
+    }
+}
+
+internal class GyroLockRequests {
+    var manualLockRequested: Boolean = false
+        private set
+    var gameSessionLockRequested: Boolean = false
+        private set
+
+    val shouldBeActive: Boolean
+        get() = manualLockRequested || gameSessionLockRequested
+
+    fun setManual(enabled: Boolean, syncActive: () -> Boolean): Boolean {
+        manualLockRequested = enabled
+        val active = syncActive()
+        if (enabled && !active) {
+            manualLockRequested = false
+        }
+        return active
+    }
+
+    fun startGameSession(syncActive: () -> Boolean): Boolean {
+        gameSessionLockRequested = true
+        val active = syncActive()
+        if (!active) {
+            gameSessionLockRequested = false
+        }
+        return active
+    }
+
+    fun setGameSession(enabled: Boolean, syncActive: () -> Boolean): Boolean {
+        gameSessionLockRequested = enabled
+        if (!enabled) {
+            manualLockRequested = false
+        }
+        val active = syncActive()
+        if (enabled && !active) {
+            gameSessionLockRequested = false
+        }
+        return active
+    }
+
+    fun stopGameSession(unregisterIfIdle: () -> Unit) {
+        gameSessionLockRequested = false
+        if (!shouldBeActive) {
+            unregisterIfIdle()
+        }
     }
 }
 
@@ -65,8 +113,7 @@ object GyroBoostController {
     @Volatile
     private var activeGeneration: Long = 0L
 
-    private var manualLockRequested = false
-    private var gameSessionLockRequested = false
+    private val lockRequests = GyroLockRequests()
 
     private val _isLocked = MutableStateFlow(false)
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
@@ -104,40 +151,34 @@ object GyroBoostController {
 
     fun setManualLock(context: Context, enabled: Boolean): Boolean {
         synchronized(stateLock) {
-            manualLockRequested = enabled
-            _isManualLockEnabled.value = enabled
-            return syncHardwareRegistrationLocked(context)
+            val active = lockRequests.setManual(enabled) { syncHardwareRegistrationLocked(context) }
+            _isManualLockEnabled.value = lockRequests.manualLockRequested
+            return active
         }
     }
 
     fun startGameSession(context: Context): Boolean {
         synchronized(stateLock) {
-            gameSessionLockRequested = true
-            return syncHardwareRegistrationLocked(context)
+            return lockRequests.startGameSession { syncHardwareRegistrationLocked(context) }
         }
     }
 
     fun setGameSessionLock(context: Context, enabled: Boolean): Boolean {
         synchronized(stateLock) {
-            gameSessionLockRequested = enabled
-            if (!enabled && manualLockRequested) {
-                manualLockRequested = false
-                _isManualLockEnabled.value = false
-            }
-            return syncHardwareRegistrationLocked(context)
+            val active = lockRequests.setGameSession(enabled) { syncHardwareRegistrationLocked(context) }
+            _isManualLockEnabled.value = lockRequests.manualLockRequested
+            return active
         }
     }
 
     fun stopGameSession() {
         synchronized(stateLock) {
-            gameSessionLockRequested = false
-            syncHardwareUnregistrationIfIdleLocked()
+            lockRequests.stopGameSession { unregisterListenerLocked() }
         }
     }
 
     private fun syncHardwareRegistrationLocked(context: Context): Boolean {
-        val shouldBeActive = manualLockRequested || gameSessionLockRequested
-        if (!shouldBeActive) {
+        if (!lockRequests.shouldBeActive) {
             unregisterListenerLocked()
             return false
         }
@@ -169,7 +210,15 @@ object GyroBoostController {
 
         val thread = HandlerThread("AgateGyro400HzLock", Process.THREAD_PRIORITY_BACKGROUND)
         thread.start()
-        val handler = Handler(thread.looper)
+        val looper = thread.looper
+        if (looper == null) {
+            Log.e(TAG, "HandlerThread looper unavailable; cannot register gyroscope listener")
+            thread.quitSafely()
+            _isLocked.value = false
+            _measuredHz.value = 0
+            return false
+        }
+        val handler = Handler(looper)
 
         val generation = activeGeneration + 1L
         activeGeneration = generation
@@ -220,12 +269,6 @@ object GyroBoostController {
         return registered
     }
 
-    private fun syncHardwareUnregistrationIfIdleLocked() {
-        if (!manualLockRequested && !gameSessionLockRequested) {
-            unregisterListenerLocked()
-        }
-    }
-
     private fun unregisterListenerLocked() {
         activeGeneration++
         if (isListenerRegistered) {
@@ -242,6 +285,7 @@ object GyroBoostController {
         sensorThread?.quitSafely()
         sensorThread = null
         gyroSensor = null
+        sensorManager = null
         _isLocked.value = false
         _measuredHz.value = 0
         Log.i(TAG, "Gyro 400Hz zero-latency lock RELEASED")

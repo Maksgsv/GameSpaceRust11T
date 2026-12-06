@@ -288,14 +288,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): harden UinputTouchInjector monotonic timeout, EOF exit, and dead-daemon cleanup` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-28 — Guard GyroBoostController null looper, rollback failed lock requests & clear SensorManager
+### [DONE] N-28 — Guard GyroBoostController null looper, rollback failed lock requests & clear SensorManager
 - **Prioritas:** P1
 - **Kategori:** Error Handling | State Management | Memory Leak
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/GyroBoostController.kt`, `app/src/test/java/com/agate/gamebooster/kernel/GyroRateEstimatorTest.kt`
-- **Temuan & Rencana Perbaikan:** `syncHardwareRegistrationLocked()` langsung memanggil `Handler(thread.looper)` tanpa null-check `looper`, `setManualLock`/`startGameSession`/`setGameSessionLock` menyimpan flag aktif meski registrasi sensor gagal sehingga status UI desync, `unregisterListenerLocked()` belum mengosongkan `sensorManager`, dan `GyroRateEstimator` belum menjaga `windowNs <= 0`. Ditambahkan null-check `looper`, kelas terisolasi `GyroLockRequests` dengan rollback atomik + sinkronisasi `_isManualLockEnabled`, cleanup `sensorManager = null`, guard `safeWindowNs`, serta unit test di `GyroRateEstimatorTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `syncHardwareRegistrationLocked()` langsung memanggil `Handler(thread.looper)` tanpa null-check `looper`, `setManualLock`/`startGameSession`/`setGameSessionLock` menyimpan flag aktif meski registrasi sensor gagal sehingga status UI desync, `unregisterListenerLocked()` belum mengosongkan `sensorManager`, dan `GyroRateEstimator` belum menjaga `windowNs <= 0`. Ditambahkan null-check `looper`, kelas terisolasi `GyroLockRequests` dengan rollback atomik + sinkronisasi `_isManualLockEnabled`, cleanup `sensorManager = null`, guard `safeWindowNs`, serta 2 unit test baru di `GyroRateEstimatorTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): guard GyroBoostController null looper and rollback failed lock requests` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-29 — Harden AppIconView recycled/zero-dim BitmapDrawable, intrinsicless icons, bounds restore & appContext
 - **Prioritas:** P1
