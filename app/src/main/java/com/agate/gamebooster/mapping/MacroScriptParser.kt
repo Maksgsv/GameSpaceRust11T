@@ -43,6 +43,14 @@ data class MacroVisualOverlay(
 
 object MacroScriptParser {
 
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    private fun parseFiniteFloat(token: String?): Float? =
+        token?.toFloatOrNull()?.takeIf { it.isFinite() }
+
+    private fun finiteOrZero(value: Float): Float =
+        if (value.isFinite()) value else 0f
+
     fun parse(script: String): ParsedMacroProgram {
         val pressTop = mutableListOf<MacroOp>()
         val releaseTop = mutableListOf<MacroOp>()
@@ -64,11 +72,11 @@ object MacroScriptParser {
             val stripped = rawLine.substringBefore('#').trim()
             if (stripped.isEmpty()) continue
 
-            val parts = stripped.split(Regex("\\s+"))
+            val parts = stripped.split(WHITESPACE_REGEX)
             when (parts[0].lowercase()) {
                 "click" -> {
-                    val x = parts.getOrNull(1)?.toFloatOrNull()
-                    val y = parts.getOrNull(2)?.toFloatOrNull()
+                    val x = parseFiniteFloat(parts.getOrNull(1))
+                    val y = parseFiniteFloat(parts.getOrNull(2))
                     if (parts.size != 3 || x == null || y == null) {
                         errors.add("Line $lineNo: click expects 'click x y'")
                     } else {
@@ -77,7 +85,7 @@ object MacroScriptParser {
                 }
 
                 "multiclick" -> {
-                    val coords = parts.drop(1).mapNotNull { it.toFloatOrNull() }
+                    val coords = parts.drop(1).mapNotNull(::parseFiniteFloat)
                     if (parts.size < 3 || coords.size != parts.size - 1 || coords.size % 2 != 0) {
                         errors.add("Line $lineNo: multiclick expects pairs 'multiclick x1 y1 x2 y2 ...'")
                     } else {
@@ -87,10 +95,10 @@ object MacroScriptParser {
                 }
 
                 "slide" -> {
-                    val x1 = parts.getOrNull(1)?.toFloatOrNull()
-                    val y1 = parts.getOrNull(2)?.toFloatOrNull()
-                    val x2 = parts.getOrNull(3)?.toFloatOrNull()
-                    val y2 = parts.getOrNull(4)?.toFloatOrNull()
+                    val x1 = parseFiniteFloat(parts.getOrNull(1))
+                    val y1 = parseFiniteFloat(parts.getOrNull(2))
+                    val x2 = parseFiniteFloat(parts.getOrNull(3))
+                    val y2 = parseFiniteFloat(parts.getOrNull(4))
                     val ms = parts.getOrNull(5)?.toLongOrNull()
                     if (parts.size != 6 || x1 == null || y1 == null || x2 == null || y2 == null || ms == null) {
                         errors.add("Line $lineNo: slide expects 'slide x1 y1 x2 y2 ms'")
@@ -172,8 +180,8 @@ object MacroScriptParser {
                         points.add(
                             MacroVisualPoint(
                                 label = "M$idx",
-                                normX = (op.x / w).coerceIn(0f, 1f),
-                                normY = (op.y / h).coerceIn(0f, 1f)
+                                normX = (finiteOrZero(op.x) / w).coerceIn(0f, 1f),
+                                normY = (finiteOrZero(op.y) / h).coerceIn(0f, 1f)
                             )
                         )
                         idx++
@@ -183,8 +191,8 @@ object MacroScriptParser {
                             points.add(
                                 MacroVisualPoint(
                                     label = "M$idx.${pIdx + 1}",
-                                    normX = (pt.first / w).coerceIn(0f, 1f),
-                                    normY = (pt.second / h).coerceIn(0f, 1f),
+                                    normX = (finiteOrZero(pt.first) / w).coerceIn(0f, 1f),
+                                    normY = (finiteOrZero(pt.second) / h).coerceIn(0f, 1f),
                                     isMulti = true
                                 )
                             )
@@ -195,10 +203,10 @@ object MacroScriptParser {
                         swipes.add(
                             MacroVisualSwipe(
                                 label = "S$idx",
-                                normX1 = (op.x1 / w).coerceIn(0f, 1f),
-                                normY1 = (op.y1 / h).coerceIn(0f, 1f),
-                                normX2 = (op.x2 / w).coerceIn(0f, 1f),
-                                normY2 = (op.y2 / h).coerceIn(0f, 1f)
+                                normX1 = (finiteOrZero(op.x1) / w).coerceIn(0f, 1f),
+                                normY1 = (finiteOrZero(op.y1) / h).coerceIn(0f, 1f),
+                                normX2 = (finiteOrZero(op.x2) / w).coerceIn(0f, 1f),
+                                normY2 = (finiteOrZero(op.y2) / h).coerceIn(0f, 1f)
                             )
                         )
                         idx++

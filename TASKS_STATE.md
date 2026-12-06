@@ -67,14 +67,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): reject non-finite thermal readings and remove uinput hot-path alloc` | 6 perintah Rust (`clippy` host+ARM64, 20/20 `cargo test`) & Android (`testDebugUnitTest`, `lintDebug`, `assembleDebug`) -> EXIT 0
 
-### [TODO] N-05 — Reject non-finite floats & precompile regex in MacroScriptParser and JsonProfileManager
+### [DONE] N-05 — Reject non-finite floats & precompile regex in MacroScriptParser and JsonProfileManager
 - **Prioritas:** P1
 - **Kategori:** Error Handling | UI/FPS
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/MacroScriptParser.kt`, `app/src/main/java/com/agate/gamebooster/mapping/JsonProfileManager.kt`, `app/src/test/java/com/agate/gamebooster/mapping/MacroScriptParserTest.kt`, `app/src/test/java/com/agate/gamebooster/mapping/JsonProfileSerializationTest.kt`
-- **Temuan & Rencana Perbaikan:** `MacroScriptParser` mengalokasikan `Regex("\\s+")` per baris dan menerima `NaN`/`Infinity` lewat `toFloatOrNull()`; `JsonProfileManager` mengalokasikan regex per akses file dan dapat melempar `JSONException` atau meloloskan `NaN` saat serialize/deserialize. Precompile regex dan sanitasi float finite di kedua modul beserta unit test.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `MacroScriptParser` mengalokasikan `Regex("\\s+")` per baris dan menerima `NaN`/`Infinity` lewat `toFloatOrNull()`; `JsonProfileManager` mengalokasikan regex per akses file dan dapat melempar `JSONException` atau meloloskan `NaN` saat serialize/deserialize. Regex kini di-precompile (`WHITESPACE_REGEX`, `UNSAFE_FILENAME_REGEX`), koordinat non-finite ditolak di `MacroScriptParser` dan disanitasi di `JsonProfileManager`, serta ditambah unit test di kedua file test.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): reject non-finite floats in macro parser and JSON profile store` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-06 — Fix TelemetryCollector start/stop race & harden polling loop
 - **Prioritas:** P1

@@ -77,4 +77,60 @@ class JsonProfileSerializationTest {
         assertEquals(1, migrated.activeProfile().nodes.size)
         assertEquals("L1", migrated.activeProfile().nodes.first().label)
     }
+
+    @Test
+    fun sanitizesNonFiniteFloatsDuringSerializeAndDeserialize() {
+        val corruptNode = MappingNodeConfig(
+            id = "bad1",
+            label = "B1",
+            mode = ActionMode.TOUCH_REMAP,
+            triggerX = Float.NaN,
+            triggerY = Float.POSITIVE_INFINITY,
+            triggerSizeDp = Float.NEGATIVE_INFINITY,
+            triggerOpacity = Float.NaN,
+            targets = listOf(TargetPoint(id = "t1", x = Float.NaN, y = Float.POSITIVE_INFINITY))
+        )
+        val store = GameMappingStore(
+            packageName = "com.example.corrupt",
+            activeProfileId = "p1",
+            profiles = listOf(NamedMappingProfile(id = "p1", name = "Default", nodes = listOf(corruptNode)))
+        )
+
+        val json = JsonProfileManager.serializeStore(store)
+        val restored = JsonProfileManager.deserializeStore(json, "fallback")
+        val node = restored.activeProfile().nodes.first()
+        assertEquals(0.2f, node.triggerX, 0.001f)
+        assertEquals(0.35f, node.triggerY, 0.001f)
+        assertEquals(52f, node.triggerSizeDp, 0.001f)
+        assertEquals(0.58f, node.triggerOpacity, 0.001f)
+        assertEquals(0.5f, node.targets.first().x, 0.001f)
+        assertEquals(0.5f, node.targets.first().y, 0.001f)
+
+        val nanJson = """
+            {
+              "packageName": "com.example.nan",
+              "activeProfileId": "p1",
+              "profiles": [{
+                "id": "p1",
+                "name": "P1",
+                "nodes": [{
+                  "id": "n1",
+                  "triggerX": "NaN",
+                  "triggerY": "Infinity",
+                  "triggerSizeDp": "NaN",
+                  "triggerOpacity": "NaN",
+                  "targets": [{"id": "t1", "x": "NaN", "y": "-Infinity"}]
+                }]
+              }]
+            }
+        """.trimIndent()
+        val parsedNan = JsonProfileManager.deserializeStore(nanJson, "fallback")
+        val parsedNode = parsedNan.activeProfile().nodes.first()
+        assertEquals(0.2f, parsedNode.triggerX, 0.001f)
+        assertEquals(0.35f, parsedNode.triggerY, 0.001f)
+        assertEquals(52f, parsedNode.triggerSizeDp, 0.001f)
+        assertEquals(0.58f, parsedNode.triggerOpacity, 0.001f)
+        assertEquals(0.5f, parsedNode.targets.first().x, 0.001f)
+        assertEquals(0.5f, parsedNode.targets.first().y, 0.001f)
+    }
 }

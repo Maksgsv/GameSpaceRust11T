@@ -14,6 +14,22 @@ object JsonProfileManager {
     private const val KEY_MAPPING_ENABLED_PREFIX = "mapping_enabled_"
     private const val PREF_NAME = "agate_booster_prefs"
     private val storeLock = Any()
+    private val UNSAFE_FILENAME_REGEX = Regex("[^A-Za-z0-9._-]")
+
+    private fun sanitizeFinite(value: Float, fallback: Float, min: Float, max: Float): Float {
+        return if (value.isFinite()) value.coerceIn(min, max) else fallback
+    }
+
+    private fun optFiniteFloat(
+        obj: JSONObject,
+        key: String,
+        fallback: Float,
+        min: Float,
+        max: Float
+    ): Float {
+        val raw = obj.optDouble(key, fallback.toDouble()).toFloat()
+        return sanitizeFinite(raw, fallback, min, max)
+    }
 
     private fun profileFile(context: Context, packageName: String): File {
         val dir = File(context.applicationContext.filesDir, MAPPINGS_DIR)
@@ -21,7 +37,7 @@ object JsonProfileManager {
             dir.mkdirs()
         }
         val safePkg = packageName
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .replace(UNSAFE_FILENAME_REGEX, "_")
             .replace("..", "_")
             .ifBlank { "global" }
         return File(dir, "$safePkg.json")
@@ -220,10 +236,18 @@ object JsonProfileManager {
                 put("id", node.id)
                 put("label", node.label)
                 put("mode", node.mode.name)
-                put("triggerX", node.triggerX.coerceIn(0f, 1f).toDouble())
-                put("triggerY", node.triggerY.coerceIn(0f, 1f).toDouble())
-                put("triggerSizeDp", node.triggerSizeDp.toDouble())
-                put("triggerOpacity", node.triggerOpacity.coerceIn(0.15f, 1f).toDouble())
+                put("triggerX", sanitizeFinite(node.triggerX, 0.2f, 0f, 1f).toDouble())
+                put("triggerY", sanitizeFinite(node.triggerY, 0.35f, 0f, 1f).toDouble())
+                put(
+                    "triggerSizeDp",
+                    sanitizeFinite(
+                        node.triggerSizeDp,
+                        52f,
+                        MappingNodeConfig.MIN_TRIGGER_SIZE_DP,
+                        MappingNodeConfig.MAX_TRIGGER_SIZE_DP
+                    ).toDouble()
+                )
+                put("triggerOpacity", sanitizeFinite(node.triggerOpacity, 0.58f, 0.15f, 1f).toDouble())
                 put("rapidFireIntervalMs", node.rapidFireIntervalMs)
                 put("swipeDurationMs", node.swipeDurationMs)
                 put("macroScript", node.macroScript)
@@ -233,8 +257,8 @@ object JsonProfileManager {
                     targetsArr.put(
                         JSONObject().apply {
                             put("id", t.id)
-                            put("x", t.x.coerceIn(0f, 1f).toDouble())
-                            put("y", t.y.coerceIn(0f, 1f).toDouble())
+                            put("x", sanitizeFinite(t.x, 0.5f, 0f, 1f).toDouble())
+                            put("y", sanitizeFinite(t.y, 0.5f, 0f, 1f).toDouble())
                         }
                     )
                 }
@@ -293,8 +317,8 @@ object JsonProfileManager {
                 targets.add(
                     TargetPoint(
                         id = tObj.optString("id", "t$ti"),
-                        x = tObj.optDouble("x", 0.5).toFloat().coerceIn(0f, 1f),
-                        y = tObj.optDouble("y", 0.5).toFloat().coerceIn(0f, 1f)
+                        x = optFiniteFloat(tObj, "x", 0.5f, 0f, 1f),
+                        y = optFiniteFloat(tObj, "y", 0.5f, 0f, 1f)
                     )
                 )
             }
@@ -304,12 +328,16 @@ object JsonProfileManager {
                     id = nObj.optString("id", "n$i"),
                     label = nObj.optString("label", "K${i + 1}"),
                     mode = mode,
-                    triggerX = nObj.optDouble("triggerX", 0.2).toFloat().coerceIn(0f, 1f),
-                    triggerY = nObj.optDouble("triggerY", 0.35).toFloat().coerceIn(0f, 1f),
-                    triggerSizeDp = nObj.optDouble("triggerSizeDp", 52.0)
-                        .toFloat()
-                        .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP),
-                    triggerOpacity = nObj.optDouble("triggerOpacity", 0.58).toFloat().coerceIn(0.15f, 1f),
+                    triggerX = optFiniteFloat(nObj, "triggerX", 0.2f, 0f, 1f),
+                    triggerY = optFiniteFloat(nObj, "triggerY", 0.35f, 0f, 1f),
+                    triggerSizeDp = optFiniteFloat(
+                        nObj,
+                        "triggerSizeDp",
+                        52f,
+                        MappingNodeConfig.MIN_TRIGGER_SIZE_DP,
+                        MappingNodeConfig.MAX_TRIGGER_SIZE_DP
+                    ),
+                    triggerOpacity = optFiniteFloat(nObj, "triggerOpacity", 0.58f, 0.15f, 1f),
                     targets = targets,
                     rapidFireIntervalMs = nObj.optLong("rapidFireIntervalMs", 80L).coerceIn(25L, 2000L),
                     swipeDurationMs = nObj.optLong("swipeDurationMs", 180L).coerceIn(40L, 2500L),

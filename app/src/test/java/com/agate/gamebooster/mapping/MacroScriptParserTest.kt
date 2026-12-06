@@ -67,4 +67,18 @@ class MacroScriptParserTest {
         assertEquals(0.75f, overlay.swipes[0].normX2, 0.001f)
         assertEquals(0.75f, overlay.swipes[0].normY2, 0.001f)
     }
+
+    @Test
+    fun rejectsNonFiniteCoordinatesInMacroCommands() {
+        val parsed = MacroScriptParser.parse(
+            """
+            click NaN 100
+            multiclick Infinity 100 200 300
+            slide 0 0 NaN 100 50
+            """.trimIndent()
+        )
+        assertEquals(3, parsed.errors.size)
+        assertTrue(parsed.pressOps.isEmpty())
+        assertTrue(parsed.releaseOps.isEmpty())
+    }
 }
