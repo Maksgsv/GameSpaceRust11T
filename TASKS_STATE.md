@@ -1,6 +1,6 @@
 # TASKS_STATE.md — Status Estafet Nightly Auto-Improve Relay
 
-File ini adalah papan status estafet bersama untuk siklus **Nightly Autonomous Auto-Improve Relay** pada jendela aktif **00:00–06:00 WIB** (mulai **00:00 WIB**, estafet **03:00 WIB**, finalizer guard **05:45 WIB**, **hard stop 06:00 WIB**) pada branch `auto-improve/nightly`.
+File ini adalah papan status estafet bersama untuk siklus **Nightly Autonomous Auto-Improve Relay** pada jendela aktif **00:00–06:00 WIB** (1 jadwal harian mulai **00:00 WIB**, **hard stop 06:00 WIB**, mendukung lanjutan otomatis & `/lanjut-build`) pada branch `auto-improve/nightly`.
 Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikasi kode atau mengubah status di file ini.
 
 ---
@@ -52,7 +52,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 | Waktu (WIB) | Agen | Aksi / Progress | Status Working Tree | Catatan Handoff |
 | :--- | :--- | :--- | :--- | :--- |
-| Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md` | Clean | Siap untuk jadwal otomatis `00:00–06:00 WIB` (mulai `00:00 WIB`) |
+| Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md`, `.agents/skills/lanjut-build/SKILL.md` | Clean | Siap untuk jadwal tunggal `00:00–06:00 WIB` dan `/lanjut-build` |
 
 ---
 

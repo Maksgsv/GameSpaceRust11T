@@ -1,6 +1,6 @@
 # GEMINI.md — Aturan Wajib Nightly Autonomous Relay (Game Space App)
 
-Dokumen ini adalah kontrak kerja wajib bagi agen otomatis saat menjalankan siklus **Nightly Autonomous Auto-Improve Relay** pada jendela aktif **00:00–06:00 WIB** (mulai **00:00 WIB**, estafet **03:00 WIB**, finalizer guard **05:45 WIB**, **hard stop 06:00 WIB**) untuk proyek **Game Space (Xiaomi 11T / `agate`)**.
+Dokumen ini adalah kontrak kerja wajib bagi agen otomatis saat menjalankan siklus **Nightly Autonomous Auto-Improve Relay** pada jendela aktif **00:00–06:00 WIB** (1 jadwal harian mulai **00:00 WIB**, **hard stop 06:00 WIB**, serta mendukung lanjutan otomatis maupun slash command `/lanjut-build`) untuk proyek **Game Space (Xiaomi 11T / `agate`)**.
 
 ---
 
