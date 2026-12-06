@@ -13,16 +13,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/**
- * Hardware Gyroscope Zero-Latency Lock Controller.
- *
- * Keeps the SCP Sensor Hub IMU gyroscope (lsm6dsoe_gyro on agate) running at its
- * maximum hardware ODR (400 Hz / 2500 us) with zero FIFO batching latency (maxReportLatencyUs = 0).
- *
- * Because the kernel hf_manager selects the minimum delay across all active sensor clients,
- * holding a zero-latency background listener forces the sensor hub to stay awake at 400 Hz
- * throughout active gaming sessions without waking or blocking the main UI thread.
- */
 object GyroBoostController {
 
     private const val TAG = "GyroBoostController"
@@ -80,13 +70,10 @@ object GyroBoostController {
         }
 
         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
-            // No-op
+
         }
     }
 
-    /**
-     * Queries hardware gyroscope capabilities without activating the sensor.
-     */
     fun inspectHardware(context: Context): GyroHardwareInfo {
         synchronized(stateLock) {
             val appCtx = context.applicationContext
@@ -109,9 +96,6 @@ object GyroBoostController {
         }
     }
 
-    /**
-     * Sets manual user toggle state (from Settings or Hardware Tuning tab).
-     */
     fun setManualLock(context: Context, enabled: Boolean): Boolean {
         synchronized(stateLock) {
             manualLockRequested = enabled
@@ -120,9 +104,6 @@ object GyroBoostController {
         }
     }
 
-    /**
-     * Activates Gyro 400Hz Lock for an active gaming session.
-     */
     fun startGameSession(context: Context): Boolean {
         synchronized(stateLock) {
             gameSessionLockRequested = true
@@ -130,26 +111,21 @@ object GyroBoostController {
         }
     }
 
-    /**
-     * Releases game-session Gyro 400Hz Lock when exiting a game.
-     * Unregisters hardware immediately unless manual lock is explicitly held.
-     */
+    fun setGameSessionLock(context: Context, enabled: Boolean): Boolean {
+        synchronized(stateLock) {
+            gameSessionLockRequested = enabled
+            if (!enabled && manualLockRequested) {
+                manualLockRequested = false
+                _isManualLockEnabled.value = false
+            }
+            return syncHardwareRegistrationLocked(context)
+        }
+    }
+
     fun stopGameSession() {
         synchronized(stateLock) {
             gameSessionLockRequested = false
             syncHardwareUnregistrationIfIdleLocked()
-        }
-    }
-
-    /**
-     * Force-stops all active gyroscope locks (used during full service teardown).
-     */
-    fun forceStopAll() {
-        synchronized(stateLock) {
-            manualLockRequested = false
-            gameSessionLockRequested = false
-            _isManualLockEnabled.value = false
-            unregisterListenerLocked()
         }
     }
 
@@ -196,7 +172,7 @@ object GyroBoostController {
             sensorListener,
             sensor,
             SensorManager.SENSOR_DELAY_FASTEST,
-            0, // Zero FIFO batching latency
+            0,
             handler
         )
 

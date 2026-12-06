@@ -15,18 +15,17 @@ pub const BATTERY_CURRENT_NOW_NODE: &str = "/sys/class/power_supply/battery/curr
 pub const DEFAULT_STATE_DIR: &str = "/data/adb/agate";
 const TRIPPED_FILE_NAME: &str = "battery_floor.tripped";
 
-// Verified stock ownership and permissions for battery/input_suspend (crw/rw-rw---- system:system)
 const SYSTEM_UID: u32 = 1000;
 const SYSTEM_GID: u32 = 1000;
 const INPUT_SUSPEND_MODE: u32 = 0o660;
 
 #[derive(Debug, Clone)]
 pub struct PowerSafetyConfig {
-    /// Battery floor percentage where charge-stop automatically re-enables charging.
+
     pub floor_percent: u8,
-    /// Hysteresis margin above floor_percent before charge-stop is permitted to re-engage.
+
     pub hysteresis_percent: u8,
-    /// Maximum battery temperature in Celsius before safety cutoff.
+
     pub max_battery_temp_c: f32,
 }
 
@@ -65,18 +64,37 @@ impl PowerController {
         }
     }
 
+    pub fn config(&self) -> &PowerSafetyConfig {
+        &self.config
+    }
+
+    pub fn update_safety_config(
+        &mut self,
+        floor_percent: Option<u8>,
+        max_battery_temp_c: Option<f32>,
+    ) {
+        if let Some(floor) = floor_percent {
+            self.config.floor_percent = floor.clamp(10, 50);
+        }
+        if let Some(max_temp) = max_battery_temp_c {
+            if max_temp.is_finite() {
+                self.config.max_battery_temp_c = max_temp.clamp(45.0, 55.0);
+            }
+        }
+    }
+
     pub fn is_supported(&self) -> bool {
         node_exists(INPUT_SUSPEND_NODE)
     }
 
-    /// Queries the live sysfs `input_suspend` node (`1` = charging suspended).
-    pub fn is_suspended(&self) -> bool {
-        read_node(INPUT_SUSPEND_NODE)
-            .map(|s| s.trim() == "1")
-            .unwrap_or(false)
+    pub fn read_suspended_opt(&self) -> Option<bool> {
+        read_node(INPUT_SUSPEND_NODE).ok().map(|s| s.trim() == "1")
     }
 
-    /// Reads battery percentage `[0..=100]` cleanly without guessing defaults on error.
+    pub fn is_suspended(&self) -> bool {
+        self.read_suspended_opt().unwrap_or(false)
+    }
+
     pub fn read_battery_capacity(&self) -> Result<u8> {
         let content = read_node(BATTERY_CAPACITY_NODE)?;
         content
@@ -85,7 +103,6 @@ impl PowerController {
             .map_err(|e| GameSpaceError::Parse(format!("battery capacity: {}", e)))
     }
 
-    /// Reads battery temperature in Celsius (`raw / 10.0`).
     pub fn read_battery_temperature(&self) -> Result<f32> {
         let content = read_node(BATTERY_TEMP_NODE)?;
         parse_battery_temp_c(&content)
@@ -126,19 +143,15 @@ impl PowerController {
         }
     }
 
-    /// Clears persisted battery floor hysteresis marker when leaving a game session cleanly.
     pub fn reset_hysteresis(&mut self) {
         self.set_tripped(false);
     }
 
-    /// Enables Charge-Stop Thermal Protection (`input_suspend = 1`) only if battery capacity,
-    /// hysteresis threshold, and battery temperature all pass safety checks.
     pub fn enable_charge_stop(&mut self) -> Result<bool> {
         if !self.is_supported() {
             return Err(GameSpaceError::NodeNotFound(INPUT_SUSPEND_NODE.to_string()));
         }
 
-        // Fail closed if battery capacity cannot be read.
         let cap = self.read_battery_capacity()?;
         let resume_threshold = self
             .config
@@ -147,6 +160,9 @@ impl PowerController {
 
         if self.is_tripped() {
             if cap < resume_threshold {
+                if self.is_suspended() {
+                    let _ = self.disable_charge_stop();
+                }
                 log::warn!(
                     "Charge-stop locked out by battery hysteresis ({}% < {}%)",
                     cap,
@@ -159,6 +175,9 @@ impl PowerController {
 
         if cap <= self.config.floor_percent {
             self.set_tripped(true);
+            if self.is_suspended() {
+                let _ = self.disable_charge_stop();
+            }
             log::warn!(
                 "Charge-stop refused: battery at {}% (floor {}%)",
                 cap,
@@ -167,12 +186,27 @@ impl PowerController {
             return Ok(false);
         }
 
-        if let Ok(temp_c) = self.read_battery_temperature() {
-            if temp_c >= self.config.max_battery_temp_c {
+        match self.read_battery_temperature() {
+            Ok(temp_c) => {
+                if temp_c >= self.config.max_battery_temp_c {
+                    if self.is_suspended() {
+                        let _ = self.disable_charge_stop();
+                    }
+                    log::warn!(
+                        "Charge-stop refused: battery temp {:.1}C >= {:.1}C",
+                        temp_c,
+                        self.config.max_battery_temp_c
+                    );
+                    return Ok(false);
+                }
+            }
+            Err(e) => {
+                if self.is_suspended() {
+                    let _ = self.disable_charge_stop();
+                }
                 log::warn!(
-                    "Charge-stop refused: battery temp {:.1}C >= {:.1}C",
-                    temp_c,
-                    self.config.max_battery_temp_c
+                    "Charge-stop refused (fail-closed): battery temp unreadable ({})",
+                    e
                 );
                 return Ok(false);
             }
@@ -187,7 +221,6 @@ impl PowerController {
         Ok(true)
     }
 
-    /// Restores stock charging (`input_suspend = 0`) and restores `0660 system:system` metadata.
     pub fn disable_charge_stop(&mut self) -> Result<()> {
         if !self.is_supported() {
             return Ok(());
@@ -206,10 +239,9 @@ impl PowerController {
         Ok(())
     }
 
-    /// Evaluates live safety limits; returns `Ok(true)` if a safety cutoff just tripped and re-enabled charging.
     pub fn tick_safety_monitor(&mut self) -> Result<bool> {
         let cap = self.read_battery_capacity()?;
-        let temp_c = self.read_battery_temperature().unwrap_or(0.0);
+        let temp_opt = self.read_battery_temperature();
         let currently_suspended = self.is_suspended();
 
         if currently_suspended {
@@ -224,14 +256,25 @@ impl PowerController {
                 return Ok(true);
             }
 
-            if temp_c >= self.config.max_battery_temp_c {
-                log::warn!(
-                    "SAFETY TRIP: Battery temperature {:.1}C exceeded {:.1}C, re-enabling charging",
-                    temp_c,
-                    self.config.max_battery_temp_c
-                );
-                self.disable_charge_stop()?;
-                return Ok(true);
+            match temp_opt {
+                Ok(temp_c) if temp_c >= self.config.max_battery_temp_c => {
+                    log::warn!(
+                        "SAFETY TRIP: Battery temperature {:.1}C exceeded {:.1}C, re-enabling charging",
+                        temp_c,
+                        self.config.max_battery_temp_c
+                    );
+                    self.disable_charge_stop()?;
+                    return Ok(true);
+                }
+                Err(e) => {
+                    log::warn!(
+                        "SAFETY TRIP (fail-closed): Battery temperature unreadable while charge-stop active ({}), re-enabling charging",
+                        e
+                    );
+                    self.disable_charge_stop()?;
+                    return Ok(true);
+                }
+                _ => {}
             }
         } else if self.is_tripped()
             && cap

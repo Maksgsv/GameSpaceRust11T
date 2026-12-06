@@ -5,28 +5,29 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{GameSpaceError, Result};
 use crate::kernel::fpsgo::{
-    FBT_DOWN_THROTTLE, FBT_THRM_ACTIVATE_FPS, FBT_THRM_LIMIT_CPU, FBT_ULTRA_RESCUE,
-    FPSGO_ENABLE, FPSGO_FORCE_ONOFF, FPSGO_GPU_BLOCK_BOOST, FSTB_MARGIN_MODE,
-    FSTB_MARGIN_MODE_GPU, GBE_ENABLE1, GBE_ENABLE2, STOCK_FBT_DOWN_THROTTLE,
-    STOCK_FBT_THRM_ACTIVATE_FPS, STOCK_FBT_THRM_LIMIT_CPU, STOCK_FBT_ULTRA_RESCUE,
-    STOCK_FPSGO_ENABLE, STOCK_FPSGO_FORCE_ONOFF, STOCK_FSTB_MARGIN_MODE,
+    FBT_DOWN_THROTTLE, FBT_THRM_ACTIVATE_FPS, FBT_THRM_LIMIT_CPU, FBT_ULTRA_RESCUE, FPSGO_ENABLE,
+    FPSGO_FORCE_ONOFF, FPSGO_GPU_BLOCK_BOOST, FSTB_MARGIN_MODE, FSTB_MARGIN_MODE_GPU, GBE_ENABLE1,
+    GBE_ENABLE2, STOCK_FBT_DOWN_THROTTLE, STOCK_FBT_THRM_ACTIVATE_FPS, STOCK_FBT_THRM_LIMIT_CPU,
+    STOCK_FBT_ULTRA_RESCUE, STOCK_FPSGO_ENABLE, STOCK_FPSGO_FORCE_ONOFF, STOCK_FSTB_MARGIN_MODE,
     STOCK_FSTB_MARGIN_MODE_GPU, STOCK_GBE_ENABLE, STOCK_GPU_BLOCK_BOOST,
 };
 use crate::kernel::io::{node_exists, read_node, set_mode_and_owner, write_if_exists};
 use crate::kernel::power::INPUT_SUSPEND_NODE;
 use crate::kernel::ppm::{
-    PPM_ENABLED, PPM_HARD_USERLIMIT_MAX_CPU_FREQ, PPM_HARD_USERLIMIT_MIN_CPU_FREQ, PPM_POLICY_STATUS,
+    PPM_ENABLED, PPM_HARD_USERLIMIT_MAX_CPU_FREQ, PPM_HARD_USERLIMIT_MIN_CPU_FREQ,
+    PPM_POLICY_STATUS,
 };
 use crate::kernel::thermal::{
     CLABCCT, CLABCCT_LCMOFF, CLBCCT, PPM_THERMAL_LIMIT, SSPM_THERMAL_THROTTLE, STOCK_CLABCCT,
     STOCK_CLABCCT_LCMOFF, STOCK_CLBCCT, STOCK_PPM_THERMAL_LIMIT, STOCK_SSPM_THERMAL_THROTTLE,
 };
-use crate::kernel::uclamp::{UclampManager, STOCK_FG_MIN, STOCK_LATENCY_SENSITIVE, STOCK_TOP_APP_MIN};
+use crate::kernel::uclamp::{
+    UclampManager, STOCK_FG_MIN, STOCK_LATENCY_SENSITIVE, STOCK_TOP_APP_MIN,
+};
 
 pub const DEFAULT_AGATE_DIR: &str = "/data/adb/agate";
 pub const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
 
-/// Single scalar kernel node baseline entry with exact stock POSIX mode & ownership.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeEntry {
     pub path: String,
@@ -38,7 +39,6 @@ pub struct NodeEntry {
     pub gid: Option<u32>,
 }
 
-/// Complete clean-boot kernel snapshot covering all tuned scalar & write-command nodes.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KernelSnapshot {
     pub boot_id: String,
@@ -50,9 +50,15 @@ pub struct KernelSnapshot {
 
 const SCALAR_STOCK_DEFAULTS: [(&str, &str); 14] = [
     ("/dev/cpuctl/top-app/cpu.uclamp.min", STOCK_TOP_APP_MIN),
-    ("/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive", STOCK_LATENCY_SENSITIVE),
+    (
+        "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive",
+        STOCK_LATENCY_SENSITIVE,
+    ),
     ("/dev/cpuctl/foreground/cpu.uclamp.min", STOCK_FG_MIN),
-    ("/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive", STOCK_LATENCY_SENSITIVE),
+    (
+        "/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive",
+        STOCK_LATENCY_SENSITIVE,
+    ),
     (FPSGO_ENABLE, STOCK_FPSGO_ENABLE),
     (FSTB_MARGIN_MODE, STOCK_FSTB_MARGIN_MODE),
     (FSTB_MARGIN_MODE_GPU, STOCK_FSTB_MARGIN_MODE_GPU),
@@ -66,7 +72,7 @@ const SCALAR_STOCK_DEFAULTS: [(&str, &str); 14] = [
 ];
 
 impl KernelSnapshot {
-    /// Reads `/proc/sys/kernel/random/boot_id` or returns `"unknown-boot"` on non-Linux hosts.
+
     pub fn read_boot_id() -> String {
         fs::read_to_string(BOOT_ID_PATH)
             .ok()
@@ -75,7 +81,6 @@ impl KernelSnapshot {
             .unwrap_or_else(|| "unknown-boot".to_string())
     }
 
-    /// Ensures the root-only state directory (`/data/adb/agate`) exists with strict `0700` mode.
     pub fn ensure_secure_dir(dir: &Path) -> Result<()> {
         if !dir.exists() {
             fs::create_dir_all(dir)
@@ -111,8 +116,6 @@ impl KernelSnapshot {
         Ok(snap)
     }
 
-    /// Captures live scalar nodes when the kernel is in a clean unmodified state;
-    /// falls back to the verified clean-boot stock table if values are already modified.
     pub fn capture_clean_or_stock_table(boot_id: &str) -> Self {
         let is_clean = UclampManager::is_clean_baseline();
         let mut scalar_nodes = BTreeMap::new();
@@ -122,7 +125,6 @@ impl KernelSnapshot {
             scalar_nodes.insert(path.to_string(), entry);
         }
 
-        // Track input_suspend cleanly (always force stock=0, mode 0o660 system:system on restore)
         let mut input_entry = Self::probe_scalar_node(INPUT_SUSPEND_NODE, "0", is_clean);
         input_entry.value = "0".to_string();
         if input_entry.mode == 0 {
@@ -219,13 +221,13 @@ impl KernelSnapshot {
         Self::ensure_secure_dir(dir)?;
         let snapshot_path = dir.join("baseline.json");
         let json = serde_json::to_string_pretty(self)?;
-        fs::write(&snapshot_path, json)
-            .map_err(|e| GameSpaceError::KernelIo(snapshot_path.to_string_lossy().into_owned(), e))?;
+        fs::write(&snapshot_path, json).map_err(|e| {
+            GameSpaceError::KernelIo(snapshot_path.to_string_lossy().into_owned(), e)
+        })?;
         let _ = set_mode_and_owner(&snapshot_path.to_string_lossy(), Some(0o600), None, None);
         Ok(())
     }
 
-    /// Restores every scalar node's baseline value and original POSIX mode/owner.
     pub fn revert_all(&self) -> Result<()> {
         let mut first_err = None;
         for entry in self.scalar_nodes.values() {
@@ -244,7 +246,6 @@ impl KernelSnapshot {
             }
         }
 
-        // Readback verification for readable scalar nodes
         for entry in self.scalar_nodes.values() {
             if entry.existed && entry.is_readable {
                 if let Ok(actual) = read_node(&entry.path) {
@@ -266,14 +267,11 @@ impl KernelSnapshot {
         }
     }
 
-    /// Generates an emergency shell revert script covering all stock subsystems, permissions,
-    /// thermal daemons, PPM, FPSGO, uclamp, charging, and display refresh rate.
     pub fn write_revert_script(dir: &Path) -> Result<PathBuf> {
         Self::ensure_secure_dir(dir)?;
         let script_path = dir.join("revert_emergency.sh");
         let content = format!(
             "#!/system/bin/sh\n\
-# Emergency Xiaomi 11T (agate) stock baseline recovery script\n\
 killall -CONT mi_thermald thermalloadalgod 2>/dev/null\n\
 [ -e \"{sspm}\" ] && printf \"{sspm_v}\\n\" > \"{sspm}\"\n\
 [ -e \"{clbcct}\" ] && printf \"{clbcct_v}\\n\" > \"{clbcct}\"\n\
@@ -301,7 +299,19 @@ done\n\
 [ -e \"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive\" ] && printf \"1\\n\" > \"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive\"\n\
 [ -e \"/dev/cpuctl/foreground/cpu.uclamp.min\" ] && printf \"{fg_min}\\n\" > \"/dev/cpuctl/foreground/cpu.uclamp.min\"\n\
 [ -e \"{input_susp}\" ] && printf \"0\\n\" > \"{input_susp}\" && chmod 660 \"{input_susp}\" && chown 1000:1000 \"{input_susp}\"\n\
-settings delete system min_refresh_rate 2>/dev/null\n",
+settings delete system min_refresh_rate 2>/dev/null\n\
+for pair in \"display_peak_rr.baseline:peak_refresh_rate\" \"display_user_rr.baseline:user_refresh_rate\" \"display_extreme_rr.baseline:extreme_refresh_rate\"; do\n\
+  f=\"{agate_dir}/${{pair%%:*}}\"\n\
+  k=\"${{pair#*:}}\"\n\
+  if [ -f \"$f\" ]; then\n\
+    v=\"$(cat \"$f\" 2>/dev/null)\"\n\
+    if [ \"$v\" = \"__UNSET__\" ]; then\n\
+      settings delete system \"$k\" 2>/dev/null && rm -f \"$f\"\n\
+    elif [ -n \"$v\" ]; then\n\
+      settings put system \"$k\" \"$v\" 2>/dev/null && rm -f \"$f\"\n\
+    fi\n\
+  fi\n\
+done\n",
             sspm = SSPM_THERMAL_THROTTLE,
             sspm_v = STOCK_SSPM_THERMAL_THROTTLE,
             clbcct = CLBCCT,
@@ -330,6 +340,7 @@ settings delete system min_refresh_rate 2>/dev/null\n",
             top_min = STOCK_TOP_APP_MIN,
             fg_min = STOCK_FG_MIN,
             input_susp = INPUT_SUSPEND_NODE,
+            agate_dir = DEFAULT_AGATE_DIR,
         );
 
         fs::write(&script_path, content)

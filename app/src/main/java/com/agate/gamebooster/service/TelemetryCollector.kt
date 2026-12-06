@@ -1,37 +1,57 @@
 package com.agate.gamebooster.service
 
+import android.content.Context
+import android.os.PowerManager
 import android.os.SystemClock
+import com.agate.gamebooster.kernel.RustEngineBridge
 import com.agate.gamebooster.model.TelemetryData
 import com.agate.gamebooster.root.RootManager
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class TelemetryCollector(
-    private val scope: CoroutineScope
+    private val scope: CoroutineScope,
+    context: Context? = null
 ) {
+    private val powerManager: PowerManager? =
+        context?.applicationContext?.getSystemService(Context.POWER_SERVICE) as? PowerManager
+
     private val _telemetry = MutableStateFlow(TelemetryData())
     val telemetry: StateFlow<TelemetryData> = _telemetry.asStateFlow()
 
     private var job: Job? = null
+    private val nativeBuf = LongArray(12)
 
-    // Frame tracking state
+    @Volatile
+    private var directJniBlockedBySelinux: Boolean = false
+
     private var lastFrameCount: Long = -1L
     private var lastSampleTimeMs: Long = 0L
     private var currentFps: Int = 0
+    private var cachedLayerName: String? = null
+    private var cachedLayerPkg: String? = null
+    private var unsupportedLatencyLayer: String? = null
+    private var layerRefreshCounter: Int = 0
+    private var latencyProbeTick: Int = 0
+    private var frameDumpTick: Int = 0
     private val frameRegex = Regex("""frame=(\d+)""")
+    private val whitespaceRegex = Regex("\\s+")
 
     fun start(intervalMs: Long = 1000L) {
         if (job?.isActive == true) return
 
         job = scope.launch(Dispatchers.IO) {
             while (isActive) {
-                val data = collectTelemetry()
-                _telemetry.value = data
+                if (powerManager?.isInteractive != false) {
+                    val data = collectTelemetry()
+                    _telemetry.value = data
+                }
                 delay(intervalMs)
             }
         }
@@ -40,9 +60,16 @@ class TelemetryCollector(
     fun stop() {
         job?.cancel()
         job = null
+        directJniBlockedBySelinux = false
         lastFrameCount = -1L
         lastSampleTimeMs = 0L
         currentFps = 0
+        cachedLayerName = null
+        cachedLayerPkg = null
+        unsupportedLatencyLayer = null
+        layerRefreshCounter = 0
+        latencyProbeTick = 0
+        frameDumpTick = 0
     }
 
     private fun readSysfsDirect(path: String): String {
@@ -54,137 +81,83 @@ class TelemetryCollector(
     }
 
     private fun collectTelemetry(): TelemetryData {
-        // 1. Direct Non-Root Reads for CPU Cluster Frequencies (KHz -> MHz)
-        val cpuLittle = readSysfsDirect("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").toIntOrNull()?.div(1000) ?: 0
-        val cpuBig = readSysfsDirect("/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq").toIntOrNull()?.div(1000) ?: 0
-        val cpuPrime = readSysfsDirect("/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq").toIntOrNull()?.div(1000)
-            ?: (if (cpuBig > 0) cpuBig else cpuLittle)
+        val jniOk = !directJniBlockedBySelinux &&
+            GameSpaceNative.isLoaded &&
+            GameSpaceNative.nativeReadTelemetry(nativeBuf)
 
-        // 2. Batched Root Execution for GPU, CPU Temp, Battery Telemetry, Bypass, and SurfaceFlinger Game Frames
+        val cpuLittleJni = if (jniOk) nativeBuf[0].toInt() else -1
+        val cpuBigJni = if (jniOk) nativeBuf[1].toInt() else -1
+        val cpuPrimeJni = if (jniOk) nativeBuf[2].toInt() else -1
+        val gpuMhzJni = if (jniOk) nativeBuf[3].toInt() else -1
+        val gpuLoadJni = if (jniOk) nativeBuf[4].toInt() else -1
+        val socMilliCJni = if (jniOk) nativeBuf[5] else -1L
+        val batDeciCJni = if (jniOk) nativeBuf[6] else -1L
+        val voltUvJni = if (jniOk) nativeBuf[7] else -1L
+        val currUaJni = if (jniOk) nativeBuf[8] else Long.MIN_VALUE
+        val chargeStopJni = if (jniOk) nativeBuf[10].toInt() else -1
+
+        val coreSelinuxDenied = !jniOk ||
+            (socMilliCJni <= 0L && batDeciCJni <= 0L && chargeStopJni < 0)
+        val needsCliFallback = coreSelinuxDenied ||
+            socMilliCJni <= 0L ||
+            batDeciCJni <= 0L ||
+            chargeStopJni < 0 ||
+            gpuMhzJni < 0
+
+        if (coreSelinuxDenied && GameSpaceNative.isLoaded) {
+            directJniBlockedBySelinux = true
+        }
+
+        val statusJson: JSONObject? = if (needsCliFallback) {
+            RustEngineBridge.execStatusJson()
+        } else {
+            null
+        }
+
+        val cpuLittle = when {
+            cpuLittleJni > 0 -> cpuLittleJni
+            (statusJson?.optInt("cpuLittleMhz", 0) ?: 0) > 0 -> statusJson?.optInt("cpuLittleMhz", 0) ?: 0
+            else -> readSysfsDirect("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq").toIntOrNull()?.div(1000) ?: 0
+        }
+        val cpuBig = when {
+            cpuBigJni > 0 -> cpuBigJni
+            (statusJson?.optInt("cpuBigMhz", 0) ?: 0) > 0 -> statusJson?.optInt("cpuBigMhz", 0) ?: 0
+            else -> readSysfsDirect("/sys/devices/system/cpu/cpu4/cpufreq/scaling_cur_freq").toIntOrNull()?.div(1000) ?: 0
+        }
+        val cpuPrime = when {
+            cpuPrimeJni > 0 -> cpuPrimeJni
+            (statusJson?.optInt("cpuPrimeMhz", 0) ?: 0) > 0 -> statusJson?.optInt("cpuPrimeMhz", 0) ?: 0
+            else -> readSysfsDirect("/sys/devices/system/cpu/cpu7/cpufreq/scaling_cur_freq").toIntOrNull()?.div(1000)
+                ?: if (cpuBig > 0) cpuBig else cpuLittle
+        }
+
+        val gpuFreqMhz = if (gpuMhzJni >= 0) gpuMhzJni else (statusJson?.optInt("gpuMhz", 0) ?: 0)
+        val gpuLoadPct = if (gpuLoadJni >= 0) gpuLoadJni else (statusJson?.optInt("gpuLoadPct", 0) ?: 0)
+        val tempCpu = if (socMilliCJni > 0L) (socMilliCJni / 1000.0f) else (statusJson?.optDouble("socTempC", 0.0)?.toFloat() ?: 0f)
+        val tempBattery = if (batDeciCJni > 0L) (batDeciCJni / 10.0f) else (statusJson?.optDouble("batTempC", 0.0)?.toFloat() ?: 0f)
+
+        val voltMicro = if (voltUvJni > 0L) voltUvJni.toDouble() else (statusJson?.optDouble("voltageNowUv", 0.0) ?: 0.0)
+        val currMicro = if (currUaJni != Long.MIN_VALUE) currUaJni.toDouble() else (statusJson?.optDouble("currentNowUa", 0.0) ?: 0.0)
+        val watt = if (voltMicro > 0.0) {
+            abs((voltMicro / 1_000_000.0) * (currMicro / 1_000_000.0)).toFloat()
+        } else {
+            0f
+        }
+        val isBypass = when (chargeStopJni) {
+            1 -> true
+            0 -> false
+            else -> statusJson?.optBoolean("chargeStop", false) ?: false
+        }
+        val isThrottlingDisabled = statusJson?.optBoolean("tuningActive", false)
+            ?: (GameDetectorService.activeGamePackage != null)
+
         val pkg = GameDetectorService.activeGamePackage
-        val batchCmd = if (!pkg.isNullOrEmpty()) {
-            """
-            cat /sys/kernel/ged/hal/current_freqency 2>/dev/null
-            echo "@@@"
-            cat /sys/kernel/ged/hal/gpu_utilization 2>/dev/null
-            echo "@@@"
-            cat /sys/module/ged/parameters/gpu_loading 2>/dev/null
-            echo "@@@"
-            cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/temp 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/voltage_now 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/current_now 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/input_suspend 2>/dev/null
-            echo "@@@"
-            dumpsys SurfaceFlinger | grep -A 2 -E -i "($pkg|SurfaceView)" | grep -oE "frame=[0-9]+"
-            """.trimIndent()
+        val latencyFps = sampleFpsViaLatency(pkg)
+        val finalFps = if (latencyFps > 0) {
+            currentFps = latencyFps
+            latencyFps
         } else {
-            """
-            cat /sys/kernel/ged/hal/current_freqency 2>/dev/null
-            echo "@@@"
-            cat /sys/kernel/ged/hal/gpu_utilization 2>/dev/null
-            echo "@@@"
-            cat /sys/module/ged/parameters/gpu_loading 2>/dev/null
-            echo "@@@"
-            cat /sys/class/thermal/thermal_zone1/temp 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/temp 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/voltage_now 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/current_now 2>/dev/null
-            echo "@@@"
-            cat /sys/class/power_supply/battery/input_suspend 2>/dev/null
-            echo "@@@"
-            dumpsys SurfaceFlinger | grep -A 2 -i "SurfaceView" | grep -oE "frame=[0-9]+"
-            """.trimIndent()
-        }
-
-        val outLines = RootManager.executeAndGetOutput(batchCmd)
-
-        // Split output by section separator "@@@"
-        val sections = mutableListOf<MutableList<String>>()
-        var currentSection = mutableListOf<String>()
-        for (line in outLines) {
-            if (line.trim() == "@@@") {
-                sections.add(currentSection)
-                currentSection = mutableListOf()
-            } else {
-                currentSection.add(line)
-            }
-        }
-        sections.add(currentSection)
-
-        // Section 0: GPU Frequency (/sys/kernel/ged/hal/current_freqency)
-        val gpuFreqParts = sections.getOrNull(0)?.firstOrNull()?.trim()?.split("\\s+".toRegex()) ?: emptyList()
-        val gpuFreqMhz = if (gpuFreqParts.size >= 2) {
-            gpuFreqParts[1].toIntOrNull()?.div(1000) ?: 0
-        } else {
-            gpuFreqParts.firstOrNull()?.toIntOrNull()?.div(1000) ?: 0
-        }
-
-        // Section 1: GPU Utilization (/sys/kernel/ged/hal/gpu_utilization)
-        val gpuUtilParts = sections.getOrNull(1)?.firstOrNull()?.trim()?.split("\\s+".toRegex()) ?: emptyList()
-        val halGpuLoad = gpuUtilParts.firstOrNull()?.toIntOrNull() ?: 0
-
-        // Section 2: GPU Loading Module Parameter (/sys/module/ged/parameters/gpu_loading)
-        val modGpuLoad = sections.getOrNull(2)?.firstOrNull()?.trim()?.toIntOrNull() ?: 0
-        val gpuLoadPct = if (modGpuLoad > 0) modGpuLoad else halGpuLoad
-
-        // Section 3: Dedicated CPU/AP Temperature (/sys/class/thermal/thermal_zone1/temp)
-        val tempCpuRaw = sections.getOrNull(3)?.firstOrNull()?.trim()?.toFloatOrNull() ?: 0f
-        val tempCpu = if (tempCpuRaw > 1000f) tempCpuRaw / 1000f else tempCpuRaw
-
-        // Section 4: Battery Temperature (/sys/class/power_supply/battery/temp)
-        val tempBattRaw = sections.getOrNull(4)?.firstOrNull()?.trim()?.toFloatOrNull() ?: 0f
-        val tempBattery = if (tempBattRaw > 100f) tempBattRaw / 10f else tempBattRaw
-
-        // Section 5: Battery Voltage Now
-        val voltMicro = sections.getOrNull(5)?.firstOrNull()?.trim()?.toDoubleOrNull() ?: 0.0
-
-        // Section 6: Battery Current Now
-        val currMicro = sections.getOrNull(6)?.firstOrNull()?.trim()?.toDoubleOrNull() ?: 0.0
-        val watt = abs((voltMicro / 1_000_000.0) * (currMicro / 1_000_000.0)).toFloat()
-
-        // Section 7: Bypass Charging Status (/sys/class/power_supply/battery/input_suspend)
-        val isBypass = sections.getOrNull(7)?.firstOrNull()?.trim() == "1"
-
-        // Section 8: SurfaceFlinger Game Frames
-        val frameLines = sections.getOrNull(8) ?: emptyList()
-        val currentMaxFrame = frameLines.mapNotNull { line ->
-            frameRegex.find(line)?.groupValues?.get(1)?.toLongOrNull()
-        }.maxOrNull() ?: -1L
-
-        // 3. Calculate Real-Time Rendered FPS
-        val now = SystemClock.uptimeMillis()
-        var calculatedFps = currentFps
-
-        if (currentMaxFrame > 0L && lastFrameCount > 0L && currentMaxFrame >= lastFrameCount) {
-            val dtMs = now - lastSampleTimeMs
-            val dFrames = currentMaxFrame - lastFrameCount
-            if (dtMs in 400..3000) {
-                val rawFps = ((dFrames * 1000f) / dtMs).roundToInt()
-                calculatedFps = rawFps.coerceIn(0, 144)
-                currentFps = calculatedFps
-                lastFrameCount = currentMaxFrame
-                lastSampleTimeMs = now
-            }
-        } else if (currentMaxFrame > 0L) {
-            lastFrameCount = currentMaxFrame
-            lastSampleTimeMs = now
-        }
-
-        // If no game surface frames detected, fallback to display dynamic refresh rate
-        val finalFps = if (calculatedFps > 0) {
-            calculatedFps
-        } else if (!pkg.isNullOrEmpty()) {
-            currentFps.takeIf { it > 0 } ?: 60
-        } else {
-            readDisplayRefreshRate()
+            sampleFpsViaFrameDump(pkg)
         }
 
         val frameTimeMs = if (finalFps > 0) 1000f / finalFps else 0f
@@ -202,12 +175,129 @@ class TelemetryCollector(
             tempBattery = tempBattery,
             powerWatt = watt,
             isBypassCharging = isBypass,
-            isThrottlingDisabled = true
+            isThrottlingDisabled = isThrottlingDisabled
         )
     }
 
-    private fun readDisplayRefreshRate(): Int {
-        val dispFps = readSysfsDirect("/sys/devices/virtual/mi_display/disp_feature/disp-DSI-0/dynamic_fps").toIntOrNull()
-        return dispFps ?: 120
+    private fun unwrapLayerName(raw: String): String {
+        val trimmed = raw.trim()
+        if (!trimmed.startsWith("RequestedLayerState{") || !trimmed.endsWith("}")) {
+            return trimmed
+        }
+        val body = trimmed.removePrefix("RequestedLayerState{").removeSuffix("}").trim()
+        val metaIdx = listOf(" parentId=", " relativeParentId=", " z=")
+            .map { body.lastIndexOf(it) }
+            .filter { it > 0 }
+            .minOrNull()
+        return (if (metaIdx != null) body.substring(0, metaIdx) else body).trim()
+    }
+
+    private fun isRenderableGameLayer(layer: String): Boolean {
+        if (layer.isEmpty()) return false
+        return !layer.startsWith("Background", ignoreCase = true) &&
+            !layer.startsWith("ActivityRecord", ignoreCase = true) &&
+            !layer.startsWith("Wallpaper", ignoreCase = true) &&
+            !layer.startsWith("Splash Screen", ignoreCase = true) &&
+            !layer.startsWith("SnapshotStartingWindow", ignoreCase = true)
+    }
+
+    private fun resolveTargetLayer(pkg: String?): String? {
+        if (pkg != cachedLayerPkg || layerRefreshCounter % 5 == 0) {
+            val layers = RootManager.executeAndGetOutput("dumpsys SurfaceFlinger --list 2>/dev/null")
+                .asSequence()
+                .map(::unwrapLayerName)
+                .filter(::isRenderableGameLayer)
+                .toList()
+            val resolved = if (!pkg.isNullOrEmpty()) {
+                layers.firstOrNull { it.contains("SurfaceView", ignoreCase = true) && it.contains(pkg, ignoreCase = true) }
+                    ?: layers.firstOrNull { it.contains(pkg, ignoreCase = true) }
+            } else {
+                layers.firstOrNull { it.contains("SurfaceView", ignoreCase = true) }
+            }
+            if (resolved != cachedLayerName || pkg != cachedLayerPkg) {
+                unsupportedLatencyLayer = null
+            }
+            cachedLayerName = resolved
+            cachedLayerPkg = pkg
+        }
+        layerRefreshCounter++
+        return cachedLayerName
+    }
+
+    private fun sampleFpsViaLatency(pkg: String?): Int {
+        val layer = resolveTargetLayer(pkg) ?: return 0
+        val tick = latencyProbeTick++
+        if (layer == unsupportedLatencyLayer && tick % 5 != 0) {
+            return 0
+        }
+        val lines = RootManager.executeAndGetOutput(
+            "dumpsys SurfaceFlinger --latency ${RootManager.quoteShellArg(layer)} 2>/dev/null"
+        )
+        if (lines.size <= 2) {
+            unsupportedLatencyLayer = layer
+            return 0
+        }
+        val nowNs = System.nanoTime()
+        val windowStart = nowNs - 1_000_000_000L
+        var countInWindow = 0
+        var latestTs = 0L
+        for (i in 1 until lines.size) {
+            val trimmed = lines[i].trim()
+            if (trimmed.isEmpty()) continue
+            val parts = trimmed.split(whitespaceRegex)
+            val actualNs = parts.getOrNull(1)?.toLongOrNull() ?: continue
+            if (actualNs <= 0L || actualNs >= Long.MAX_VALUE) continue
+            if (actualNs > latestTs) latestTs = actualNs
+            if (actualNs in windowStart..nowNs) {
+                countInWindow++
+            }
+        }
+        if (latestTs > 0L && (nowNs - latestTs) <= 1_200_000_000L && countInWindow > 0) {
+            unsupportedLatencyLayer = null
+            return countInWindow.coerceIn(1, 144)
+        }
+        return 0
+    }
+
+    private fun sampleFpsViaFrameDump(pkg: String?): Int {
+        val now = SystemClock.uptimeMillis()
+        val tick = frameDumpTick++
+        if (tick % 2 != 0 && lastSampleTimeMs > 0L && (now - lastSampleTimeMs) <= 2500L) {
+            return currentFps
+        }
+        val sfPattern = if (!pkg.isNullOrEmpty()) {
+            "(${Regex.escape(pkg)}|SurfaceView)"
+        } else {
+            "SurfaceView"
+        }
+        val sfCmd = "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i ${RootManager.quoteShellArg(sfPattern)} | grep -oE 'frame=[0-9]+'"
+        val frameLines = RootManager.executeAndGetOutput(sfCmd)
+        val currentMaxFrame = frameLines.mapNotNull { line ->
+            frameRegex.find(line)?.groupValues?.get(1)?.toLongOrNull()
+        }.maxOrNull() ?: -1L
+
+        var calculatedFps = 0
+        if (currentMaxFrame > 0L && lastFrameCount > 0L && currentMaxFrame >= lastFrameCount) {
+            val dtMs = now - lastSampleTimeMs
+            val dFrames = currentMaxFrame - lastFrameCount
+            if (dtMs in 400..4000) {
+                val rawFps = ((dFrames * 1000f) / dtMs).roundToInt()
+                calculatedFps = rawFps.coerceIn(0, 144)
+                currentFps = calculatedFps
+                lastFrameCount = currentMaxFrame
+                lastSampleTimeMs = now
+            } else if (dtMs > 4000L) {
+                lastFrameCount = currentMaxFrame
+                lastSampleTimeMs = now
+                currentFps = 0
+            }
+        } else if (currentMaxFrame > 0L) {
+            lastFrameCount = currentMaxFrame
+            lastSampleTimeMs = now
+            currentFps = 0
+        } else {
+            currentFps = 0
+        }
+        return calculatedFps
     }
 }

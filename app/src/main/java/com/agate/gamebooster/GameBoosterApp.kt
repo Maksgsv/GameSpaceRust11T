@@ -1,20 +1,36 @@
 package com.agate.gamebooster
 
 import android.app.Application
+import android.content.pm.ApplicationInfo
 import android.util.Log
-import com.agate.gamebooster.root.AccessibilityHelper
+import com.agate.gamebooster.kernel.KernelTuner
+import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
+import com.agate.gamebooster.root.UsageMonitorHelper
+import com.agate.gamebooster.service.GameDetectorService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class GameBoosterApp : Application() {
 
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
-        Log.i(TAG, "Initializing Agate Game Booster (Standalone APK)")
-        RootManager.init()
+        Log.i(TAG, "Initializing Agate Game Booster")
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        RootManager.init(isDebuggable)
         RootManager.requestRootAsync { granted ->
+            KernelTuner.setAppContext(this@GameBoosterApp)
             if (granted) {
-                com.agate.gamebooster.kernel.KernelTuner.setAppContext(this@GameBoosterApp)
-                AccessibilityHelper.installAndStartWatchdog()
+                appScope.launch {
+                    UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = this@GameBoosterApp)
+                }
+            }
+            if (GameConfigManager.isAutoDetectEnabled(this@GameBoosterApp)) {
+                GameDetectorService.startMonitoring(this@GameBoosterApp)
             }
         }
     }

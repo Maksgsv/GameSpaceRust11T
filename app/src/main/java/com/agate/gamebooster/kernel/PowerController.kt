@@ -1,45 +1,85 @@
 package com.agate.gamebooster.kernel
 
-import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.service.GameSpaceNative
+import org.json.JSONObject
+import java.util.Locale
 
-/**
- * Controls Charge-Stop Thermal Protection (/sys/class/power_supply/battery/input_suspend)
- * and battery safety telemetry via Rust JNI & CLI.
- */
 class PowerController {
 
-    companion object {
-        private const val INPUT_SUSPEND_NODE = "/sys/class/power_supply/battery/input_suspend"
-        private const val BATTERY_STATUS = "/sys/class/power_supply/battery/status"
-    }
+    @Volatile
+    private var directJniBlockedBySelinux = false
 
-    fun setBypassCharging(enable: Boolean, floor: Int = 20): Boolean {
-        val action = if (enable) "on" else "off"
-        if (enable && getBatteryCapacity() in 0..floor) {
-            RustEngineBridge.execCli("charge-stop off")
+    fun setBypassCharging(
+        enable: Boolean,
+        floor: Int = 20,
+        maxBatteryTempC: Float = 48.0f
+    ): Boolean {
+        val safeFloor = floor.coerceIn(10, 50)
+        val safeBatMax = maxBatteryTempC.coerceIn(45.0f, 55.0f)
+        if (!enable) {
+            RustEngineBridge.execCliArgs("charge-stop", "off")
+            return isBypassActive()
+        }
+        if (getBatteryCapacity() in 0..safeFloor) {
+            RustEngineBridge.execCliArgs("charge-stop", "off")
             return false
         }
-        val out = RustEngineBridge.execCliOutput("charge-stop $action").joinToString("")
-        return if (enable) out.contains("\"engaged\":true") else isBypassActive()
+        val batArg = String.format(Locale.US, "%.1f", safeBatMax)
+        val out = RustEngineBridge.execCliArgsOutput(
+            "charge-stop",
+            "on",
+            safeFloor.toString(),
+            batArg
+        ).joinToString("").trim()
+        return try {
+            out.isNotEmpty() && JSONObject(out).optBoolean("engaged", false)
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun restoreNormalCharging() {
-        RustEngineBridge.execCli("charge-stop off")
+        RustEngineBridge.execCliArgs("charge-stop", "off")
     }
 
-    fun checkAndEnforceFloor(floor: Int = 20): Boolean {
-        val tripped = if (GameSpaceNative.isLoaded) {
-            GameSpaceNative.nativeTickSafetyMonitor()
-        } else {
-            false
+    private fun readNativeTelemetrySlot(slot: Int): Long? {
+        if (directJniBlockedBySelinux || !GameSpaceNative.isLoaded) return null
+        val buf = LongArray(12)
+        val ok = GameSpaceNative.nativeReadTelemetry(buf)
+        if (!ok || buf[6] <= 0L || buf[10] < 0L) {
+            directJniBlockedBySelinux = true
+            return null
         }
-        if (tripped) {
-            restoreNormalCharging()
-            return true
+        return buf[slot]
+    }
+
+    fun checkAndEnforceFloor(
+        floor: Int = 20,
+        maxBatteryTempC: Float = 48.0f
+    ): Boolean {
+        val safeFloor = floor.coerceIn(10, 50)
+        val safeBatMax = maxBatteryTempC.coerceIn(45.0f, 55.0f)
+        if (!directJniBlockedBySelinux && GameSpaceNative.isLoaded) {
+            val batNative = GameSpaceNative.nativeReadBatteryCapacity()
+            val batTempNative = GameSpaceNative.nativeReadBatteryTemp()
+            if (batNative in 0..100) {
+                val tripped = GameSpaceNative.nativeTickSafetyMonitor(safeFloor, safeBatMax)
+                val overTemp = batTempNative > 0.0f && batTempNative >= safeBatMax
+                if (tripped || ((batNative <= safeFloor || overTemp) && isBypassActive())) {
+                    restoreNormalCharging()
+                    return true
+                }
+                return false
+            }
+            directJniBlockedBySelinux = true
         }
-        val cap = getBatteryCapacity()
-        if (cap in 0..floor && isBypassActive()) {
+        val status = RustEngineBridge.execStatusJson() ?: return false
+        val cap = status.optInt("batteryPct", -1)
+        val batTempC = status.optDouble("batTempC", -1.0).toFloat()
+        val stopActive = status.optBoolean("chargeStop", false)
+        val lowCap = cap in 0..safeFloor
+        val hotBat = batTempC > 0.0f && batTempC >= safeBatMax
+        if (stopActive && (lowCap || hotBat)) {
             restoreNormalCharging()
             return true
         }
@@ -47,28 +87,18 @@ class PowerController {
     }
 
     fun isBypassActive(): Boolean {
-        val raw = RootManager.executeAndGetOutput("cat \"$INPUT_SUSPEND_NODE\" 2>/dev/null")
-            .firstOrNull()
-            ?.trim()
-        return raw == "1"
+        val nativeFlag = readNativeTelemetrySlot(10)
+        if (nativeFlag == 1L) return true
+        if (nativeFlag == 0L) return false
+        return RustEngineBridge.execStatusJson()?.optBoolean("chargeStop", false) == true
     }
 
     fun getBatteryCapacity(): Int {
-        if (GameSpaceNative.isLoaded) {
+        if (!directJniBlockedBySelinux && GameSpaceNative.isLoaded) {
             val cap = GameSpaceNative.nativeReadBatteryCapacity()
             if (cap in 0..100) return cap
+            directJniBlockedBySelinux = true
         }
-        return RootManager.executeAndGetOutput("cat /sys/class/power_supply/battery/capacity 2>/dev/null")
-            .firstOrNull()
-            ?.trim()
-            ?.toIntOrNull()
-            ?: -1
-    }
-
-    fun getBatteryStatus(): String {
-        return RootManager.executeAndGetOutput("cat \"$BATTERY_STATUS\" 2>/dev/null")
-            .firstOrNull()
-            ?.trim()
-            ?: "Unknown"
+        return RustEngineBridge.execStatusJson()?.optInt("batteryPct", -1) ?: -1
     }
 }

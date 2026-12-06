@@ -7,7 +7,7 @@ import android.content.pm.PackageManager
 object GameConfigManager {
     private const val PREF_NAME = "agate_booster_prefs"
     private const val KEY_ENABLED_GAMES = "enabled_games"
-    private const val KEY_TOUCH_PREFIX = "touch_profile_"
+    private const val GLOBAL_TOUCH_KEY = "__global__"
     private const val KEY_CPU_LOCK_PREFIX = "cpulock_"
     private const val KEY_PERF_LEVEL_PREFIX = "perf_level_"
     private const val KEY_REFRESH_RATE_PREFIX = "refresh_rate_"
@@ -17,11 +17,24 @@ object GameConfigManager {
     private const val KEY_SIDEBAR_SHORTCUTS_CUSTOMIZED = "sidebar_shortcuts_customized"
     private const val KEY_FPSGO_PREFIX = "fpsgo_disabled_"
     private const val KEY_THERMAL_BYPASS = "system_thermal_bypass"
+    private const val KEY_GLOBAL_CPU_LOCK = "system_global_cpu_lock_default"
+    private const val KEY_GLOBAL_BYPASS = "system_global_bypass_default"
+    private const val KEY_AUTO_DETECT = "auto_game_detection"
     private const val KEY_TELEMETRY_SHIELD = "system_telemetry_shield"
     private const val KEY_BACKGROUND_KILLER = "system_background_killer"
     private const val KEY_BATTERY_FLOOR = "system_battery_floor"
     private const val KEY_THERMAL_THRESH_BAT = "thermal_thresh_bat"
     private const val KEY_THERMAL_THRESH_SOC = "thermal_thresh_soc"
+
+    fun isAutoDetectEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_AUTO_DETECT, true)
+    }
+
+    fun setAutoDetectEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_AUTO_DETECT, enabled).apply()
+    }
 
     fun isThermalBypassEnabled(context: Context): Boolean {
         return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
@@ -60,7 +73,7 @@ object GameConfigManager {
 
     fun setBatteryProtectionFloor(context: Context, floor: Int) {
         context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            .edit().putInt(KEY_BATTERY_FLOOR, floor).apply()
+            .edit().putInt(KEY_BATTERY_FLOOR, floor.coerceIn(10, 50)).apply()
     }
 
     fun getThermalThresholdBattery(context: Context): Int {
@@ -69,10 +82,24 @@ object GameConfigManager {
         return raw.coerceIn(450, 550)
     }
 
+    fun setThermalThresholdBattery(context: Context, deciC: Int) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_THERMAL_THRESH_BAT, deciC.coerceIn(450, 550))
+            .apply()
+    }
+
     fun getThermalThresholdSoc(context: Context): Int {
         val raw = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
             .getInt(KEY_THERMAL_THRESH_SOC, 85000)
         return raw.coerceIn(78000, 95000)
+    }
+
+    fun setThermalThresholdSoc(context: Context, milliC: Int) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_THERMAL_THRESH_SOC, milliC.coerceIn(78000, 95000))
+            .apply()
     }
 
     fun isAppFpsgoDisabled(context: Context, packageName: String): Boolean {
@@ -87,13 +114,7 @@ object GameConfigManager {
 
     fun getEnabledPackages(context: Context): Set<String> {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val stored = prefs.getStringSet(KEY_ENABLED_GAMES, null)
-        // Clean up legacy hardcoded dummy games so user starts with clean empty library
-        if (stored != null && stored.contains("com.riotgames.league.wildrift") && !prefs.getBoolean("user_customized_games", false)) {
-            prefs.edit().remove(KEY_ENABLED_GAMES).apply()
-            return emptySet()
-        }
-        return stored ?: emptySet()
+        return prefs.getStringSet(KEY_ENABLED_GAMES, null) ?: emptySet()
     }
 
     fun isGameEnabled(context: Context, packageName: String): Boolean {
@@ -109,19 +130,33 @@ object GameConfigManager {
             currentSet.remove(packageName)
         }
         prefs.edit()
-            .putBoolean("user_customized_games", true)
             .putStringSet(KEY_ENABLED_GAMES, currentSet)
             .apply()
     }
 
-    fun clearAllEnabledGames(context: Context) {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().remove(KEY_ENABLED_GAMES).apply()
+    fun isGlobalCpuLockDefault(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GLOBAL_CPU_LOCK, true)
+    }
+
+    fun setGlobalCpuLockDefault(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_GLOBAL_CPU_LOCK, enabled).apply()
+    }
+
+    fun isGlobalBypassDefault(context: Context): Boolean {
+        return context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_GLOBAL_BYPASS, true)
+    }
+
+    fun setGlobalBypassDefault(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .edit().putBoolean(KEY_GLOBAL_BYPASS, enabled).apply()
     }
 
     fun isAppCpuLockEnabled(context: Context, packageName: String): Boolean {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_CPU_LOCK_PREFIX + packageName, true)
+        return prefs.getBoolean(KEY_CPU_LOCK_PREFIX + packageName, isGlobalCpuLockDefault(context))
     }
 
     fun setAppCpuLockEnabled(context: Context, packageName: String, enabled: Boolean) {
@@ -153,58 +188,82 @@ object GameConfigManager {
         prefs.edit().putInt(KEY_REFRESH_RATE_PREFIX + packageName, refreshRate).apply()
     }
 
-    fun setGameTouchProfile(context: Context, packageName: String, profileName: String) {
-        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(KEY_TOUCH_PREFIX + packageName, profileName).apply()
-    }
-
     fun getGameTouchProfile(context: Context, packageName: String): TouchProfile {
         return getCustomTouchProfile(context, packageName)
     }
 
+    fun getGlobalTouchProfile(context: Context): TouchProfile {
+        return getCustomTouchProfile(context, GLOBAL_TOUCH_KEY)
+    }
+
+    fun saveGlobalTouchProfile(context: Context, profile: TouchProfile) {
+        saveCustomTouchProfile(context, GLOBAL_TOUCH_KEY, profile)
+    }
+
     fun getCustomTouchProfile(context: Context, packageName: String): TouchProfile {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val profileName = prefs.getString(KEY_TOUCH_PREFIX + packageName, TouchProfile.PRESET_FPS_EXTREME.name) ?: TouchProfile.PRESET_FPS_EXTREME.name
-        val prefix = "custom_touch_${packageName}_"
-
-        val tap = prefs.getInt("${prefix}tap", -1)
-        if (tap == -1) {
-            return when (profileName) {
-                TouchProfile.PRESET_MOBA.name -> TouchProfile.PRESET_MOBA
-                TouchProfile.PRESET_RHYTHM.name -> TouchProfile.PRESET_RHYTHM
-                else -> TouchProfile.PRESET_FPS_EXTREME
-            }
+        val scope = if (prefs.contains("custom_touch_${packageName}_is_custom")) {
+            packageName
+        } else {
+            GLOBAL_TOUCH_KEY
         }
+        return readTouchProfileFromPrefs(prefs, scope)
+    }
 
+    private fun readTouchProfileFromPrefs(
+        prefs: android.content.SharedPreferences,
+        keyScope: String
+    ): TouchProfile {
+        val prefix = "custom_touch_${keyScope}_"
+        val isCustom = prefs.getBoolean("${prefix}is_custom", false)
         return TouchProfile(
-            name = profileName,
+            isCustom = isCustom,
             gameMode = 1,
-            tapSensitivity = prefs.getInt("${prefix}tap", 5),
-            followPerformance = prefs.getInt("${prefix}follow", 5),
-            aimSensitivity = prefs.getInt("${prefix}aim", 5),
-            tapStability = prefs.getInt("${prefix}stability", 4),
-            edgeFilter = prefs.getInt("${prefix}edge", 0),
-            reportRate = prefs.getInt("${prefix}rate", 480)
+            tapSensitivity = prefs.getInt("${prefix}tap", TouchProfile.DEFAULT_TOUCH_LEVEL)
+                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
+            followPerformance = prefs.getInt("${prefix}follow", TouchProfile.DEFAULT_TOUCH_LEVEL)
+                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
+            aimSensitivity = prefs.getInt("${prefix}aim", TouchProfile.DEFAULT_TOUCH_LEVEL)
+                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
+            tapStability = prefs.getInt("${prefix}stability", TouchProfile.DEFAULT_TOUCH_LEVEL)
+                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
+            edgeFilter = prefs.getInt("${prefix}edge", TouchProfile.DEFAULT_EDGE_FILTER)
+                .coerceIn(TouchProfile.MIN_EDGE_FILTER, TouchProfile.MAX_EDGE_FILTER)
         )
     }
 
     fun saveCustomTouchProfile(context: Context, packageName: String, profile: TouchProfile) {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val prefix = "custom_touch_${packageName}_"
+
         prefs.edit()
-            .putString(KEY_TOUCH_PREFIX + packageName, profile.name)
-            .putInt("${prefix}tap", profile.tapSensitivity)
-            .putInt("${prefix}follow", profile.followPerformance)
-            .putInt("${prefix}aim", profile.aimSensitivity)
-            .putInt("${prefix}stability", profile.tapStability)
-            .putInt("${prefix}edge", profile.edgeFilter)
-            .putInt("${prefix}rate", profile.reportRate)
+            .putBoolean("${prefix}is_custom", profile.isCustom)
+            .putInt(
+                "${prefix}tap",
+                profile.tapSensitivity.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
+            )
+            .putInt(
+                "${prefix}follow",
+                profile.followPerformance.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
+            )
+            .putInt(
+                "${prefix}aim",
+                profile.aimSensitivity.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
+            )
+            .putInt(
+                "${prefix}stability",
+                profile.tapStability.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
+            )
+            .putInt(
+                "${prefix}edge",
+                profile.edgeFilter.coerceIn(TouchProfile.MIN_EDGE_FILTER, TouchProfile.MAX_EDGE_FILTER)
+            )
             .apply()
     }
 
     fun isAppBypassCharging(context: Context, packageName: String): Boolean {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean("bypass_$packageName", true)
+        return prefs.getBoolean("bypass_$packageName", isGlobalBypassDefault(context))
     }
 
     fun setAppBypassCharging(context: Context, packageName: String, enabled: Boolean) {
@@ -245,7 +304,7 @@ object GameConfigManager {
 
     fun getSidebarHandleYFraction(context: Context): Float {
         val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getFloat(KEY_SIDEBAR_HANDLE_Y, 0.046f).coerceIn(0.02f, 0.85f)
+        return prefs.getFloat(KEY_SIDEBAR_HANDLE_Y, 0.22f).coerceIn(0.02f, 0.85f)
     }
 
     fun setSidebarHandleYFraction(context: Context, fraction: Float) {
@@ -275,10 +334,6 @@ object GameConfigManager {
             .apply()
     }
 
-    /**
-     * Auto-discovers installed messaging, browser, and utility apps via standard Android intents
-     * so users immediately have working floating shortcuts on first launch.
-     */
     private fun discoverDefaultShortcutPackages(context: Context): List<String> {
         val pm = context.packageManager
         val thisPkg = context.packageName
@@ -309,11 +364,34 @@ object GameConfigManager {
         return discovered.toList()
     }
 
-    fun loadAllInstalledApps(context: Context): List<AppEntry> {
+    fun loadLibraryApps(context: Context): List<AppEntry> {
+        val enabledSet = getEnabledPackages(context)
+        if (enabledSet.isEmpty()) return emptyList()
+
+        val pm = context.packageManager
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+        val thisAppPkg = context.packageName
+
+        return enabledSet
+            .mapNotNull { pkgName ->
+                if (pkgName == thisAppPkg) return@mapNotNull null
+                val appInfo = try {
+                    pm.getApplicationInfo(pkgName, 0)
+                } catch (_: PackageManager.NameNotFoundException) {
+                    return@mapNotNull null
+                }
+                val label = pm.getApplicationLabel(appInfo).toString()
+                buildAppEntry(prefs, pkgName, label, isAdded = true)
+            }
+            .sortedBy { it.appName.lowercase() }
+    }
+
+    fun loadLauncherCatalog(context: Context): List<AppEntry> {
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolveInfos = pm.queryIntentActivities(intent, 0)
         val enabledSet = getEnabledPackages(context)
+        val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
         val thisAppPkg = context.packageName
 
         return resolveInfos
@@ -321,37 +399,44 @@ object GameConfigManager {
                 val pkgName = resolveInfo.activityInfo.packageName
                 if (pkgName == thisAppPkg) return@mapNotNull null
                 val label = resolveInfo.loadLabel(pm).toString()
-                val icon = resolveInfo.loadIcon(pm)
                 val isAdded = enabledSet.contains(pkgName)
-                val isCpuLock = isAppCpuLockEnabled(context, pkgName)
-                val perfLevel = getGamePerfLevel(context, pkgName)
-                val refreshRate = getGameRefreshRate(context, pkgName)
-                val prefs = context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-                val profileName = prefs.getString(KEY_TOUCH_PREFIX + pkgName, TouchProfile.PRESET_FPS_EXTREME.name) ?: TouchProfile.PRESET_FPS_EXTREME.name
-
-                val isBypass = isAppBypassCharging(context, pkgName)
-                val isOverlay = isAppOverlayEnabled(context, pkgName)
-                val isGyroLock = isAppGyroLockEnabled(context, pkgName)
-                val isFpsgo = isAppFpsgoDisabled(context, pkgName)
-
-                AppEntry(
-                    packageName = pkgName,
-                    appName = label,
-                    icon = icon,
-                    isAddedToLibrary = isAdded,
-                    isCpuLockEnabled = isCpuLock,
-                    touchProfileName = profileName,
-                    perfLevel = perfLevel,
-                    refreshRate = refreshRate,
-                    isBypassEnabled = isBypass,
-                    isOverlayEnabled = isOverlay,
-                    isGyroLockEnabled = isGyroLock,
-                    isFpsgoDisabled = isFpsgo
-                )
+                buildAppEntry(prefs, pkgName, label, isAdded = isAdded)
             }
+            .distinctBy { it.packageName }
             .sortedWith(
                 compareByDescending<AppEntry> { it.isAddedToLibrary }
                     .thenBy { it.appName.lowercase() }
             )
+    }
+
+    private fun buildAppEntry(
+        prefs: android.content.SharedPreferences,
+        pkgName: String,
+        label: String,
+        isAdded: Boolean
+    ): AppEntry {
+        val defaultCpuLock = prefs.getBoolean(KEY_GLOBAL_CPU_LOCK, true)
+        val defaultBypass = prefs.getBoolean(KEY_GLOBAL_BYPASS, true)
+        val isCpuLock = prefs.getBoolean(KEY_CPU_LOCK_PREFIX + pkgName, defaultCpuLock)
+        val defaultLevel = if (isCpuLock) "extreme" else "balanced"
+        val perfLevel = prefs.getString(KEY_PERF_LEVEL_PREFIX + pkgName, defaultLevel) ?: defaultLevel
+        val refreshRate = prefs.getInt(KEY_REFRESH_RATE_PREFIX + pkgName, 120)
+        val touchScope = if (prefs.contains("custom_touch_${pkgName}_is_custom")) pkgName else GLOBAL_TOUCH_KEY
+        val touchProfile = readTouchProfileFromPrefs(prefs, touchScope)
+
+        return AppEntry(
+            packageName = pkgName,
+            appName = label,
+            icon = null,
+            isAddedToLibrary = isAdded,
+            isCpuLockEnabled = isCpuLock,
+            touchProfile = touchProfile,
+            perfLevel = perfLevel,
+            refreshRate = refreshRate,
+            isBypassEnabled = prefs.getBoolean("bypass_$pkgName", defaultBypass),
+            isOverlayEnabled = prefs.getBoolean("overlay_$pkgName", true),
+            isGyroLockEnabled = prefs.getBoolean("gyro_lock_$pkgName", true),
+            isFpsgoDisabled = prefs.getBoolean(KEY_FPSGO_PREFIX + pkgName, true)
+        )
     }
 }

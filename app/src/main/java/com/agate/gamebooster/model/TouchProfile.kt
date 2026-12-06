@@ -1,51 +1,68 @@
 package com.agate.gamebooster.model
 
-/**
- * Touch Game Mode configuration connected directly to touchscreen kernel driver
- * (drivers/input/touchscreen/xiaomi_touch.c)
- */
+import java.util.Locale
+
 data class TouchProfile(
-    val name: String = "Custom",
-    val gameMode: Int = 1,              // Mode 0: 0=Off, 1=On
-    val tapSensitivity: Int = 5,        // Mode 2: 1..5 (Tap responsiveness)
-    val followPerformance: Int = 5,     // Mode 3: 1..5 (Tracking speed)
-    val aimSensitivity: Int = 5,        // Mode 4: 1..5 (Micro-aim precision)
-    val tapStability: Int = 5,          // Mode 5: 1..5 (Rapid-fire stability)
-    val edgeFilter: Int = 0,            // Mode 7: 0..3 (0=Zero Deadzone)
-    val reportRate: Int = 480           // Mode 9: 120, 240, 480 Hz
+    val isCustom: Boolean = false,
+    val gameMode: Int = 1,
+    val tapSensitivity: Int = DEFAULT_TOUCH_LEVEL,
+    val followPerformance: Int = DEFAULT_TOUCH_LEVEL,
+    val aimSensitivity: Int = DEFAULT_TOUCH_LEVEL,
+    val tapStability: Int = DEFAULT_TOUCH_LEVEL,
+    val edgeFilter: Int = DEFAULT_EDGE_FILTER
 ) {
+    val modeLabel: String
+        get() = if (isCustom) "Custom" else "Default"
+
+    fun selectDefaultLock(): TouchProfile = copy(isCustom = false)
+
+    fun selectCustom(): TouchProfile = copy(
+        isCustom = true,
+        tapSensitivity = tapSensitivity.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+        followPerformance = followPerformance.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+        aimSensitivity = aimSensitivity.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+        tapStability = tapStability.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+        edgeFilter = edgeFilter.coerceIn(MIN_EDGE_FILTER, MAX_EDGE_FILTER)
+    )
+
+    fun effective(): TouchProfile {
+        return if (!isCustom) {
+            defaultProfile()
+        } else {
+            selectCustom()
+        }
+    }
+
+    fun summaryText(): String {
+        val e = effective()
+        return String.format(
+            Locale.US,
+            "%s · %d/%d/%d/%d · Edge %d",
+            modeLabel,
+            e.tapSensitivity,
+            e.followPerformance,
+            e.aimSensitivity,
+            e.tapStability,
+            e.edgeFilter
+        )
+    }
+
     companion object {
-        val PRESET_FPS_EXTREME = TouchProfile(
-            name = "FPS / Shooter Extreme",
-            gameMode = 1,
-            tapSensitivity = 5,
-            followPerformance = 5,
-            aimSensitivity = 5,
-            tapStability = 4,
-            edgeFilter = 0,
-            reportRate = 480
-        )
+        const val MIN_TOUCH_LEVEL = 1
+        const val MAX_TOUCH_LEVEL = 5
+        const val DEFAULT_TOUCH_LEVEL = 3
+        const val MIN_EDGE_FILTER = 0
+        const val MAX_EDGE_FILTER = 3
+        const val DEFAULT_EDGE_FILTER = 0
 
-        val PRESET_MOBA = TouchProfile(
-            name = "MOBA Balanced Edge",
+        fun defaultProfile(): TouchProfile = TouchProfile(
+            isCustom = false,
             gameMode = 1,
-            tapSensitivity = 5,
-            followPerformance = 5,
-            aimSensitivity = 3,
-            tapStability = 5,
-            edgeFilter = 2,
-            reportRate = 480
-        )
-
-        val PRESET_RHYTHM = TouchProfile(
-            name = "Rhythm / Zero Latency",
-            gameMode = 1,
-            tapSensitivity = 5,
-            followPerformance = 4,
-            aimSensitivity = 1,
-            tapStability = 5,
-            edgeFilter = 0,
-            reportRate = 480
+            tapSensitivity = DEFAULT_TOUCH_LEVEL,
+            followPerformance = DEFAULT_TOUCH_LEVEL,
+            aimSensitivity = DEFAULT_TOUCH_LEVEL,
+            tapStability = DEFAULT_TOUCH_LEVEL,
+            edgeFilter = DEFAULT_EDGE_FILTER
         )
     }
 }

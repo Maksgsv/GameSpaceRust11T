@@ -1,5 +1,5 @@
-use jni::objects::{JClass, JString};
-use jni::sys::{jboolean, jfloat, jint, jstring, JNI_FALSE, JNI_TRUE};
+use jni::objects::{JClass, JLongArray};
+use jni::sys::{jboolean, jfloat, jint, jlong, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 use std::sync::{Mutex, Once};
 
@@ -42,51 +42,8 @@ pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_native
         Ok(()) => JNI_TRUE,
         Err(e) => {
             log::warn!("nativeInit snapshot check note: {}", e);
-            // Initialization itself stays non-fatal on non-root unprivileged app UIDs;
-            // root CLI binary (`gamespace_cli`) captures/writes root baseline when elevated.
+
             JNI_TRUE
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeApplyExtreme(
-    _env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
-    with_kernel(|km| match km.apply_extreme_mode() {
-        Ok(()) => JNI_TRUE,
-        Err(e) => {
-            log::error!("nativeApplyExtreme failed: {}", e);
-            JNI_FALSE
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeApplyBalanced(
-    _env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
-    with_kernel(|km| match km.apply_balanced_mode() {
-        Ok(()) => JNI_TRUE,
-        Err(e) => {
-            log::error!("nativeApplyBalanced failed: {}", e);
-            JNI_FALSE
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeRestoreDefault(
-    _env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
-    with_kernel(|km| match km.restore_default_mode() {
-        Ok(()) => JNI_TRUE,
-        Err(e) => {
-            log::error!("nativeRestoreDefault failed: {}", e);
-            JNI_FALSE
         }
     })
 }
@@ -124,49 +81,31 @@ pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_native
 pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeTickSafetyMonitor(
     _env: JNIEnv,
     _class: JClass,
+    floor_percent: jint,
+    max_bat_temp_c: jfloat,
 ) -> jboolean {
-    with_kernel(|km| match km.power.tick_safety_monitor() {
-        Ok(tripped) => {
-            if tripped {
-                JNI_TRUE
-            } else {
-                JNI_FALSE
-            }
-        }
-        Err(e) => {
-            log::warn!("nativeTickSafetyMonitor error: {}", e);
-            JNI_FALSE
-        }
-    })
-}
-
-#[no_mangle]
-pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeSetTouchPreset(
-    mut env: JNIEnv,
-    _class: JClass,
-    preset_name: JString,
-) -> jboolean {
-    let name: String = match env.get_string(&preset_name) {
-        Ok(s) => s.into(),
-        Err(e) => {
-            log::error!("Invalid preset JString: {}", e);
-            return JNI_FALSE;
-        }
+    let floor = if floor_percent > 0 {
+        Some(floor_percent.clamp(10, 50) as u8)
+    } else {
+        None
     };
-
+    let max_temp = if max_bat_temp_c > 0.0 && max_bat_temp_c.is_finite() {
+        Some(max_bat_temp_c)
+    } else {
+        None
+    };
     with_kernel(|km| {
-        let preset = match name.as_str() {
-            "extreme" => crate::kernel::touch::TouchPreset::extreme(),
-            "balanced" => crate::kernel::touch::TouchPreset::balanced(),
-            _ => {
-                log::warn!("Unknown touch preset '{}'", name);
-                return JNI_FALSE;
+        km.power.update_safety_config(floor, max_temp);
+        match km.power.tick_safety_monitor() {
+            Ok(tripped) => {
+                if tripped {
+                    JNI_TRUE
+                } else {
+                    JNI_FALSE
+                }
             }
-        };
-        match km.touch.apply_preset(preset) {
-            Ok(()) => JNI_TRUE,
             Err(e) => {
-                log::warn!("nativeSetTouchPreset failed (likely unprivileged app UID; use gamespace_cli over root): {}", e);
+                log::warn!("nativeTickSafetyMonitor error: {}", e);
                 JNI_FALSE
             }
         }
@@ -174,23 +113,46 @@ pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_native
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeGetStatusJson(
+pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_nativeReadTelemetry(
     env: JNIEnv,
     _class: JClass,
-) -> jstring {
-    let json = with_kernel(|km| {
-        let bat_temp = km.power.read_battery_temperature().unwrap_or(-1.0);
-        let soc_temp = km.read_max_soc_temp_c().unwrap_or(-1.0);
-        let cap = km.power.read_battery_capacity().map(|c| c as i32).unwrap_or(-1);
-        let charge_stop = km.power.is_suspended();
-        format!(
-            "{{\"batTempC\":{:.1},\"socTempC\":{:.1},\"batteryPct\":{},\"chargeStop\":{}}}",
-            bat_temp, soc_temp, cap, charge_stop
-        )
-    });
+    out_array: JLongArray,
+) -> jboolean {
+    let len = match env.get_array_length(&out_array) {
+        Ok(l) => l,
+        Err(_) => return JNI_FALSE,
+    };
+    if len < 12 {
+        return JNI_FALSE;
+    }
 
-    match env.new_string(json) {
-        Ok(s) => s.into_raw(),
-        Err(_) => std::ptr::null_mut(),
+    let snap = with_kernel(|km| km.read_telemetry_snapshot());
+    let buf: [jlong; 12] = [
+        snap.cpu_little_mhz.map(|v| v as jlong).unwrap_or(-1),
+        snap.cpu_big_mhz.map(|v| v as jlong).unwrap_or(-1),
+        snap.cpu_prime_mhz.map(|v| v as jlong).unwrap_or(-1),
+        snap.gpu_mhz.map(|v| v as jlong).unwrap_or(-1),
+        snap.gpu_load_pct.map(|v| v as jlong).unwrap_or(-1),
+        snap.soc_temp_c
+            .map(|t| (t * 1000.0).round() as jlong)
+            .unwrap_or(-1),
+        snap.bat_temp_c
+            .map(|t| (t * 10.0).round() as jlong)
+            .unwrap_or(-1),
+        snap.voltage_now_uv.map(|v| v as jlong).unwrap_or(-1),
+        snap.current_now_ua.unwrap_or(i64::MIN) as jlong,
+        snap.battery_pct.map(|v| v as jlong).unwrap_or(-1),
+        snap.charge_stop
+            .map(|b| if b { 1 } else { 0 })
+            .unwrap_or(-1),
+        snap.display_fps.map(|v| v as jlong).unwrap_or(-1),
+    ];
+
+    match env.set_long_array_region(&out_array, 0, &buf) {
+        Ok(()) => JNI_TRUE,
+        Err(e) => {
+            log::warn!("nativeReadTelemetry array copy error: {}", e);
+            JNI_FALSE
+        }
     }
 }

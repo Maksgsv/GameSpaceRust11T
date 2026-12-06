@@ -1,7 +1,6 @@
 use std::fmt;
 use std::io;
 
-/// Unified error type for hardware tuning, ioctl dispatch, snapshot recovery, and IPC.
 #[derive(Debug)]
 pub enum GameSpaceError {
     KernelIo(String, io::Error),
@@ -17,14 +16,22 @@ pub enum GameSpaceError {
 impl fmt::Display for GameSpaceError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            GameSpaceError::KernelIo(path, err) => write!(f, "Kernel I/O error at {}: {}", path, err),
+            GameSpaceError::KernelIo(path, err) => {
+                write!(f, "Kernel I/O error at {}: {}", path, err)
+            }
             GameSpaceError::NodeNotFound(path) => write!(f, "Kernel node not found: {}", path),
-            GameSpaceError::PermissionDenied(path) => write!(f, "Permission denied accessing: {}", path),
-            GameSpaceError::IoctlFailed(path, code) => write!(f, "ioctl failed on {} (errno {})", path, code),
+            GameSpaceError::PermissionDenied(path) => {
+                write!(f, "Permission denied accessing: {}", path)
+            }
+            GameSpaceError::IoctlFailed(path, code) => {
+                write!(f, "ioctl failed on {} (errno {})", path, code)
+            }
             GameSpaceError::Parse(msg) => write!(f, "Parse error: {}", msg),
             GameSpaceError::Serialization(err) => write!(f, "JSON error: {}", err),
             GameSpaceError::ExecutionFailed(msg) => write!(f, "Execution failed: {}", msg),
-            GameSpaceError::InvalidConfiguration(msg) => write!(f, "Invalid configuration: {}", msg),
+            GameSpaceError::InvalidConfiguration(msg) => {
+                write!(f, "Invalid configuration: {}", msg)
+            }
         }
     }
 }

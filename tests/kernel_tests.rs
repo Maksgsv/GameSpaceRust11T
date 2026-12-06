@@ -1,10 +1,14 @@
-use gamespace_agate::config::settings::{AppConfig, GameProfile};
-use gamespace_agate::detector::monitor::GameDetector;
 use gamespace_agate::guard::daemon::{GuardConfig, WatchdogDaemon};
+use gamespace_agate::kernel::display::{
+    parse_baseline_action, BaselineRestoreAction, DisplayController, UNSET_SENTINEL,
+};
 use gamespace_agate::kernel::fpsgo::{
     FPSGO_FORCE_OFF, FPSGO_FREE, STOCK_FBT_THRM_LIMIT_CPU, STOCK_GPU_BLOCK_BOOST,
 };
-use gamespace_agate::kernel::io::{parse_battery_temp_c, parse_thermal_zone_temp_c};
+use gamespace_agate::kernel::io::{
+    cmdline_matches_cli_subcommand, parse_battery_temp_c, parse_thermal_zone_temp_c,
+};
+use gamespace_agate::kernel::power::PowerController;
 use gamespace_agate::kernel::snapshot::KernelSnapshot;
 use gamespace_agate::kernel::thermal::{
     BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF, BYPASS_CLBCCT, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF,
@@ -14,7 +18,7 @@ use gamespace_agate::kernel::touch::{
     TouchPreset, IOCTL_GET_CUR_VALUE, IOCTL_RESET_MODE, IOCTL_SET_CUR_VALUE,
 };
 use gamespace_agate::kernel::uclamp::{STOCK_FG_MIN, STOCK_TOP_APP_MIN};
-use gamespace_agate::KernelManager;
+use gamespace_agate::{KernelManager, PerformanceLevel, TuningOptions};
 
 use std::fs;
 use std::path::PathBuf;
@@ -32,7 +36,6 @@ fn temp_test_dir(tag: &str) -> PathBuf {
 
 #[test]
 fn test_battery_temp_parsing_no_20c_bug() {
-    // Previously raw <= 200.0 returned raw unscaled (e.g. 195 -> 195.0C!).
     let cold = parse_battery_temp_c("195\n").unwrap();
     assert!((cold - 19.5).abs() < 0.01, "Expected 19.5C, got {}", cold);
 
@@ -54,11 +57,9 @@ fn test_soc_thermal_zone_millidegree_parsing() {
 
 #[test]
 fn test_kernel_c_parser_contracts() {
-    // mtk_cooler_bcct.c: clbcct uses -1 for unlimited
     assert_eq!(BYPASS_CLBCCT, "0 -1 -1 -1");
     assert_eq!(STOCK_CLBCCT, "0 1000 500 0");
 
-    // clabcct requires >= 6 integers
     for payload in [BYPASS_CLABCCT, STOCK_CLABCCT] {
         let tokens: Vec<i64> = payload
             .split_whitespace()
@@ -67,16 +68,17 @@ fn test_kernel_c_parser_contracts() {
         assert!(tokens.len() >= 6, "clabcct needs >= 6 ints");
     }
 
-    // clabcct_lcmoff requires >= 7 integers
     for payload in [BYPASS_CLABCCT_LCMOFF, STOCK_CLABCCT_LCMOFF] {
         let tokens: Vec<i64> = payload
             .split_whitespace()
-            .map(|t| t.parse::<i64>().expect("clabcct_lcmoff token must parse as i64"))
+            .map(|t| {
+                t.parse::<i64>()
+                    .expect("clabcct_lcmoff token must parse as i64")
+            })
             .collect();
         assert!(tokens.len() >= 7, "clabcct_lcmoff needs >= 7 ints");
     }
 
-    // thermal_aware.c: -1 disables CPU thermal limiting (0 enables it!)
     assert_eq!(STOCK_FBT_THRM_LIMIT_CPU, "-1");
     assert_eq!(STOCK_GPU_BLOCK_BOOST, "-1");
     assert_eq!(FPSGO_FORCE_OFF, "0");
@@ -84,10 +86,18 @@ fn test_kernel_c_parser_contracts() {
 }
 
 #[test]
-fn test_xiaomi_touch_ioctl_numbers_and_clamping() {
+fn test_panel_touch_ioctl_numbers_and_clamping() {
     assert_eq!(IOCTL_SET_CUR_VALUE, 0xC400_5400);
     assert_eq!(IOCTL_GET_CUR_VALUE, 0xC400_5401);
     assert_eq!(IOCTL_RESET_MODE, 0xC400_5406);
+
+    let def = TouchPreset::default();
+    assert_eq!(def.tap_sensitivity, 3);
+    assert_eq!(def.follow_response, 3);
+    assert_eq!(def.aim_sensitivity, 3);
+    assert_eq!(def.tap_stability, 3);
+    assert_eq!(def.edge_filter, 0);
+    assert_eq!(def.panel_orientation, 1);
 
     let over = TouchPreset {
         name: "Invalid".into(),
@@ -97,7 +107,7 @@ fn test_xiaomi_touch_ioctl_numbers_and_clamping() {
         aim_sensitivity: 10,
         tap_stability: 0,
         edge_filter: 99,
-        report_rate_boost: true,
+        panel_orientation: 99,
     }
     .clamped();
 
@@ -106,6 +116,7 @@ fn test_xiaomi_touch_ioctl_numbers_and_clamping() {
     assert_eq!(over.aim_sensitivity, 5);
     assert_eq!(over.tap_stability, 1);
     assert_eq!(over.edge_filter, 3);
+    assert_eq!(over.panel_orientation, 3);
 }
 
 #[test]
@@ -125,6 +136,10 @@ fn test_snapshot_roundtrip_and_emergency_script() {
     assert!(script_text.contains("48000 1000 3000 10000 3000 200"));
     assert!(script_text.contains("thrm_limit_cpu"));
     assert!(script_text.contains("settings delete system min_refresh_rate"));
+    assert!(script_text.contains("display_peak_rr.baseline:peak_refresh_rate"));
+    assert!(script_text.contains("display_user_rr.baseline:user_refresh_rate"));
+    assert!(script_text.contains("display_extreme_rr.baseline:extreme_refresh_rate"));
+    assert!(script_text.contains("__UNSET__"));
     assert!(script_text.contains("chmod 660"));
     assert!(script_text.contains("chown 1000:1000"));
 
@@ -132,39 +147,8 @@ fn test_snapshot_roundtrip_and_emergency_script() {
 }
 
 #[test]
-fn test_config_starts_empty_without_dummy_games() {
-    let cfg = AppConfig::new();
-    assert!(cfg.profiles.is_empty(), "Default config must not inject dummy games");
-    assert_eq!(cfg.battery_floor_percent, 20);
-
-    let dir = temp_test_dir("cfg");
-    let path = dir.join("config.json");
-    let mut saved = AppConfig::new();
-    saved.add_or_update_profile(GameProfile::default_for_package("com.example.game", "Example Game"));
-    saved.save(&path).unwrap();
-
-    let loaded = AppConfig::load_or_create(&path).unwrap();
-    assert_eq!(loaded.profiles.len(), 1);
-    let prof = loaded.profiles.get("com.example.game").unwrap();
-    assert!(prof.is_added_to_library);
-    assert!(prof.thermal_bypass_enabled);
-    assert!(prof.charge_stop_enabled);
-
-    let _ = fs::remove_dir_all(dir);
-}
-
-#[test]
-fn test_detector_transient_packages_and_watchdog_files() {
-    assert!(GameDetector::is_transient_package("com.agate.gamebooster"));
-    assert!(GameDetector::is_transient_package("com.android.systemui"));
-    assert!(!GameDetector::is_transient_package("com.example.game"));
-
+fn test_watchdog_files_and_clamping() {
     let dir = temp_test_dir("guard");
-    let km = KernelManager::with_state_dir(&dir);
-    let mut detector = GameDetector::new(AppConfig::new(), km);
-    // Transient package with no game leaves active_game = None
-    detector.on_window_state_changed("com.agate.gamebooster").unwrap();
-    assert!(detector.active_game.is_none());
 
     WatchdogDaemon::touch_heartbeat(&dir).unwrap();
     let hb = fs::read_to_string(WatchdogDaemon::heartbeat_path(&dir)).unwrap();
@@ -173,7 +157,6 @@ fn test_detector_transient_packages_and_watchdog_files() {
     WatchdogDaemon::request_stop(&dir).unwrap();
     assert!(WatchdogDaemon::stop_path(&dir).exists());
 
-    // Corrupted low thermal thresholds must be clamped to safe Dimensity 1200 operating floor
     let daemon = WatchdogDaemon::new(GuardConfig {
         battery_floor_percent: 20,
         max_battery_temp_c: 30.0,
@@ -184,4 +167,198 @@ fn test_detector_transient_packages_and_watchdog_files() {
     assert!((daemon.config().max_soc_temp_c - 78.0).abs() < 0.01);
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_apply_json_tuning_options_contract_and_safety_fields() {
+    let payload = r#"{
+        "level": "Extreme",
+        "thermal_bypass": true,
+        "fpsgo_off": true,
+        "charge_stop": true,
+        "touch_boost": true,
+        "touch_preset": {
+            "name": "Custom",
+            "game_mode": true,
+            "tap_sensitivity": 5,
+            "follow_response": 4,
+            "aim_sensitivity": 3,
+            "tap_stability": 2,
+            "edge_filter": 0,
+            "panel_orientation": 3
+        },
+        "target_refresh_rate": 120,
+        "battery_floor_percent": 30,
+        "max_battery_temp_c": 46.5
+    }"#;
+
+    let opts: TuningOptions = serde_json::from_str(payload).unwrap();
+    assert_eq!(opts.level, PerformanceLevel::Extreme);
+    assert!(opts.thermal_bypass);
+    assert!(opts.fpsgo_off);
+    assert!(opts.charge_stop);
+    assert!(opts.touch_boost);
+    assert_eq!(opts.target_refresh_rate, Some(120));
+    assert_eq!(opts.battery_floor_percent, Some(30));
+    assert!((opts.max_battery_temp_c.unwrap() - 46.5).abs() < 0.01);
+    assert_eq!(opts.touch_preset.name, "Custom");
+    assert_eq!(opts.touch_preset.aim_sensitivity, 3);
+    assert_eq!(opts.touch_preset.edge_filter, 0);
+    assert_eq!(opts.touch_preset.panel_orientation, 3);
+
+    let legacy_payload = r#"{
+        "level": "Balanced",
+        "thermal_bypass": false,
+        "fpsgo_off": true,
+        "charge_stop": false,
+        "touch_boost": false,
+        "touch_preset": {
+            "name": "Default",
+            "game_mode": false,
+            "tap_sensitivity": 3,
+            "follow_response": 3,
+            "aim_sensitivity": 3,
+            "tap_stability": 3,
+            "edge_filter": 0,
+            "panel_orientation": 1
+        },
+        "target_refresh_rate": null
+    }"#;
+    let legacy_opts: TuningOptions = serde_json::from_str(legacy_payload).unwrap();
+    assert_eq!(legacy_opts.battery_floor_percent, None);
+    assert_eq!(legacy_opts.max_battery_temp_c, None);
+}
+
+#[test]
+fn test_power_controller_safety_config_clamping_and_nan_guard() {
+    let mut power = PowerController::default();
+    assert_eq!(power.config().floor_percent, 20);
+    assert!((power.config().max_battery_temp_c - 48.0).abs() < 0.01);
+
+    power.update_safety_config(Some(35), Some(51.5));
+    assert_eq!(power.config().floor_percent, 35);
+    assert!((power.config().max_battery_temp_c - 51.5).abs() < 0.01);
+
+    power.update_safety_config(Some(2), Some(99.0));
+    assert_eq!(power.config().floor_percent, 10);
+    assert!((power.config().max_battery_temp_c - 55.0).abs() < 0.01);
+
+    power.update_safety_config(Some(95), Some(f32::NAN));
+    assert_eq!(power.config().floor_percent, 50);
+    assert!((power.config().max_battery_temp_c - 55.0).abs() < 0.01);
+}
+
+#[test]
+fn test_display_baseline_restore_actions() {
+    assert_eq!(
+        parse_baseline_action(None, None, false),
+        BaselineRestoreAction::NoOp
+    );
+    assert_eq!(
+        parse_baseline_action(Some(UNSET_SENTINEL), None, false),
+        BaselineRestoreAction::DeleteKey
+    );
+    assert_eq!(
+        parse_baseline_action(Some("60.0\n"), None, false),
+        BaselineRestoreAction::RestoreValue("60.0".to_string())
+    );
+    assert_eq!(
+        parse_baseline_action(Some("90"), None, true),
+        BaselineRestoreAction::RestoreValue("90".to_string())
+    );
+    assert_eq!(
+        parse_baseline_action(Some("90.5"), None, true),
+        BaselineRestoreAction::NoOp
+    );
+    assert_eq!(
+        parse_baseline_action(Some("1"), Some(&["0", "1"]), false),
+        BaselineRestoreAction::RestoreValue("1".to_string())
+    );
+    assert_eq!(
+        parse_baseline_action(Some("2"), Some(&["0", "1"]), false),
+        BaselineRestoreAction::NoOp
+    );
+    assert_eq!(
+        parse_baseline_action(Some("NaN"), None, false),
+        BaselineRestoreAction::NoOp
+    );
+}
+
+#[test]
+fn test_cmdline_matches_cli_subcommand_strict_argv() {
+    assert!(cmdline_matches_cli_subcommand(
+        b"/data/app/x/lib/arm64/libgamespace_cli.so\0uinput-daemon\x0010800\x0024000\0",
+        "uinput-daemon"
+    ));
+    assert!(cmdline_matches_cli_subcommand(
+        b"gamespace_cli\0uinput-daemon\0",
+        "uinput-daemon"
+    ));
+    assert!(!cmdline_matches_cli_subcommand(
+        b"/system/bin/sh\0-c\0echo uinput-daemon\0",
+        "uinput-daemon"
+    ));
+    assert!(!cmdline_matches_cli_subcommand(
+        b"/usr/bin/other\0uinput-daemon\0",
+        "uinput-daemon"
+    ));
+    assert!(!cmdline_matches_cli_subcommand(
+        b"/data/app/x/libgamespace_cli.so\0guard-daemon\0",
+        "uinput-daemon"
+    ));
+    assert!(!cmdline_matches_cli_subcommand(
+        b"/data/app/x/libgamespace_cli.so\0",
+        "uinput-daemon"
+    ));
+}
+
+#[test]
+fn test_guard_config_from_args_and_lazy_thermal_zones() {
+    let args = vec![
+        "1234".to_string(),
+        "25".to_string(),
+        "49.5".to_string(),
+        "88.0".to_string(),
+    ];
+    let cfg = GuardConfig::from_args(&args);
+    assert_eq!(cfg.app_pid, Some(1234));
+    assert_eq!(cfg.battery_floor_percent, 25);
+    assert!((cfg.max_battery_temp_c - 49.5).abs() < 0.01);
+    assert!((cfg.max_soc_temp_c - 88.0).abs() < 0.01);
+    assert_eq!(GuardConfig::default().heartbeat_timeout_secs, 25);
+
+    let dir = temp_test_dir("tz_cache");
+    let boot_id = KernelSnapshot::read_boot_id();
+    let dummy_cpu = dir.join("cpu_temp");
+    fs::write(&dummy_cpu, "41000\n").unwrap();
+    let payload = format!("{}\n{}\n\n", boot_id, dummy_cpu.to_string_lossy());
+    fs::write(dir.join("thermal_zones.cache"), payload).unwrap();
+
+    let mut km = KernelManager::with_state_dir(&dir);
+    assert!(
+        km.zones.cpu_zone_temp_path.is_none(),
+        "KernelManager::with_state_dir must stay lazy"
+    );
+    let temp = km.read_max_soc_temp_c();
+    assert!((temp.unwrap() - 41.0).abs() < 0.01);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_watchdog_nan_sanitization_and_refresh_rate_validation() {
+    let daemon = WatchdogDaemon::new(GuardConfig {
+        battery_floor_percent: 5,
+        max_battery_temp_c: f32::NAN,
+        max_soc_temp_c: f32::NAN,
+        heartbeat_timeout_secs: 0,
+        ..Default::default()
+    });
+    assert_eq!(daemon.config().battery_floor_percent, 10);
+    assert!((daemon.config().max_battery_temp_c - 48.0).abs() < 0.01);
+    assert!((daemon.config().max_soc_temp_c - 85.0).abs() < 0.01);
+    assert_eq!(daemon.config().heartbeat_timeout_secs, 10);
+
+    assert!(DisplayController::apply_refresh_rate(75).is_err());
+    assert!(DisplayController::apply_refresh_rate(0).is_err());
 }

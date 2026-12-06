@@ -5,19 +5,15 @@ import android.os.Process
 import android.util.Log
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.service.GameSpaceNative
+import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
-/**
- * Single root bridge delegating all Xiaomi 11T hardware tuning, /dev/xiaomi-touch ioctl dispatch,
- * baseline snapshots, and detached safety guard management to compiled Rust binaries
- * (/data/adb/agate/gamespace_cli and /data/adb/agate/gamespace_guard).
- */
 object RustEngineBridge {
 
     private const val TAG = "RustEngineBridge"
     const val AGATE_DIR = "/data/adb/agate"
-    const val CLI_BIN = "/data/adb/agate/gamespace_cli"
-    const val GUARD_BIN = "/data/adb/agate/gamespace_guard"
+    private const val CLI_LIB_NAME = "libgamespace_cli.so"
 
     @Volatile
     private var prepared: Boolean = false
@@ -29,115 +25,102 @@ object RustEngineBridge {
         cachedAppContext = context.applicationContext
     }
 
+    fun resolveCliPath(context: Context? = null): String? {
+        val ctx = (context ?: cachedAppContext)?.applicationContext ?: return null
+        val libDir = ctx.applicationInfo?.nativeLibraryDir ?: return null
+        val cliFile = File(libDir, CLI_LIB_NAME)
+        return if (cliFile.exists()) cliFile.absolutePath else null
+    }
+
     @Synchronized
     fun ensureBinariesReady(context: Context? = null): Boolean {
         val ctx = (context ?: cachedAppContext)?.applicationContext
         if (ctx != null) {
             cachedAppContext = ctx
-        } else {
-            if (prepared) return true
-            val onDisk = RootManager.executeAndGetOutput("[ -x \"$CLI_BIN\" ] && [ -x \"$GUARD_BIN\" ] && echo OK")
-                .firstOrNull()?.trim() == "OK"
-            if (onDisk) prepared = true
-            return onDisk
         }
-
-        val cliLen = assetSize(ctx, "gamespace_cli")
-        val guardLen = assetSize(ctx, "gamespace_guard")
-
-        if (prepared) {
-            val check = RootManager.executeAndGetOutput(
-                "[ -x \"$CLI_BIN\" ] && [ -x \"$GUARD_BIN\" ] && stat -c '%s' \"$CLI_BIN\" \"$GUARD_BIN\" 2>/dev/null"
-            )
-            if (check.size >= 2 &&
-                check[0].trim().toLongOrNull() == cliLen &&
-                check[1].trim().toLongOrNull() == guardLen
-            ) {
-                return true
+        val cliPath = resolveCliPath(ctx)
+        if (cliPath == null) {
+            if (ctx != null) {
+                Log.e(TAG, "Signed native CLI binary missing in nativeLibraryDir")
             }
+            return false
         }
+        if (prepared) return true
 
-        return try {
+        if (GameSpaceNative.isLoaded) {
             GameSpaceNative.nativeInit()
-            val stageCli = File(ctx.filesDir, ".stage_gamespace_cli")
-            val stageGuard = File(ctx.filesDir, ".stage_gamespace_guard")
-
-            copyAsset(ctx, "gamespace_cli", stageCli)
-            copyAsset(ctx, "gamespace_guard", stageGuard)
-
-            val ok = RootManager.execute(
-                "mkdir -p \"$AGATE_DIR\" && chmod 700 \"$AGATE_DIR\" && " +
-                    "cp \"${stageCli.absolutePath}\" \"$CLI_BIN\" && " +
-                    "cp \"${stageGuard.absolutePath}\" \"$GUARD_BIN\" && " +
-                    "chmod 700 \"$CLI_BIN\" \"$GUARD_BIN\" && " +
-                    "chown 0:0 \"$AGATE_DIR\" \"$CLI_BIN\" \"$GUARD_BIN\""
-            )
-            stageCli.delete()
-            stageGuard.delete()
-
-            prepared = ok
-            Log.i(TAG, "Installed Rust binaries into $AGATE_DIR: ok=$ok")
-            ok
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed staging Rust engine binaries", e)
-            false
         }
+
+        val ok = RootManager.execute(
+            "mkdir -p \"$AGATE_DIR\" && chmod 700 \"$AGATE_DIR\" && chown 0:0 \"$AGATE_DIR\" && " +
+                "rm -f \"$AGATE_DIR/gamespace_cli\" \"$AGATE_DIR/gamespace_guard\" 2>/dev/null || true"
+        )
+        prepared = ok
+        Log.i(TAG, "Using APK-signed native CLI binary at $cliPath (state dir ready=$ok)")
+        return ok
     }
 
-    @Synchronized
-    fun execCli(args: String, context: Context? = null): Boolean {
-        ensureBinariesReady(context)
-        return RootManager.execute("\"$CLI_BIN\" $args")
+    private fun buildCliCommand(cliPath: String, args: Array<out String>): String {
+        val quotedBin = RootManager.quoteShellArg(cliPath)
+        val quotedArgs = args.joinToString(" ") { RootManager.quoteShellArg(it) }
+        return if (quotedArgs.isEmpty()) quotedBin else "$quotedBin $quotedArgs"
     }
 
-    @Synchronized
-    fun execCliOutput(args: String, context: Context? = null): List<String> {
-        ensureBinariesReady(context)
-        return RootManager.executeAndGetOutput("\"$CLI_BIN\" $args")
+    fun execCliArgs(vararg args: String, context: Context? = null): Boolean {
+        if (!ensureBinariesReady(context)) return false
+        val cliPath = resolveCliPath(context) ?: return false
+        return RootManager.execute(buildCliCommand(cliPath, args))
+    }
+
+    fun execCliArgsOutput(vararg args: String, context: Context? = null): List<String> {
+        if (!ensureBinariesReady(context)) return emptyList()
+        val cliPath = resolveCliPath(context) ?: return emptyList()
+        return RootManager.executeAndGetOutput(buildCliCommand(cliPath, args))
+    }
+
+    fun execStatusJson(context: Context? = null): JSONObject? {
+        val raw = execCliArgsOutput("status", "--json", context = context).joinToString("").trim()
+        if (raw.isEmpty()) return null
+        return try {
+            JSONObject(raw)
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed parsing status JSON: ${e.message}")
+            null
+        }
     }
 
     @Synchronized
     fun startGuardDaemon(
         context: Context? = null,
+        appPid: Int = Process.myPid(),
         batteryFloorPercent: Int = 20,
         maxBatteryTempC: Float = 48.0f,
         maxSocTempC: Float = 85.0f
     ) {
-        ensureBinariesReady(context)
-        val pid = Process.myPid()
+        if (!ensureBinariesReady(context)) return
+        val cliPath = resolveCliPath(context) ?: return
+        val quotedBin = RootManager.quoteShellArg(cliPath)
+        val pid = if (appPid > 0) appPid else Process.myPid()
         val floor = batteryFloorPercent.coerceIn(10, 50)
-        val bat = maxBatteryTempC.coerceIn(45.0f, 55.0f)
-        val soc = maxSocTempC.coerceIn(78.0f, 95.0f)
-        execCli("guard heartbeat", context)
+        val bat = String.format(Locale.US, "%.1f", maxBatteryTempC.coerceIn(45.0f, 55.0f))
+        val soc = String.format(Locale.US, "%.1f", maxSocTempC.coerceIn(78.0f, 95.0f))
+        execCliArgs("guard", "heartbeat", context = context)
         RootManager.execute(
-            "pkill -f \"$GUARD_BIN\" >/dev/null 2>&1 || true; " +
+            "if [ -f \"$AGATE_DIR/guard.pid\" ]; then " +
+                "OLD_PID=\$(cat \"$AGATE_DIR/guard.pid\" 2>/dev/null); " +
+                "[ -n \"\$OLD_PID\" ] && kill -TERM \"\$OLD_PID\" 2>/dev/null || true; " +
+                "fi; " +
+                "pkill -f \"libgamespace_cli\\.so guard-daemon\" >/dev/null 2>&1 || true; " +
                 "rm -f \"$AGATE_DIR/guard.stop\"; " +
-                "setsid nohup \"$GUARD_BIN\" $pid $floor $bat $soc </dev/null >/dev/null 2>&1 &"
+                "setsid nohup $quotedBin guard-daemon $pid $floor $bat $soc </dev/null >/dev/null 2>&1 &"
         )
     }
 
     fun touchHeartbeat(context: Context? = null) {
-        if (!ensureBinariesReady(context)) return
-        RootManager.execute("\"$CLI_BIN\" guard heartbeat")
+        execCliArgs("guard", "heartbeat", context = context)
     }
 
     fun stopGuardDaemon() {
-        RootManager.execute("\"$CLI_BIN\" guard stop")
-    }
-
-    private fun assetSize(context: Context, name: String): Long {
-        return try {
-            context.assets.open(name).use { it.available().toLong() }
-        } catch (_: Exception) {
-            -1L
-        }
-    }
-
-    private fun copyAsset(context: Context, name: String, target: File) {
-        context.assets.open(name).use { input ->
-            target.outputStream().use { output ->
-                input.copyTo(output)
-            }
-        }
+        execCliArgs("guard", "stop")
     }
 }

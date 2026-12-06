@@ -6,16 +6,16 @@ use std::path::Path;
 
 use crate::error::{GameSpaceError, Result};
 
-/// Checks whether a sysfs/procfs/dev node exists.
 pub fn node_exists(path: &str) -> bool {
     Path::new(path).exists()
 }
 
-/// Reads and trims a kernel sysfs/procfs node cleanly.
 pub fn read_node(path: &str) -> Result<String> {
     match fs::read_to_string(path) {
         Ok(content) => Ok(content),
-        Err(e) if e.kind() == ErrorKind::NotFound => Err(GameSpaceError::NodeNotFound(path.to_string())),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            Err(GameSpaceError::NodeNotFound(path.to_string()))
+        }
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             Err(GameSpaceError::PermissionDenied(path.to_string()))
         }
@@ -23,7 +23,6 @@ pub fn read_node(path: &str) -> Result<String> {
     }
 }
 
-/// Writes a string to an existing kernel node, returning `Ok(false)` if the node does not exist.
 pub fn write_if_exists(path: &str, value: &str) -> Result<bool> {
     if !node_exists(path) {
         return Ok(false);
@@ -32,11 +31,12 @@ pub fn write_if_exists(path: &str, value: &str) -> Result<bool> {
     Ok(true)
 }
 
-/// Writes a string to a mandatory kernel node.
 pub fn write_node(path: &str, value: &str) -> Result<()> {
     match fs::write(path, value) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == ErrorKind::NotFound => Err(GameSpaceError::NodeNotFound(path.to_string())),
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            Err(GameSpaceError::NodeNotFound(path.to_string()))
+        }
         Err(e) if e.kind() == ErrorKind::PermissionDenied => {
             Err(GameSpaceError::PermissionDenied(path.to_string()))
         }
@@ -44,7 +44,6 @@ pub fn write_node(path: &str, value: &str) -> Result<()> {
     }
 }
 
-/// Sets POSIX file permissions and optional uid/gid ownership without invoking external tools.
 pub fn set_mode_and_owner(
     path: &str,
     mode: Option<u32>,
@@ -53,8 +52,9 @@ pub fn set_mode_and_owner(
 ) -> Result<()> {
     #[cfg(unix)]
     {
-        let c_path = CString::new(path)
-            .map_err(|_| GameSpaceError::InvalidConfiguration(format!("Invalid path NUL: {}", path)))?;
+        let c_path = CString::new(path).map_err(|_| {
+            GameSpaceError::InvalidConfiguration(format!("Invalid path NUL: {}", path))
+        })?;
 
         if let (Some(u), Some(g)) = (uid, gid) {
             let rc = unsafe { libc::chown(c_path.as_ptr(), u as libc::uid_t, g as libc::gid_t) };
@@ -82,7 +82,6 @@ pub fn set_mode_and_owner(
     }
 }
 
-/// Checks if a PID is still alive in the kernel process table (`kill(pid, 0)`).
 pub fn is_pid_alive(pid: i32) -> bool {
     if pid <= 1 {
         return false;
@@ -105,7 +104,6 @@ pub fn is_pid_alive(pid: i32) -> bool {
     }
 }
 
-/// Sends a POSIX signal (`SIGSTOP`, `SIGCONT`, etc.) to all processes matching `target_name` via `/proc`.
 pub fn signal_processes_by_name(target_name: &str, signal: i32) -> usize {
     #[cfg(unix)]
     {
@@ -170,11 +168,61 @@ pub fn signal_processes_by_name(target_name: &str, signal: i32) -> usize {
     }
 }
 
-/// Parses thermal zone raw temperature into Celsius.
-/// MediaTek thermal zones (`mtktscpu`, `mtktsAP`) report millidegrees (`39100`),
-/// while some sensors or battery gauges report decidegrees (`330`).
-/// Any value `> 1000.0` is millidegrees; values in `100.0..=1000.0` are decidegrees (impossible
-/// for >100C SoC/battery to be mistaken for 100.0C decidegree unless literally 1000, wait: 100.0C = 100000 mC!).
+pub fn cmdline_matches_cli_subcommand(cmdline_bytes: &[u8], subcommand: &str) -> bool {
+    let mut parts = cmdline_bytes.split(|&b| b == 0).filter(|p| !p.is_empty());
+    let Some(argv0) = parts.next() else {
+        return false;
+    };
+    let Some(argv1) = parts.next() else {
+        return false;
+    };
+    let argv0_str = String::from_utf8_lossy(argv0);
+    let bin_name = Path::new(argv0_str.as_ref())
+        .file_name()
+        .and_then(|s| s.to_str());
+    matches!(bin_name, Some("libgamespace_cli.so" | "gamespace_cli"))
+        && argv1 == subcommand.as_bytes()
+}
+
+pub fn signal_cli_subcommand(subcommand: &str, signal: i32) -> usize {
+    #[cfg(unix)]
+    {
+        let self_pid = std::process::id() as i32;
+        let mut signaled = 0usize;
+        let Ok(entries) = fs::read_dir("/proc") else {
+            return 0;
+        };
+
+        for entry in entries.flatten() {
+            let fname = entry.file_name();
+            let Some(pid_str) = fname.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<i32>() else {
+                continue;
+            };
+            if pid <= 1 || pid == self_pid {
+                continue;
+            }
+            let cmd_path = format!("/proc/{}/cmdline", pid);
+            if let Ok(bytes) = fs::read(&cmd_path) {
+                if cmdline_matches_cli_subcommand(&bytes, subcommand) {
+                    let rc = unsafe { libc::kill(pid as libc::pid_t, signal as libc::c_int) };
+                    if rc == 0 {
+                        signaled += 1;
+                    }
+                }
+            }
+        }
+        signaled
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (subcommand, signal);
+        0
+    }
+}
+
 pub fn parse_thermal_zone_temp_c(raw_str: &str) -> Result<f32> {
     let raw = raw_str
         .trim()
@@ -189,8 +237,6 @@ pub fn parse_thermal_zone_temp_c(raw_str: &str) -> Result<f32> {
     }
 }
 
-/// Parses `/sys/class/power_supply/battery/temp`, which Android/Linux power_supply always
-/// reports in tenths of a degree Celsius (`330` -> `33.0°C`, `195` -> `19.5°C`).
 pub fn parse_battery_temp_c(raw_str: &str) -> Result<f32> {
     let raw = raw_str
         .trim()
@@ -199,7 +245,6 @@ pub fn parse_battery_temp_c(raw_str: &str) -> Result<f32> {
     Ok(raw / 10.0)
 }
 
-/// Cached thermal sysfs node paths resolved once from `/sys/class/thermal/thermal_zone*`.
 #[derive(Debug, Clone, Default)]
 pub struct ThermalZones {
     pub cpu_zone_temp_path: Option<String>,
@@ -207,7 +252,50 @@ pub struct ThermalZones {
 }
 
 impl ThermalZones {
-    /// Scans `/sys/class/thermal/thermal_zone*` once and caches `mtktscpu` and `mtktsAP` paths.
+
+    pub fn load_cached_or_discover(state_dir: &Path) -> Self {
+        let cache_path = state_dir.join("thermal_zones.cache");
+        let boot_id = crate::kernel::snapshot::KernelSnapshot::read_boot_id();
+
+        if let Ok(raw) = fs::read_to_string(&cache_path) {
+            let mut lines = raw.lines();
+            if lines.next().map(|s| s.trim()) == Some(boot_id.as_str()) {
+                let cpu = lines
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && Path::new(s).exists())
+                    .map(str::to_string);
+                let ap = lines
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && Path::new(s).exists())
+                    .map(str::to_string);
+                if cpu.is_some() || ap.is_some() {
+                    return Self {
+                        cpu_zone_temp_path: cpu,
+                        ap_zone_temp_path: ap,
+                    };
+                }
+            }
+        }
+
+        let discovered = Self::discover();
+        if (discovered.cpu_zone_temp_path.is_some() || discovered.ap_zone_temp_path.is_some())
+            && crate::kernel::snapshot::KernelSnapshot::ensure_secure_dir(state_dir).is_ok()
+        {
+            let payload = format!(
+                "{}\n{}\n{}\n",
+                boot_id,
+                discovered.cpu_zone_temp_path.as_deref().unwrap_or(""),
+                discovered.ap_zone_temp_path.as_deref().unwrap_or("")
+            );
+            if fs::write(&cache_path, payload).is_ok() {
+                let _ = set_mode_and_owner(&cache_path.to_string_lossy(), Some(0o600), None, None);
+            }
+        }
+        discovered
+    }
+
     pub fn discover() -> Self {
         let mut zones = Self::default();
         let Ok(entries) = fs::read_dir("/sys/class/thermal") else {
@@ -237,7 +325,6 @@ impl ThermalZones {
         zones
     }
 
-    /// Reads the maximum SoC temperature in Celsius across cached `mtktscpu` and `mtktsAP` zones.
     pub fn max_soc_temp_c(&self) -> Option<f32> {
         let mut max_temp: Option<f32> = None;
         for path in [&self.cpu_zone_temp_path, &self.ap_zone_temp_path]

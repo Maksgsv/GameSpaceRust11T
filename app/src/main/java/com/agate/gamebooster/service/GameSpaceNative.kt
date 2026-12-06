@@ -2,9 +2,6 @@ package com.agate.gamebooster.service
 
 import android.util.Log
 
-/**
- * JNI interface into libgamespace_agate.so (100% Rust core library).
- */
 object GameSpaceNative {
     private const val TAG = "GameSpaceNative"
 
@@ -26,15 +23,6 @@ object GameSpaceNative {
     external fun nativeInit(): Boolean
 
     @JvmStatic
-    external fun nativeApplyExtreme(): Boolean
-
-    @JvmStatic
-    external fun nativeApplyBalanced(): Boolean
-
-    @JvmStatic
-    external fun nativeRestoreDefault(): Boolean
-
-    @JvmStatic
     external fun nativeReadBatteryTemp(): Float
 
     @JvmStatic
@@ -44,11 +32,8 @@ object GameSpaceNative {
     external fun nativeReadBatteryCapacity(): Int
 
     @JvmStatic
-    external fun nativeTickSafetyMonitor(): Boolean
+    external fun nativeTickSafetyMonitor(floorPercent: Int, maxBatTempC: Float): Boolean
 
     @JvmStatic
-    external fun nativeSetTouchPreset(presetName: String): Boolean
-
-    @JvmStatic
-    external fun nativeGetStatusJson(): String
+    external fun nativeReadTelemetry(outArray: LongArray): Boolean
 }

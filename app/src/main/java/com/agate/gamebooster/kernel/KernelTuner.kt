@@ -5,18 +5,13 @@ import android.util.Log
 import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.service.GameDetectorService
-import com.agate.gamebooster.service.GameSpaceNative
+import org.json.JSONObject
 
-/**
- * Orchestrates Xiaomi 11T kernel tuning sessions through the 100% Rust engine
- * (/data/adb/agate/gamespace_cli + gamespace_guard + libgamespace_agate.so).
- */
 class KernelTuner {
 
     val cpuPpm = CpuPpmController()
-    val fpsgo = FpsgoController()
     val thermal = ThermalController()
-    val touch = XiaomiTouchController()
+    val touch = PanelTouchController()
     val power = PowerController()
 
     companion object {
@@ -39,22 +34,31 @@ class KernelTuner {
     fun setDisplayRefreshRate(hz: Int, context: Context? = null) {
         val ctx = getValidContext(context)
         if (hz > 0) {
-            RustEngineBridge.execCli("refresh $hz", ctx)
+            RustEngineBridge.execCliArgs("refresh", hz.toString(), context = ctx)
         } else {
-            RustEngineBridge.execCli("refresh restore", ctx)
+            RustEngineBridge.execCliArgs("refresh", "restore", context = ctx)
         }
     }
 
     fun reconcileStartupState(context: Context) {
         setAppContext(context)
-        if (GameDetectorService.activeGamePackage != null) {
-            Log.i(TAG, "Game session currently active (${GameDetectorService.activeGamePackage}); skipping startup reconcile.")
+        val activeGame = GameDetectorService.activeGamePackage
+        val pendingLaunch = GameDetectorService.pendingManualLaunchPackage
+        if (activeGame != null || pendingLaunch != null) {
+            Log.i(
+                TAG,
+                "Game session active or launching (active=$activeGame, pending=$pendingLaunch); skipping startup reconcile."
+            )
             return
         }
 
-        val activeArg = if (GameDetectorService.activeGamePackage != null) "1" else "0"
-        val out = RustEngineBridge.execCliOutput("reconcile $activeArg", context).joinToString("")
-        if (out.contains("\"reverted\":true")) {
+        val out = RustEngineBridge.execCliArgsOutput("reconcile", "0", context = context).joinToString("").trim()
+        val reverted = try {
+            out.isNotEmpty() && JSONObject(out).optBoolean("reverted", false)
+        } catch (_: Exception) {
+            false
+        }
+        if (reverted) {
             GameConfigManager.setTelemetryShieldEnabled(context, false)
             Log.w(TAG, "Reconciled prior dirty state back to stock defaults via Rust engine")
         } else {
@@ -63,64 +67,79 @@ class KernelTuner {
     }
 
     fun applyExtremeMode(
-        gamePid: Int = 0,
         enableCpuLock: Boolean = true,
-        touchProfile: TouchProfile = TouchProfile.PRESET_FPS_EXTREME,
+        touchProfile: TouchProfile = TouchProfile.defaultProfile(),
         enableBypassCharging: Boolean = true,
         enableGyroLock: Boolean = true,
         enableThermalBypass: Boolean = true,
         enableFpsgoBypass: Boolean = true,
         perfLevel: String = if (enableCpuLock) "extreme" else "balanced",
         refreshRate: Int = 120,
-        context: Context? = null,
-        gamePackage: String? = null
+        context: Context? = null
     ) {
-        val _unused = (gamePid to gamePackage)
         val ctx = getValidContext(context)
         if (ctx != null) {
             setAppContext(ctx)
             KernelSnapshotManager.markTuningApplied(ctx)
         }
 
-        val effectiveLevel = when (perfLevel.lowercase()) {
-            "extreme" -> if (enableCpuLock) "extreme" else "balanced"
-            "powersave", "battery_saver" -> "powersave"
-            else -> "balanced"
+        val rustLevel = when (perfLevel.lowercase()) {
+            "extreme" -> if (enableCpuLock) "Extreme" else "Balanced"
+            "powersave", "battery_saver" -> "BatterySaver"
+            else -> "Balanced"
         }
 
-        val thermFlag = if (enableThermalBypass && effectiveLevel != "powersave") 1 else 0
-        val fpsgoFlag = if (enableFpsgoBypass && effectiveLevel == "extreme") 1 else 0
-        val chargeFlag = if (enableBypassCharging) 1 else 0
-        val touchFlag = 1
-        val hzArg = if (refreshRate > 0) refreshRate else 120
+        val isBatterySaver = (rustLevel == "BatterySaver")
+        val effTouch = touchProfile.effective()
+        val panelOrientation = PanelTouchController.resolvePanelOrientation(ctx)
+        val batteryFloor = ctx?.let { GameConfigManager.getBatteryProtectionFloor(it) } ?: 20
+        val maxBatTempC = ctx?.let { GameConfigManager.getThermalThresholdBattery(it) / 10.0f } ?: 48.0f
 
-        // Single atomic Rust CLI call handles snapshot -> uclamp -> PPM -> FPSGO -> thermal -> charge-stop -> refresh
-        RustEngineBridge.execCli(
-            "apply $effectiveLevel $thermFlag $fpsgoFlag $chargeFlag $touchFlag $hzArg",
-            ctx
-        )
+        val touchPresetJson = JSONObject().apply {
+            put("name", effTouch.modeLabel)
+            put("game_mode", effTouch.gameMode != 0)
+            put("tap_sensitivity", effTouch.tapSensitivity)
+            put("follow_response", effTouch.followPerformance)
+            put("aim_sensitivity", effTouch.aimSensitivity)
+            put("tap_stability", effTouch.tapStability)
+            put("edge_filter", effTouch.edgeFilter)
+            put("panel_orientation", panelOrientation)
+        }
 
-        // Apply exact custom touch profile sliders via /dev/xiaomi-touch ioctl in Rust
-        touch.applyTouchProfile(touchProfile, ctx)
+        val tuningJson = JSONObject().apply {
+            put("level", rustLevel)
+            put("thermal_bypass", enableThermalBypass && !isBatterySaver)
+            put("fpsgo_off", enableFpsgoBypass && !isBatterySaver)
+            put("charge_stop", enableBypassCharging && !isBatterySaver)
+            put("touch_boost", !isBatterySaver)
+            put("touch_preset", touchPresetJson)
+            put("target_refresh_rate", if (refreshRate > 0) refreshRate else 120)
+            put("battery_floor_percent", batteryFloor)
+            put("max_battery_temp_c", maxBatTempC.toDouble())
+        }
 
-        if (enableGyroLock && ctx != null) {
+        RustEngineBridge.execCliArgs("apply-json", tuningJson.toString(), context = ctx)
+
+        if (enableGyroLock && !isBatterySaver && ctx != null) {
             GyroBoostController.startGameSession(ctx)
         } else {
             GyroBoostController.stopGameSession()
         }
-
-        if (GameSpaceNative.isLoaded) {
-            Log.d(TAG, "Rust native telemetry status: ${GameSpaceNative.nativeGetStatusJson()}")
-        }
     }
 
-    fun restoreDefaultMode(context: Context? = null) {
+    fun restoreDefaultMode(context: Context? = null): Boolean {
         val ctx = getValidContext(context)
         GyroBoostController.stopGameSession()
-        RustEngineBridge.stopGuardDaemon()
-        RustEngineBridge.execCli("restore", ctx)
-        if (ctx != null) {
+        val restored = if (ctx != null) {
             KernelSnapshotManager.restoreAllToStock(ctx)
+        } else {
+            RustEngineBridge.execCliArgs("restore")
         }
+        if (restored) {
+            RustEngineBridge.stopGuardDaemon()
+        } else {
+            Log.w(TAG, "Stock restore failed; keeping guard daemon armed for safety fallback")
+        }
+        return restored
     }
 }

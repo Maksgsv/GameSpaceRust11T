@@ -13,13 +13,10 @@ pub const FBT_ULTRA_RESCUE: &str = "/sys/kernel/fpsgo/fbt/ultra_rescue";
 pub const GBE_ENABLE1: &str = "/sys/kernel/gbe/gbe_enable1";
 pub const GBE_ENABLE2: &str = "/sys/kernel/gbe/gbe_enable2";
 
-// force_onoff store integer contract verified live on Xiaomi 11T (agate):
-// 0 = force off (fpsgo_enable=0), 1 = force on, 2 = free (stock dynamic)
 pub const FPSGO_FORCE_OFF: &str = "0";
 pub const FPSGO_FORCE_ON: &str = "1";
 pub const FPSGO_FREE: &str = "2";
 
-// Verified stock values from Xiaomi 11T (agate) clean boot
 pub const STOCK_FPSGO_ENABLE: &str = "1";
 pub const STOCK_FPSGO_FORCE_ONOFF: &str = FPSGO_FREE;
 pub const STOCK_GPU_BLOCK_BOOST: &str = "-1";
@@ -34,15 +31,13 @@ pub const STOCK_GBE_ENABLE: &str = "0";
 pub struct FpsgoController;
 
 impl FpsgoController {
-    /// Checks whether FPSGO engine is currently disabled (`fpsgo_enable == 0`).
+
     pub fn is_throttling_disabled() -> bool {
         read_node(FPSGO_ENABLE)
             .map(|v| v.trim() == "0")
             .unwrap_or(false)
     }
 
-    /// Disables FPSGO/FBT frame-cap throttling while keeping `thrm_limit_cpu = -1` and
-    /// `gpu_block_boost = -1` (note: in thermal_aware.c, any value != -1 enables CPU thermal limiting!).
     pub fn disable_throttling() -> Result<()> {
         write_if_exists(FPSGO_FORCE_ONOFF, &format!("{}\n", FPSGO_FORCE_OFF))?;
         write_if_exists(FPSGO_ENABLE, "0\n")?;
@@ -59,7 +54,6 @@ impl FpsgoController {
         Ok(())
     }
 
-    /// Enables balanced GBE + FPSGO dynamic boost without forcing FPSGO completely off.
     pub fn apply_balanced() -> Result<()> {
         write_if_exists(FPSGO_FORCE_ONOFF, &format!("{}\n", FPSGO_FORCE_ON))?;
         write_if_exists(FPSGO_ENABLE, "1\n")?;
@@ -72,7 +66,6 @@ impl FpsgoController {
         Ok(())
     }
 
-    /// Best-effort restoration of stock FPSGO/FSTB/FBT/GBE defaults.
     pub fn restore_defaults() -> Result<()> {
         let writes = [
             (FPSGO_FORCE_ONOFF, STOCK_FPSGO_FORCE_ONOFF),

@@ -1,4 +1,3 @@
 <resources>
     <string name="app_name">Game Space</string>
-    <string name="accessibility_desc">Automatic foreground game detection to apply performance locks and touch response profiles.</string>
 </resources>

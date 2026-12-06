@@ -19,9 +19,21 @@ Watches processor and battery temperatures in the background. If either reaches 
 ### Automatic Game Detection
 Starts performance tuning as soon as you open a game from your library. When you leave the game, it waits a short moment in case you just checked a message, then restores your phone back to normal everyday settings to save battery.
 
-### In-Game Floating Panel
-Adds a small edge handle inside your games that slides out a control panel showing live temperature, battery level, frame pacing, quick shortcuts, and performance mode switches without leaving your match.
+### In-Game Floating Panel & Virtual Button Mapping
+Adds a compact edge handle inside your games that slides out a dual-panel HUD showing live temperature, battery level, frame pacing, quick shortcuts, performance mode switches, Touch Tuning sliders, and multi-profile virtual Button Mapping with a kernel-level `uinput` multi-touch multiplexer and text-based Macro editor.
 
 ## Requirements
 
-This app is made specifically for the Xiaomi 11T (agate) with root access enabled through Magisk or KernelSU, along with Accessibility and Display Over Other Apps permissions so it can detect games and show the in-game panel.
+This app is made specifically for the Xiaomi 11T (`agate`) with root access enabled through Magisk or KernelSU, along with **Usage Access** (`PACKAGE_USAGE_STATS`) and **Display Over Other Apps** (`SYSTEM_ALERT_WINDOW`) permissions so it can detect game sessions and show the in-game overlay without an Accessibility Service.
+
+## Build From Source
+
+1. Build the Rust JNI library and CLI/uinput daemon for ARM64 Android:
+   ```sh
+   cargo build --release --target aarch64-linux-android --lib --bin gamespace_cli
+   ```
+2. Copy `target/aarch64-linux-android/release/libgamespace_agate.so` and `target/aarch64-linux-android/release/gamespace_cli` (as `libgamespace_cli.so`) into `app/src/main/jniLibs/arm64-v8a/`.
+3. Build the Android release APK:
+   ```sh
+   ./gradlew assembleRelease
+   ```

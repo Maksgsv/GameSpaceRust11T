@@ -13,11 +13,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/**
- * Hardware & System Utility Controller for the In-Game Floating Sidebar Right Panel.
- * Handles display brightness, media volume, mute toggle, Do Not Disturb (DND),
- * clean screenshots, root MP4 screen recording, and AOSP freeform floating window launch.
- */
 object SidebarToolsController {
 
     private const val TAG = "SidebarToolsController"
@@ -145,13 +140,11 @@ object SidebarToolsController {
         RootManager.execute(cmd)
     }
 
-    /**
-     * Captures a clean PNG screenshot after the sidebar has dismissed and notifies MediaStore.
-     */
     fun captureCleanScreenshot(context: Context): String? {
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val filePath = "$SCREENSHOT_DIR/GameSpace_$timestamp.png"
-        val cmd = "mkdir -p $SCREENSHOT_DIR && screencap -p \"$filePath\" && ls -s \"$filePath\""
+        val quotedPath = RootManager.quoteShellArg(filePath)
+        val cmd = "mkdir -p $SCREENSHOT_DIR && screencap -p $quotedPath && ls -s $quotedPath"
         val out = RootManager.executeAndGetOutput(cmd)
         val success = out.any { it.contains("GameSpace_$timestamp.png") }
         if (success) {
@@ -177,23 +170,31 @@ object SidebarToolsController {
         return out.firstOrNull()?.trim()?.isNotEmpty() == true
     }
 
-    /**
-     * Starts a high-bitrate MP4 screen recording via root screenrecord in the background.
-     */
-    fun startScreenRecord(): String {
-        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+    fun startScreenRecord(): String? {
+        if (_isRecording.value || checkScreenRecordRunning()) {
+            _isRecording.value = true
+            return activeRecordingPath
+        }
+        val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val filePath = "$RECORDING_DIR/GameSpace_$timestamp.mp4"
-        activeRecordingPath = filePath
-        val cmd = "mkdir -p $RECORDING_DIR && (screenrecord --bit-rate 12000000 \"$filePath\" >/dev/null 2>&1 &)"
+        val quotedPath = RootManager.quoteShellArg(filePath)
+        val cmd = "mkdir -p $RECORDING_DIR && (screenrecord --bit-rate 12000000 $quotedPath >/dev/null 2>&1 &)"
         RootManager.execute(cmd)
-        _isRecording.value = true
-        Log.i(TAG, "Screen recording started: $filePath")
-        return filePath
+        try {
+            Thread.sleep(150L)
+        } catch (_: InterruptedException) {}
+        val started = checkScreenRecordRunning()
+        _isRecording.value = started
+        if (started) {
+            activeRecordingPath = filePath
+            Log.i(TAG, "Screen recording started: $filePath")
+            return filePath
+        }
+        activeRecordingPath = null
+        Log.w(TAG, "Screen recording failed to start")
+        return null
     }
 
-    /**
-     * Cleanly finalizes an active screenrecord process via SIGINT and notifies MediaStore.
-     */
     fun stopScreenRecord(context: Context): String? {
         RootManager.execute("pkill -2 screenrecord 2>/dev/null; sleep 0.4")
         _isRecording.value = false
@@ -215,10 +216,6 @@ object SidebarToolsController {
         return savedPath
     }
 
-    /**
-     * Launches an installed application in AOSP Freeform Floating Window mode (--windowingMode 5)
-     * with automatic fallback to standard activity launch.
-     */
     fun launchFloatingApp(context: Context, packageName: String): Boolean {
         val pm = context.applicationContext.packageManager
         val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
@@ -226,10 +223,11 @@ object SidebarToolsController {
 
         if (component != null) {
             val compFlat = component.flattenToShortString()
+            val quotedComp = RootManager.quoteShellArg(compFlat)
             val cmd = """
-                settings put global enable_freeform_support 1 2>/dev/null
-                settings put global force_resizable_activities 1 2>/dev/null
-                am start --windowingMode 5 -n "$compFlat"
+                [ "${'$'}(settings get global enable_freeform_support 2>/dev/null)" = "1" ] || settings put global enable_freeform_support 1 2>/dev/null
+                [ "${'$'}(settings get global force_resizable_activities 2>/dev/null)" = "1" ] || settings put global force_resizable_activities 1 2>/dev/null
+                am start --windowingMode 5 -n $quotedComp
             """.trimIndent()
             val out = RootManager.executeAndGetOutput(cmd)
             val failed = out.any { it.startsWith("Error:") }

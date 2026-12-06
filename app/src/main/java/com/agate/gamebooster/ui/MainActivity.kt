@@ -1,6 +1,7 @@
 package com.agate.gamebooster.ui
 
 import android.content.pm.ActivityInfo
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
@@ -13,27 +14,30 @@ import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.lifecycleScope
 import com.agate.gamebooster.kernel.KernelTuner
-import com.agate.gamebooster.root.AccessibilityHelper
+import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
+import com.agate.gamebooster.root.UsageMonitorHelper
+import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.screens.DashboardScreen
-import com.agate.gamebooster.ui.theme.AospBg
 import com.agate.gamebooster.ui.theme.GameBoosterTheme
 import com.agate.gamebooster.ui.theme.ThemeManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    private var hasReconciledStartup = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        // Lock display orientation to horizontal / landscape only
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
 
-        // Initialize root access on launch and ensure clean baseline snapshot
-        RootManager.init()
-        com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(this)
-        KernelTuner().reconcileStartupState(this)
+        val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        RootManager.init(isDebuggable)
         ThemeManager.init(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -47,7 +51,7 @@ class MainActivity : ComponentActivity() {
             GameBoosterTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = AospBg
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.background
                 ) {
                     DashboardScreen()
                 }
@@ -74,7 +78,29 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         applyFullscreenMode()
         if (RootManager.isRootGranted()) {
-            AccessibilityHelper.installAndStartWatchdog()
+            onRootAvailable()
+        } else {
+            RootManager.requestRootAsync { granted ->
+                if (granted) {
+                    onRootAvailable()
+                } else if (GameConfigManager.isAutoDetectEnabled(this@MainActivity)) {
+                    GameDetectorService.startMonitoring(this@MainActivity)
+                }
+            }
+        }
+    }
+
+    private fun onRootAvailable() {
+        val shouldReconcile = !hasReconciledStartup
+        hasReconciledStartup = true
+        lifecycleScope.launch(Dispatchers.IO) {
+            UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = applicationContext)
+            if (shouldReconcile) {
+                KernelTuner().reconcileStartupState(applicationContext)
+            }
+        }
+        if (GameConfigManager.isAutoDetectEnabled(this) && !GameDetectorService.isRunning) {
+            GameDetectorService.startMonitoring(this)
         }
     }
 }

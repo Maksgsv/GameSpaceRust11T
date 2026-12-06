@@ -1,0 +1,74 @@
+package com.agate.gamebooster.mapping
+
+import android.view.Surface
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class UinputCoordMappingTest {
+
+    @Test
+    fun mapsPortraitAndLandscapeRotationsAccurately() {
+        val (p0x, p0y) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = 540f,
+            screenY = 1200f,
+            screenW = 1080,
+            screenH = 2400,
+            displayRotation = Surface.ROTATION_0,
+            panelW = 10800,
+            panelH = 24000
+        )
+        assertEquals(5400, p0x)
+        assertEquals(12000, p0y)
+
+        val (r90x, r90y) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = 0f,
+            screenY = 0f,
+            screenW = 2400,
+            screenH = 1080,
+            displayRotation = Surface.ROTATION_90,
+            panelW = 10800,
+            panelH = 24000
+        )
+        assertEquals(10799, r90x)
+        assertEquals(0, r90y)
+
+        val (r270x, r270y) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = 0f,
+            screenY = 0f,
+            screenW = 2400,
+            screenH = 1080,
+            displayRotation = Surface.ROTATION_270,
+            panelW = 10800,
+            panelH = 24000
+        )
+        assertEquals(0, r270x)
+        assertEquals(23999, r270y)
+
+        val (r180x, r180y) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = 0f,
+            screenY = 0f,
+            screenW = 1080,
+            screenH = 2400,
+            displayRotation = Surface.ROTATION_180,
+            panelW = 10800,
+            panelH = 24000
+        )
+        assertEquals(10799, r180x)
+        assertEquals(23999, r180y)
+    }
+
+    @Test
+    fun clampsOutOfBoundsCoordinates() {
+        val (rx, ry) = UinputTouchInjector.screenToRawPanelCoords(
+            screenX = 99999f,
+            screenY = -100f,
+            screenW = 1080,
+            screenH = 2400,
+            displayRotation = Surface.ROTATION_0,
+            panelW = 10800,
+            panelH = 24000
+        )
+        assertEquals(10799, rx)
+        assertEquals(0, ry)
+    }
+}
