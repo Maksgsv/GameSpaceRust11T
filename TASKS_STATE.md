@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1–3 selesai 18/18 [DONE]; waktu `03:10 WIB < 05:00 WIB`, siap handoff untuk Wave 4)
+- **Status Sesi:** `IN_PROGRESS` (Wave 4 — `N-19` s.d. `N-24`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `808bc77 fix(nightly): fix UsageMonitorHelper retry debounce and cap MacroScriptParser bounds`
+- **Commit Terakhir:** `3058c8a chore(nightly): record wave 3 verification summary`
 
 ---
 
@@ -201,6 +201,62 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): fix UsageMonitorHelper retry debounce and cap MacroScriptParser bounds` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
+### Wave 4 (Antrean Aktif)
+
+### [TODO] N-19 — Harden Rust WatchdogDaemon heartbeat/PID safety, CLI restore snapshot ordering & TouchController snapshot retention
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management
+- **Stack:** Rust
+- **Target File:** `src/guard/daemon.rs`, `src/bin/cli.rs`, `src/kernel/touch.rs`, `src/kernel/mod.rs`, `tests/kernel_tests.rs`
+- **Temuan & Rencana Perbaikan:** `WatchdogDaemon::new` tidak menyaring `app_pid <= 1`, `run()` menyisakan `guard.heartbeat` saat keluar bersih via `guard.stop`, dan `heartbeat_age_secs` dapat langsung men-trip bila ada heartbeat sesi lama (`last_beat < started_mono`). Selain itu subcommand `restore` pada `fpsgo`/`ppm`/`uclamp` di `cli.rs` memanggil `ensure_snapshot()` sebelum restore, `uinput-daemon` menerima dimensi `<= 0`, `TouchController::restore_stock()` menghapus `touch_snapshot.json` meski ioctl gagal, dan `KernelManager::with_state_dir()` tidak meneruskan `state_dir` ke `TouchController`. Perbaiki seluruh guard & tambah test di `tests/kernel_tests.rs`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-20 — Enforce fail-closed charge-stop safety in PowerController & verify guard PID before root kill in RustEngineBridge
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/PowerController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/RustEngineBridge.kt`, `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `PowerController.checkAndEnforceFloor()` hanya mengecek `batNative in 0..100` pada jalur JNI tanpa memastikan `batTempNative` valid, serta jalur CLI fallback tidak fail-closed saat kapasitas atau suhu baterai tak terbaca ketika `chargeStop == true`. `RustEngineBridge.startGuardDaemon()` membunuh `OLD_PID` dari `guard.pid` secara buta tanpa verifikasi cmdline proses, dan `KernelTuner.applyExtremeMode()` memanggil `markTuningApplied()` sebelum `apply-json` berhasil serta belum menyaring refresh rate selain 60/90/120. Tambahkan `shouldTripChargeStopFailClosed`, `buildStopOldGuardPidSnippet`, sanitasi refresh rate, dan unit test baru.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-21 — Fix GameDetectorService multi-line `dumpsys` truncation & clock-skew freeze, and fix TelemetryCollector POSIX ERE regex + cross-game FPS state reset
+- **Prioritas:** P0
+- **Kategori:** State Management | Error Handling | UI/FPS
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/main/java/com/agate/gamebooster/service/TelemetryCollector.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorParserTest.kt`, `app/src/test/java/com/agate/gamebooster/service/TelemetryCollectorTest.kt`
+- **Temuan & Rencana Perbaikan:** `getForegroundWindowStateViaRoot()` memakai `readCommand()` yang memotong baris `mFocusedApp` di bawah `mCurrentFocus`, `queryLatestForegroundEvent()` membeku jika `lastEventTimestampMs > now` (clock skew), `handleForegroundTransition()` bisa menganggap `manualSessionPackage` bukan game, dan `TelemetryCollector` memakai `Regex.escape(pkg)` (`\Q...\E`) yang tidak valid di `grep -E` POSIX ERE serta tidak me-reset `lastFrameCount`/`lastSampleTimeMs` saat berpindah game. Perbaiki seluruhnya beserta unit test di `GameDetectorParserTest` dan `TelemetryCollectorTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-22 — Serialize FloatingOverlayService mapping store & hardware control jobs with atomic target-profile save
+- **Prioritas:** P0
+- **Kategori:** State Management | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/JsonProfileManager.kt`, `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`, `app/src/test/java/com/agate/gamebooster/mapping/JsonProfileSerializationTest.kt`
+- **Temuan & Rencana Perbaikan:** Operasi `JsonProfileManager` di `FloatingOverlayService` berjalan tanpa `Mutex` sehingga pergantian profil atau edit/save dapat menimpa profil yang salah, dan `handleSaveMappingProfile()` memecah select + save menjadi dua operasi non-atomik. Selain itu `handleRefreshRateChange`, `handleGyroLockToggle`, dan `handleDndToggle` tidak men-cancel job lama serta beberapa korutin menangkap `Service` sebagai `Context` bukan `applicationContext` dan tidak menangkis `CancellationException`. Tambahkan `updateProfileNodesInStore`/`saveNodesToProfile`, `mappingOpMutex`, job serialization, guard konteks, dan unit test baru.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-23 — Guard DashboardStateHolder non-Supervisor scope, fix AddGameDialog/GameConfigManager lost-update race & TouchTuningControls NaN/drag-stuck bugs
+- **Prioritas:** P1
+- **Kategori:** State Management | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/model/GameConfigManager.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolder.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardDialogs.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/HardwareTuningTab.kt`, `app/src/main/java/com/agate/gamebooster/ui/components/TouchTuningControls.kt`, `app/src/test/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolderTest.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `DashboardStateHolder` memakai `rememberCoroutineScope()` non-Supervisor tanpa try/catch di banyak `launch` sehingga exception sementara membunuh scope UI; `AddGameDialog` + `GameConfigManager.setGameEnabled` rentan lost-update saat tap cepat; `HardwareTuningTab` menumpuk IO job tanpa cancel; dan `TouchTuningControls` belum menangkis `NaN` pada `snapToRange` serta bisa macet `isDragging = true`. Perbaiki seluruhnya beserta unit test baru.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-24 — Guard TouchOverlayManager/MappingEditorUi/SidebarSliderRow NaN & cache pruning, and harden BootReceiver
+- **Prioritas:** P1
+- **Kategori:** Error Handling | Memory Leak | UI/FPS
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchOverlayManager.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MappingInspectorView.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/sidebar/SidebarPrimitives.kt`, `app/src/main/java/com/agate/gamebooster/service/BootReceiver.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `TouchOverlayManager` dan `MappingInspectorView` memanggil `.roundToInt()` pada koordinat/drag delta yang belum disaring `isFinite()`, `macroVisualCache` tidak dibersihkan saat node macro terakhir dihapus, `SidebarSliderRow` belum menjaga `widthPx <= 0` atau `NaN`, dan `BootReceiver.onReceive` belum melindungi `startForegroundService`/`UserManager` dengan `try/catch`. Perbaiki seluruhnya beserta unit test `safeNormToPx` dan `computeSliderValue`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
 ```markdown
@@ -227,6 +283,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 02:40 WIB | Nightly Autonomous | Wave 2 selesai 6/6 `[DONE]`, total 12/12 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `02:40 WIB < 05:00 WIB`; siap review/audit Wave 3 |
 | 2026-12-07 02:44 WIB | Nightly Autonomous | Rencana Wave 3 (6 item prioritas: `N-13` s.d. `N-18`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 3 (`00:00–06:00 WIB`) |
 | 2026-12-07 03:10 WIB | Nightly Autonomous | Wave 3 selesai 6/6 `[DONE]`, total 18/18 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `03:10 WIB < 05:00 WIB`; siap review/audit Wave 4 |
+| 2026-12-07 03:27 WIB | Nightly Autonomous | Rencana Wave 4 (6 item prioritas: `N-19` s.d. `N-24`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 4 (`00:00–06:00 WIB`) |
 
 ---
 
