@@ -97,5 +97,10 @@ class MacroScriptParserTest {
         val overflowParsed = MacroScriptParser.parse(overflowScript)
         assertTrue(overflowParsed.errors.any { it.contains("maximum") })
         assertEquals(MacroScriptParser.MAX_SCRIPT_LINES, overflowParsed.pressOps.size)
+
+        val hugeScript = List(MacroScriptParser.MAX_SCRIPT_LINES + 2000) { "click 15 25" }.joinToString("\n")
+        val hugeParsed = MacroScriptParser.parse(hugeScript)
+        assertTrue(hugeParsed.errors.any { it.contains("maximum") })
+        assertEquals(MacroScriptParser.MAX_SCRIPT_LINES, hugeParsed.pressOps.size)
     }
 }

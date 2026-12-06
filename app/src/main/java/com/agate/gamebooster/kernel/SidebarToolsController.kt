@@ -148,9 +148,9 @@ object SidebarToolsController {
         val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
         val filePath = "$SCREENSHOT_DIR/GameSpace_$timestamp.png"
         val quotedPath = RootManager.quoteShellArg(filePath)
-        val cmd = "mkdir -p $SCREENSHOT_DIR && screencap -p $quotedPath && ls -s $quotedPath"
+        val cmd = "mkdir -p $SCREENSHOT_DIR && screencap -p $quotedPath && if [ -s $quotedPath ]; then echo OK; else rm -f $quotedPath; fi"
         val out = RootManager.executeAndGetOutput(cmd)
-        val success = out.any { it.contains("GameSpace_$timestamp.png") }
+        val success = out.any { it.trim() == "OK" }
         if (success) {
             try {
                 MediaScannerConnection.scanFile(
@@ -206,7 +206,10 @@ object SidebarToolsController {
     fun stopScreenRecord(context: Context): String? {
         return synchronized(recordLock) {
             RootManager.execute("pkill -2 screenrecord 2>/dev/null; sleep 0.4")
-            _isRecording.value = false
+            if (checkScreenRecordRunning()) {
+                RootManager.execute("pkill -TERM screenrecord 2>/dev/null; sleep 0.2")
+            }
+            _isRecording.value = checkScreenRecordRunning()
             val savedPath = activeRecordingPath
             activeRecordingPath = null
             if (!savedPath.isNullOrEmpty()) {
@@ -226,6 +229,18 @@ object SidebarToolsController {
         }
     }
 
+    internal fun hasAmStartSucceeded(outputLines: List<String>): Boolean {
+        val hasStarting = outputLines.any { it.trim().startsWith("Starting:") }
+        if (!hasStarting) return false
+        return outputLines.none { line ->
+            val trimmed = line.trim()
+            trimmed.startsWith("Error", ignoreCase = true) ||
+                trimmed.startsWith("Exception", ignoreCase = true) ||
+                trimmed.contains("SecurityException") ||
+                trimmed.contains("ActivityNotFoundException")
+        }
+    }
+
     fun launchFloatingApp(context: Context, packageName: String): Boolean {
         val pm = context.applicationContext.packageManager
         val launchIntent = pm.getLaunchIntentForPackage(packageName) ?: return false
@@ -240,8 +255,7 @@ object SidebarToolsController {
                 am start --windowingMode 5 -n $quotedComp
             """.trimIndent()
             val out = RootManager.executeAndGetOutput(cmd)
-            val failed = out.any { it.startsWith("Error:") }
-            if (!failed && out.isNotEmpty()) {
+            if (hasAmStartSucceeded(out)) {
                 Log.i(TAG, "Launched $packageName in AOSP freeform window")
                 return true
             }

@@ -69,12 +69,12 @@ object MacroScriptParser {
             else -> pressTop
         }
 
-        val allLines = script.lines()
-        val lines = if (allLines.size > MAX_SCRIPT_LINES) {
+        val bounded = script.lineSequence().take(MAX_SCRIPT_LINES + 1).toList()
+        val lines = if (bounded.size > MAX_SCRIPT_LINES) {
             errors.add("Script exceeds maximum of $MAX_SCRIPT_LINES lines (truncated)")
-            allLines.take(MAX_SCRIPT_LINES)
+            bounded.take(MAX_SCRIPT_LINES)
         } else {
-            allLines
+            bounded
         }
         for ((rawIdx, rawLine) in lines.withIndex()) {
             val lineNo = rawIdx + 1

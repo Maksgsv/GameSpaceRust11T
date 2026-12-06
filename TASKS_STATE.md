@@ -306,14 +306,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): harden AppIconView recycled bitmap, intrinsicless icon sizing, and appContext` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-30 — Bound MacroScriptParser line allocation & harden SidebarToolsController screenshot/screenrecord/am-start checks
+### [DONE] N-30 — Bound MacroScriptParser line allocation & harden SidebarToolsController screenshot/screenrecord/am-start checks
 - **Prioritas:** P1
 - **Kategori:** UI/FPS | Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/MacroScriptParser.kt`, `app/src/main/java/com/agate/gamebooster/kernel/SidebarToolsController.kt`, `app/src/test/java/com/agate/gamebooster/mapping/MacroScriptParserTest.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
-- **Temuan & Rencana Perbaikan:** `MacroScriptParser.parse()` memanggil `script.lines()` secara eager sebelum memangkas ke `MAX_SCRIPT_LINES`; sementara `SidebarToolsController` belum memverifikasi ukuran > 0 byte pada `screencap` (`FLAG_SECURE`), belum mengirim fallback `pkill -TERM` jika `screenrecord` tetap berjalan, dan hanya mengecek `startsWith("Error:")` pada output `am start`. Diubah ke `lineSequence().take(MAX_SCRIPT_LINES + 1)`, cek `-s` screenshot + cleanup file kosong, eskalasi stop `screenrecord`, helper `hasAmStartSucceeded`, serta unit test baru.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `MacroScriptParser.parse()` memanggil `script.lines()` secara eager sebelum memangkas ke `MAX_SCRIPT_LINES`; sementara `SidebarToolsController` belum memverifikasi ukuran > 0 byte pada `screencap` (`FLAG_SECURE`), belum mengirim fallback `pkill -TERM` jika `screenrecord` tetap berjalan, dan hanya mengecek `startsWith("Error:")` pada output `am start`. Diubah ke `lineSequence().take(MAX_SCRIPT_LINES + 1)`, cek `-s` screenshot + cleanup file kosong, eskalasi stop `screenrecord`, helper `hasAmStartSucceeded`, serta unit test baru di `MacroScriptParserTest` & `SafetySanitizationTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): bound MacroScriptParser line allocation and harden SidebarToolsController checks` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 

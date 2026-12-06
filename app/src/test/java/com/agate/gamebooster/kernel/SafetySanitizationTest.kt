@@ -118,4 +118,35 @@ class SafetySanitizationTest {
         assertEquals(128 to 64, computeCappedIconDimensions(512, 256))
         assertEquals(96 to 96, computeCappedIconDimensions(96, 96))
     }
+
+    @Test
+    fun sidebarToolsHasAmStartSucceededRejectsErrorsAndExceptions() {
+        assertTrue(
+            SidebarToolsController.hasAmStartSucceeded(
+                listOf("Starting: Intent { cmp=com.example.app/.MainActivity }")
+            )
+        )
+        assertFalse(SidebarToolsController.hasAmStartSucceeded(emptyList()))
+        assertFalse(
+            SidebarToolsController.hasAmStartSucceeded(
+                listOf("Error type 3", "Error: Activity class {com.example/.Bad} does not exist.")
+            )
+        )
+        assertFalse(
+            SidebarToolsController.hasAmStartSucceeded(
+                listOf(
+                    "Starting: Intent { cmp=com.example.app/.MainActivity }",
+                    "Exception occurred while executing 'start':"
+                )
+            )
+        )
+        assertFalse(
+            SidebarToolsController.hasAmStartSucceeded(
+                listOf(
+                    "Starting: Intent { cmp=com.example.app/.MainActivity }",
+                    "java.lang.SecurityException: Permission Denial"
+                )
+            )
+        )
+    }
 }
