@@ -7,11 +7,11 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ## METADATA SESI
 
-- **Tanggal Sesi:** Belum berjalan (Setup Awal)
+- **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `READY` — Menunggu jadwal otomatis `00:00 WIB` (Hard Stop `06:00 WIB`)
-- **Agen Terakhir:** Setup Awal
-- **Commit Terakhir:** `chore: setup nightly autonomous relay workflow`
+- **Status Sesi:** `IN_PROGRESS` (Wave 1 — 6 item prioritas)
+- **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
+- **Commit Terakhir:** `486a8c1 chore: keep single 00:00 schedule and add /lanjut-build slash skill`
 
 ---
 
@@ -31,7 +31,59 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ## ANTREAN TUGAS MALAM INI
 
-> *Belum ada item aktif. Siklus otomatis akan mengisi maksimal 6 item prioritas per wave (`N-01` .. `N-06`) mulai pukul `00:00 WIB` hingga batas `06:00 WIB`.*
+### [TODO] N-01 — Guard FloatingOverlayService initialization & overlay attach failures
+- **Prioritas:** P0
+- **Kategori:** Memory Leak | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
+- **Temuan & Rencana Perbaikan:** `onCreate()` dapat keluar lebih awal saat izin `SYSTEM_ALERT_WINDOW` belum ada sehingga `lateinit` property belum diinisialisasi namun `onStartCommand`/`onConfigurationChanged`/helper dapat mengaksesnya. Selain itu `attachDualPanelWindow()` gagal melepas `ComposeView` saat `windowManager.addView` gagal dan meninggalkan `edgeHandleView` tersembunyi, serta korutin cleanup `onDestroy()` tidak menangkis exception non-pembatalan. Tambahkan guard `isOverlayInitialized`, ubah `attachDualPanelWindow()` mengembalikan `Boolean` dengan cleanup `disposeComposition()` bila gagal, perbaiki fallback `expandSidebar()`, dan amankan cleanup `onDestroy()`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-02 — Serialize GameDetectorService session transitions & harden watchdog
+- **Prioritas:** P0
+- **Kategori:** State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorSessionTest.kt`
+- **Temuan & Rencana Perbaikan:** `startGameSession()`, `attachPreTunedSession()`, dan `stopGameSession()` berjalan pada korutin tanpa mutex serialisasi sehingga transisi cepat keluar/masuk game dapat membuat `restoreDefaultMode()` berpacu dengan `applyExtremeMode()`. Selain itu `isThermalBypassTripped`/`consecutiveHotReadings` belum `@Volatile`, loop watchdog belum mengecek `isActive`, `notify()` belum menangkis `SecurityException`, dan cleanup `onDestroy()` belum dibungkus `try/catch`. Tambahkan `SessionTransitionCoordinator` berbasis `Mutex` beserta unit test transisi cepat.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-03 — Close uinput pipe streams reliably & guard NaN touch coordinates
+- **Prioritas:** P0
+- **Kategori:** Memory Leak | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/UinputTouchInjector.kt`, `app/src/main/java/com/agate/gamebooster/mapping/TouchEngine.kt`, `app/src/test/java/com/agate/gamebooster/mapping/UinputCoordMappingTest.kt`, `app/src/test/java/com/agate/gamebooster/mapping/TouchEngineTest.kt`
+- **Temuan & Rencana Perbaikan:** `UinputTouchInjector` dapat membocorkan `stdoutReader`, `daemonWriter`, dan pipe stream proses ketika startup timeout, error stderr, broken pipe, atau `shutdown()` gagal menulis. Selain itu `screenToRawPanelCoords`, `clampPx`, dan `toScreenPx` belum menyaring `NaN`/`Infinity` dan `panelW <= 1`. Tutup seluruh stream secara aman pada drain thread/`prepare`/`shutdown`/`sendLine`/`destroyLocked`, baca stderr non-blocking terbatas, dan sanitasi koordinat non-finite beserta unit test.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-04 — Reject non-finite thermal readings & remove uinput hot-path allocation
+- **Prioritas:** P1
+- **Kategori:** Error Handling | UI/FPS
+- **Stack:** Both
+- **Target File:** `src/kernel/io.rs`, `src/kernel/mod.rs`, `src/jni/bridge.rs`, `src/kernel/uinput.rs`, `tests/kernel_tests.rs`
+- **Temuan & Rencana Perbaikan:** `parse_thermal_zone_temp_c` dan `parse_battery_temp_c` masih meloloskan `NaN`/`inf` (`f32::parse` sukses untuk `"NaN"`/`"inf"`), `nativeReadTelemetry` tidak memfilter `is_finite()`, `read_gpu_load_pct()` bisa mengembalikan `None` saat `gpu_loading == 0`, dan `SlotMultiplexer::select_unified_slot` mengalokasikan `Box<dyn Iterator>` di hot path. Tolak nilai non-finite di parser & JNI, kembalikan `Some(0)`/`min(100)` pada GPU load, ganti loop `select_unified_slot` stack-only, dan tambah unit test Rust.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-05 — Reject non-finite floats & precompile regex in MacroScriptParser and JsonProfileManager
+- **Prioritas:** P1
+- **Kategori:** Error Handling | UI/FPS
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/MacroScriptParser.kt`, `app/src/main/java/com/agate/gamebooster/mapping/JsonProfileManager.kt`, `app/src/test/java/com/agate/gamebooster/mapping/MacroScriptParserTest.kt`, `app/src/test/java/com/agate/gamebooster/mapping/JsonProfileSerializationTest.kt`
+- **Temuan & Rencana Perbaikan:** `MacroScriptParser` mengalokasikan `Regex("\\s+")` per baris dan menerima `NaN`/`Infinity` lewat `toFloatOrNull()`; `JsonProfileManager` mengalokasikan regex per akses file dan dapat melempar `JSONException` atau meloloskan `NaN` saat serialize/deserialize. Precompile regex dan sanitasi float finite di kedua modul beserta unit test.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-06 — Fix TelemetryCollector start/stop race & harden polling loop
+- **Prioritas:** P1
+- **Kategori:** State Management | UI/FPS | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/TelemetryCollector.kt`, `app/src/test/java/com/agate/gamebooster/service/TelemetryCollectorTest.kt`
+- **Temuan & Rencana Perbaikan:** `stop()` memutasi state internal di main thread saat korutin `Dispatchers.IO` masih bisa berjalan, loop polling tidak menangkis exception non-pembatalan, `unwrapLayerName` mengalokasikan list & lambda setiap pemanggilan, kondisi `needsCliFallback` duplikat, dan nilai `statusJson` non-finite belum disanitasi. Pindahkan reset state ke korutin IO (`finally`), bungkus sample dengan `try/catch` (tetap melempar `CancellationException`), optimasi `unwrapLayerName`, sanitasi finite float/double, dan tambah unit test `TelemetryCollectorTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
@@ -53,6 +105,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | Waktu (WIB) | Agen | Aksi / Progress | Status Working Tree | Catatan Handoff |
 | :--- | :--- | :--- | :--- | :--- |
 | Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md`, `.agents/skills/lanjut-build/SKILL.md` | Clean | Siap untuk jadwal tunggal `00:00–06:00 WIB` dan `/lanjut-build` |
+| 2026-12-07 01:32 WIB | Nightly Autonomous | Rencana Wave 1 (6 item prioritas: `N-01` s/d `N-06`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 1 (`00:00–06:00 WIB`) |
 
 ---
 
