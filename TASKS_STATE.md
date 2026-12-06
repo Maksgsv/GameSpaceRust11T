@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `6ecc6b7 fix(nightly): track charge-stop restore errors and eliminate uinput write_raw_events alloc`
+- **Commit Terakhir:** `0365362 fix(nightly): harden GameDetectorService thermal NaN guard, monitor loop, and exitJob`
 
 ---
 
@@ -165,14 +165,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): harden GameDetectorService thermal NaN guard, monitor loop, and exitJob` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-15 — Serialize FloatingOverlayService async jobs, prevent stuck RAM cleaner & harden post-destroy guards
+### [DONE] N-15 — Serialize FloatingOverlayService async jobs, prevent stuck RAM cleaner & harden post-destroy guards
 - **Prioritas:** P0
 - **Kategori:** State Management | Error Handling | Memory Leak
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
-- **Temuan & Rencana Perbaikan:** `refreshLiveControlStateAsync`, `reloadShortcutsAsync`, `loadInitialMappingProfileAsync`, `handlePerfLevelChange`, `handleBypassToggle`, dan `handleToggleRecord` belum men-cancel/menjaga job paralel yang tumpang tindih maupun membersihkan job di `onDestroy()`, `handleCleanRam()` tidak mereset `isCleaningRam = false` saat terjadi exception, dan sejumlah `withContext(Dispatchers.Main)` / `collapseSidebar` belum mengecek `isOverlayInitialized`. Serialisasi job, batalkan seluruh job pada `onDestroy()`, jamin reset `isCleaningRam`, dan tambahkan guard post-destroy.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `refreshLiveControlStateAsync`, `reloadShortcutsAsync`, `loadInitialMappingProfileAsync`, `handlePerfLevelChange`, `handleBypassToggle`, dan `handleToggleRecord` belum men-cancel/menjaga job paralel yang tumpang tindih maupun membersihkan job di `onDestroy()`, `handleCleanRam()` tidak mereset `isCleaningRam = false` saat terjadi exception, dan sejumlah `withContext(Dispatchers.Main)` / `collapseSidebar` belum mengecek `isOverlayInitialized`. Keenam job kini dilacak & dibatalkan bersih di `onDestroy()`, `handleCleanRam()` aman dari stuck loading flag, serta seluruh callback main/collapse dijaga `isOverlayInitialized`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): serialize FloatingOverlayService jobs, fix stuck RAM clean, and add destroy guards` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-16 — Guard TouchEngine post-destroy calls, nested hold loops & swipe step bounds
 - **Prioritas:** P1

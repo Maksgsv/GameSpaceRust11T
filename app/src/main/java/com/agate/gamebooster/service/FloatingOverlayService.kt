@@ -114,6 +114,12 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private var collapseJob: Job? = null
     private var brightnessJob: Job? = null
     private var touchCommitJob: Job? = null
+    private var refreshStateJob: Job? = null
+    private var reloadShortcutsJob: Job? = null
+    private var loadMappingJob: Job? = null
+    private var perfLevelJob: Job? = null
+    private var bypassJob: Job? = null
+    private var recordJob: Job? = null
 
     @Volatile
     private var loadedMappingPackage: String? = null
@@ -575,7 +581,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     private fun refreshLiveControlStateAsync() {
         if (!isOverlayInitialized) return
-        scope.launch(Dispatchers.IO) {
+        refreshStateJob?.cancel()
+        refreshStateJob = scope.launch(Dispatchers.IO) {
             val appCtx = this@FloatingOverlayService
             val activePkg = resolveActiveGamePackage(appCtx)
             val perfLevel = if (activePkg != null) {
@@ -635,9 +642,11 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
 
     private fun reloadShortcutsAsync() {
         if (!isOverlayInitialized) return
-        scope.launch(Dispatchers.IO) {
+        reloadShortcutsJob?.cancel()
+        reloadShortcutsJob = scope.launch(Dispatchers.IO) {
             val shortcuts = loadShortcutAppsSync()
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized) return@withContext
                 controlState.value = controlState.value.copy(shortcutApps = shortcuts)
             }
         }
@@ -660,7 +669,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun handlePerfLevelChange(level: String) {
         controlState.value = controlState.value.copy(perfLevel = level)
         val appCtx = applicationContext
-        scope.launch(Dispatchers.IO) {
+        perfLevelJob?.cancel()
+        perfLevelJob = scope.launch(Dispatchers.IO) {
             val activePkg = resolveActiveGamePackage(appCtx)
             if (activePkg != null) {
                 GameConfigManager.setGamePerfLevel(appCtx, activePkg, level)
@@ -705,6 +715,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             )
             val actualBypass = kernelTuner.power.isBypassActive()
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized) return@withContext
                 controlState.value = controlState.value.copy(isBypassCharging = actualBypass)
             }
         }
@@ -754,7 +765,8 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun handleBypassToggle(enable: Boolean) {
         controlState.value = controlState.value.copy(isBypassCharging = enable)
         val appCtx = applicationContext
-        scope.launch(Dispatchers.IO) {
+        bypassJob?.cancel()
+        bypassJob = scope.launch(Dispatchers.IO) {
             com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(appCtx)
             com.agate.gamebooster.kernel.KernelSnapshotManager.markTuningApplied(appCtx)
             resolveActiveGamePackage(appCtx)?.let {
@@ -768,6 +780,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 maxBatteryTempC = maxBatTempC
             )
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized) return@withContext
                 controlState.value = controlState.value.copy(isBypassCharging = actualActive)
             }
         }
@@ -777,13 +790,25 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         if (controlState.value.isCleaningRam) return
         controlState.value = controlState.value.copy(isCleaningRam = true)
         scope.launch(Dispatchers.IO) {
-            val res = telemetryBgController.clearBackgroundProcesses()
-            withContext(Dispatchers.Main) {
-                controlState.value = controlState.value.copy(
-                    isCleaningRam = false,
-                    lastReclaimedMb = res.freedMemMb,
-                    availableRamMb = res.availableRamMb
-                )
+            try {
+                val res = telemetryBgController.clearBackgroundProcesses()
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(
+                        isCleaningRam = false,
+                        lastReclaimedMb = res.freedMemMb,
+                        availableRamMb = res.availableRamMb
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Clean RAM failed: ${e.message}")
+                withContext(Dispatchers.Main) {
+                    if (isOverlayInitialized) {
+                        controlState.value = controlState.value.copy(isCleaningRam = false)
+                    }
+                }
             }
         }
     }
@@ -796,14 +821,17 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun handleToggleRecord() {
+        if (recordJob?.isActive == true) return
         val currentlyRecording = SidebarToolsController.isRecording.value
         if (currentlyRecording) {
-            scope.launch(Dispatchers.IO) {
+            recordJob = scope.launch(Dispatchers.IO) {
                 SidebarToolsController.stopScreenRecord(this@FloatingOverlayService)
             }
         } else {
             collapseSidebar {
-                scope.launch(Dispatchers.IO) {
+                if (!isOverlayInitialized) return@collapseSidebar
+                if (recordJob?.isActive == true) return@collapseSidebar
+                recordJob = scope.launch(Dispatchers.IO) {
                     delay(120L)
                     SidebarToolsController.startScreenRecord()
                 }
@@ -869,10 +897,14 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         loadedMappingPackage = pkg
         val appCtx = applicationContext
-        scope.launch(Dispatchers.IO) {
+        loadMappingJob?.cancel()
+        loadMappingJob = scope.launch(Dispatchers.IO) {
             val store = JsonProfileManager.loadStore(appCtx, pkg)
             val enabled = JsonProfileManager.isMappingEnabledForGame(appCtx, pkg)
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized || pkg != currentMappingPackage()) {
+                    return@withContext
+                }
                 val prof = store.activeProfile()
                 touchOverlayManager.loadNodes(prof.nodes, prof.baseWidthPx, prof.baseHeightPx)
                 touchOverlayManager.setOverlayVisibility(enabled)
@@ -895,6 +927,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 baseH
             )
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 applyMappingStoreState(updated)
             }
         }
@@ -908,6 +941,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             val store = JsonProfileManager.loadStore(appCtx, pkg)
             val activeProfile = store.activeProfile()
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 if (enabled && touchOverlayManager.getNodesSnapshot().isEmpty() && activeProfile.nodes.isNotEmpty()) {
                     touchOverlayManager.loadNodes(activeProfile.nodes, activeProfile.baseWidthPx, activeProfile.baseHeightPx)
                 }
@@ -924,6 +958,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         JsonProfileManager.setMappingEnabledForGame(applicationContext, pkg, true)
         collapseSidebar {
+            if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@collapseSidebar
             touchOverlayManager.toggleEditMode(true)
         }
     }
@@ -932,6 +967,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         val pkg = currentMappingPackage()
         JsonProfileManager.setMappingEnabledForGame(applicationContext, pkg, true)
         collapseSidebar {
+            if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@collapseSidebar
             touchOverlayManager.addNode(mode)
             touchOverlayManager.toggleEditMode(true)
         }
@@ -944,6 +980,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             val updated = JsonProfileManager.selectActiveProfile(appCtx, pkg, profileId)
             val selectedProfile = updated.activeProfile()
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 touchOverlayManager.loadNodes(
                     selectedProfile.nodes,
                     selectedProfile.baseWidthPx,
@@ -962,6 +999,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             val updated = JsonProfileManager.createProfile(appCtx, pkg, name, emptyList())
             val created = updated.activeProfile()
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 touchOverlayManager.loadNodes(created.nodes, baseW, baseH)
                 applyMappingStoreState(updated)
             }
@@ -974,6 +1012,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         scope.launch(Dispatchers.IO) {
             val updated = JsonProfileManager.renameProfile(appCtx, pkg, profileId, newName)
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 applyMappingStoreState(updated)
             }
         }
@@ -994,6 +1033,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 baseH
             )
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 applyMappingStoreState(updated)
             }
         }
@@ -1007,6 +1047,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             val updated = JsonProfileManager.deleteProfile(appCtx, pkg, profileId)
             val active = updated.activeProfile()
             withContext(Dispatchers.Main) {
+                if (!isOverlayInitialized || !::touchOverlayManager.isInitialized) return@withContext
                 if (deletedWasActive) {
                     touchOverlayManager.loadNodes(active.nodes, active.baseWidthPx, active.baseHeightPx)
                 }
@@ -1027,6 +1068,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun applyEdgeSideFromConfig() {
         if (!isOverlayInitialized) return
         scope.launch(Dispatchers.Main) {
+            if (!isOverlayInitialized) return@launch
             val edge = GameConfigManager.getSidebarEdge(this@FloatingOverlayService)
             val isLeft = (edge != "right")
             isLeftEdgeState.value = isLeft
@@ -1038,6 +1080,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun applyEdgeHandleThemeColors() {
         if (!isOverlayInitialized) return
         scope.launch(Dispatchers.Main) {
+            if (!isOverlayInitialized) return@launch
             val colorScheme = ThemeManager.buildM3DarkColorScheme(
                 this@FloatingOverlayService,
                 ThemeManager.currentColorMode
@@ -1145,6 +1188,12 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         collapseJob?.cancel()
         brightnessJob?.cancel()
         touchCommitJob?.cancel()
+        refreshStateJob?.cancel()
+        reloadShortcutsJob?.cancel()
+        loadMappingJob?.cancel()
+        perfLevelJob?.cancel()
+        bypassJob?.cancel()
+        recordJob?.cancel()
         scope.cancel()
         detachDualPanelWindow()
         if (edgeHandleView != null && ::windowManager.isInitialized) {
