@@ -43,6 +43,9 @@ const EV_KEY: u16 = 0x01;
 const EV_ABS: u16 = 0x03;
 
 const SYN_REPORT: u16 = 0;
+const SYN_DROPPED: u16 = 3;
+#[cfg(unix)]
+const MAX_PHYS_FRAME_EVENTS: usize = 256;
 
 const BTN_TOOL_FINGER: u16 = 0x145;
 const BTN_TOUCH: u16 = 0x14a;
@@ -526,11 +529,17 @@ impl SlotMultiplexer {
     }
 
     pub fn process_physical_frame(&mut self, frame: &[RawEvent]) -> Vec<RawEvent> {
+        if frame
+            .iter()
+            .any(|ev| ev.type_ == EV_SYN && ev.code == SYN_DROPPED)
+        {
+            return self.release_all_physical();
+        }
         let mut out = Vec::with_capacity(frame.len() + 6);
         let mut released_in_frame = [false; MAX_SLOTS];
         for &ev in frame {
             match (ev.type_, ev.code) {
-                (EV_SYN, SYN_REPORT) => {}
+                (EV_SYN, _) => {}
                 (EV_KEY, BTN_TOUCH) | (EV_KEY, BTN_TOOL_FINGER) => {
 
                 }
@@ -1214,6 +1223,16 @@ impl VirtualTouchDevice {
         let _ = self.write_raw_events(&rel);
         self.phys.take();
     }
+
+    pub fn recover_physical_after_syn_dropped(&mut self) {
+        let rel = self.mux.release_all_physical();
+        if let Err(e) = self.write_raw_events(&rel) {
+            log::warn!("phys SYN_DROPPED release err: {}", e);
+        }
+        if let Some(ref p) = self.phys {
+            self.mux.set_phys_current_slot(p.read_current_slot());
+        }
+    }
 }
 
 #[cfg(unix)]
@@ -1258,6 +1277,7 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
         const MAX_STDIN_LINE_BYTES: usize = 8192;
         let mut stdin_buf = Vec::<u8>::with_capacity(512);
         let mut phys_frame = Vec::<RawEvent>::with_capacity(32);
+        let mut dropping_until_sync = false;
         let ev_size = std::mem::size_of::<InputEvent>();
 
         while !UINPUT_STOP_REQUESTED.load(Ordering::Relaxed) {
@@ -1302,6 +1322,7 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
                         fds[1].revents
                     );
                     phys_frame.clear();
+                    dropping_until_sync = false;
                     dev.detach_physical();
                 } else if (fds[1].revents & libc::POLLIN) != 0 {
                     let mut raw_evs = [InputEvent {
@@ -1325,25 +1346,66 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
                             break;
                         }
                         if read_bytes < 0 {
-                            if std::io::Error::last_os_error().kind()
-                                == std::io::ErrorKind::Interrupted
-                            {
-                                continue;
+                            let err = std::io::Error::last_os_error();
+                            match err.kind() {
+                                std::io::ErrorKind::Interrupted => continue,
+                                std::io::ErrorKind::WouldBlock => break,
+                                _ => {
+                                    log::warn!(
+                                        "Physical touch read fatal error ({}); detaching cleanly",
+                                        err
+                                    );
+                                    phys_frame.clear();
+                                    dropping_until_sync = false;
+                                    dev.detach_physical();
+                                    break;
+                                }
                             }
-                            break;
                         }
                         let count = (read_bytes as usize) / ev_size;
                         for ev in &raw_evs[..count] {
-                            phys_frame.push(RawEvent {
-                                type_: ev.type_,
-                                code: ev.code,
-                                value: ev.value,
-                            });
+                            if ev.type_ == EV_SYN && ev.code == SYN_DROPPED {
+                                log::warn!(
+                                    "Physical touch evdev SYN_DROPPED; releasing physical slots and resyncing"
+                                );
+                                phys_frame.clear();
+                                dropping_until_sync = true;
+                                dev.recover_physical_after_syn_dropped();
+                                continue;
+                            }
+                            if dropping_until_sync {
+                                if ev.type_ == EV_SYN && ev.code == SYN_REPORT {
+                                    dropping_until_sync = false;
+                                    phys_frame.clear();
+                                }
+                                continue;
+                            }
                             if ev.type_ == EV_SYN && ev.code == SYN_REPORT {
+                                phys_frame.push(RawEvent {
+                                    type_: ev.type_,
+                                    code: ev.code,
+                                    value: ev.value,
+                                });
                                 if let Err(e) = dev.forward_physical_frame(&phys_frame) {
                                     log::warn!("phys forward err: {}", e);
                                 }
                                 phys_frame.clear();
+                            } else {
+                                if phys_frame.len() >= MAX_PHYS_FRAME_EVENTS {
+                                    log::warn!(
+                                        "Physical touch frame exceeded {} events without SYN_REPORT; resetting state",
+                                        MAX_PHYS_FRAME_EVENTS
+                                    );
+                                    phys_frame.clear();
+                                    dropping_until_sync = true;
+                                    dev.recover_physical_after_syn_dropped();
+                                    continue;
+                                }
+                                phys_frame.push(RawEvent {
+                                    type_: ev.type_,
+                                    code: ev.code,
+                                    value: ev.value,
+                                });
                             }
                         }
                     }
@@ -1736,5 +1798,77 @@ mod tests {
         assert!(virt_rel
             .iter()
             .any(|e| e.type_ == EV_KEY && e.code == BTN_TOUCH && e.value == 0));
+    }
+
+    #[test]
+    fn test_syn_dropped_releases_physical_slots_and_preserves_virtual_touches() {
+        let mut mux = SlotMultiplexer::new(10799, 23999);
+        let _ = mux.process_physical_frame(&[
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_SLOT,
+                value: 0,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_TRACKING_ID,
+                value: 11,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_X,
+                value: 1200,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_Y,
+                value: 2400,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+        ]);
+        let _ = mux.process_virtual_command(&UinputCommand::Down {
+            slot: 0,
+            x: 5000,
+            y: 6000,
+        });
+        assert_eq!(mux.active_count(), 2);
+
+        let dropped_out = mux.process_physical_frame(&[
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_X,
+                value: 1800,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_DROPPED,
+                value: 0,
+            },
+        ]);
+        assert_eq!(mux.active_count(), 1);
+        assert!(dropped_out
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_TRACKING_ID && e.value == -1));
+        assert!(!dropped_out
+            .iter()
+            .any(|e| e.type_ == EV_KEY && e.code == BTN_TOUCH && e.value == 0));
+        assert!(!dropped_out
+            .iter()
+            .any(|e| e.type_ == EV_SYN && e.code == SYN_DROPPED));
+    }
+
+    #[test]
+    fn test_non_report_ev_syn_not_forwarded() {
+        let mut mux = SlotMultiplexer::new(10799, 23999);
+        let out = mux.process_physical_frame(&[RawEvent {
+            type_: EV_SYN,
+            code: 1,
+            value: 0,
+        }]);
+        assert!(out.is_empty());
     }
 }

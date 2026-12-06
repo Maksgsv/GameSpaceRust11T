@@ -261,14 +261,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ### Wave 5 (Antrean Aktif)
 
-### [TODO] N-25 — Harden uinput daemon against SYN_DROPPED ghost touches, unbounded phys_frame & fatal read errors
+### [DONE] N-25 — Harden uinput daemon against SYN_DROPPED ghost touches, unbounded phys_frame & fatal read errors
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management | Memory Leak
 - **Stack:** Rust
 - **Target File:** `src/kernel/uinput.rs`
-- **Temuan & Rencana Perbaikan:** `SlotMultiplexer::process_physical_frame()` dan `run_uinput_daemon()` belum menangani `EV_SYN/SYN_DROPPED` maupun membekukan frame hingga `SYN_REPORT` berikutnya, sehingga kehilangan event kernel evdev dapat meninggalkan jari fisik macet (ghost touches). Selain itu `phys_frame` dapat tumbuh tanpa batas jika `SYN_REPORT` tertinggal, `EV_SYN` non-report ikut diteruskan mentah, dan error read fatal (`ENODEV`/`EIO`) pada physical fd hanya diperlakukan seperti break sementara. Ditambahkan penanganan `SYN_DROPPED`, `MAX_PHYS_FRAME_EVENTS`, filter `(EV_SYN, _)`, pemulihan slot fisik aman, detaching bersih saat error fatal, serta 2 test baru di `uinput.rs`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `SlotMultiplexer::process_physical_frame()` dan `run_uinput_daemon()` belum menangani `EV_SYN/SYN_DROPPED` maupun membekukan frame hingga `SYN_REPORT` berikutnya, sehingga kehilangan event kernel evdev dapat meninggalkan jari fisik macet (ghost touches). Selain itu `phys_frame` dapat tumbuh tanpa batas jika `SYN_REPORT` tertinggal, `EV_SYN` non-report ikut diteruskan mentah, dan error read fatal (`ENODEV`/`EIO`) pada physical fd hanya diperlakukan seperti break sementara. Ditambahkan penanganan `SYN_DROPPED`, `MAX_PHYS_FRAME_EVENTS`, filter `(EV_SYN, _)`, pemulihan slot fisik aman via `recover_physical_after_syn_dropped`, detaching bersih saat error fatal, serta 2 test baru di `uinput.rs`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): handle evdev SYN_DROPPED, cap phys_frame, and detach on fatal read error` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (8 + 21 = 29 passed) -> EXIT 0
 
 ### [TODO] N-26 — Fix TouchEngine permanent slot leaks on injector exceptions, remap overwrite & macroProgramCache growth
 - **Prioritas:** P0
