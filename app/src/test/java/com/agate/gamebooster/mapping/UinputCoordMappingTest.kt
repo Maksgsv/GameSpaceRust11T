@@ -2,6 +2,7 @@ package com.agate.gamebooster.mapping
 
 import android.view.Surface
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class UinputCoordMappingTest {
@@ -97,5 +98,13 @@ class UinputCoordMappingTest {
         )
         assertEquals(0, tinyX)
         assertEquals(0, tinyY)
+    }
+
+    @Test
+    fun parseReadyDimensionsRejectsOverflowAndMalformedLines() {
+        assertEquals(10800 to 24000, UinputTouchInjector.parseReadyDimensionsOrNull("READY 10799 23999"))
+        assertNull(UinputTouchInjector.parseReadyDimensionsOrNull("READY 2147483647 23999"))
+        assertNull(UinputTouchInjector.parseReadyDimensionsOrNull("READY 50 50"))
+        assertNull(UinputTouchInjector.parseReadyDimensionsOrNull("READY"))
     }
 }

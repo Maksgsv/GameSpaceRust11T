@@ -54,6 +54,8 @@ data class GameMappingStore(
     val profiles: List<NamedMappingProfile>
 ) {
     fun activeProfile(): NamedMappingProfile {
-        return profiles.firstOrNull { it.id == activeProfileId } ?: profiles.first()
+        return profiles.firstOrNull { it.id == activeProfileId }
+            ?: profiles.firstOrNull()
+            ?: NamedMappingProfile(name = "Profile 1")
     }
 }

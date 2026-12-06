@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `dc8e7c4 fix(nightly): serialize FloatingOverlayService jobs, fix stuck RAM clean, and add destroy guards`
+- **Commit Terakhir:** `874baf2 fix(nightly): guard TouchEngine post-destroy calls, nested hold loops, and swipe steps`
 
 ---
 
@@ -183,14 +183,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): guard TouchEngine post-destroy calls, nested hold loops, and swipe steps` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-17 — Fix UinputTouchInjector listener leak/overflow & empty profile/ID guards
+### [DONE] N-17 — Fix UinputTouchInjector listener leak/overflow & empty profile/ID guards
 - **Prioritas:** P1
 - **Kategori:** Memory Leak | Error Handling | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/UinputTouchInjector.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MappingModels.kt`, `app/src/main/java/com/agate/gamebooster/mapping/JsonProfileManager.kt`, `app/src/test/java/com/agate/gamebooster/mapping/JsonProfileSerializationTest.kt`, `app/src/test/java/com/agate/gamebooster/mapping/UinputCoordMappingTest.kt`
 - **Temuan & Rencana Perbaikan:** `UinputTouchInjector.sendLine()` tidak melepas `DisplayListener` saat pipe daemon mati; `prepare()`/`destroyLocked()` menelan status `InterruptedException`; `parseReadyDimensions` rentan integer overflow jika nilai `Int.MAX_VALUE`; `GameMappingStore.activeProfile()` memanggil `.first()` pada list kosong; `deleteProfile()` tidak mengecek `remaining.isEmpty()`; dan JSON dengan `"id": ""` meloloskan ID kosong. Perbaiki seluruh guard beserta `parseReadyDimensionsOrNull` dan unit test baru di kedua kelas test.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): fix UinputTouchInjector listener leak/overflow and empty profile/ID guards` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-18 — Fix UsageMonitorHelper failed-root retry debounce & cap MacroScriptParser loop/line bounds
 - **Prioritas:** P1

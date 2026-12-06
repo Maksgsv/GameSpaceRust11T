@@ -200,6 +200,7 @@ object JsonProfileManager {
             val current = loadStoreLocked(context, packageName)
             if (current.profiles.size <= 1) return current
             val remaining = current.profiles.filterNot { it.id == profileId }
+            if (remaining.isEmpty()) return current
             val nextActive = if (current.activeProfileId == profileId) remaining.first().id else current.activeProfileId
             val updated = current.copy(activeProfileId = nextActive, profiles = remaining)
             saveStoreLocked(context, updated)
@@ -284,7 +285,7 @@ object JsonProfileManager {
         for (i in 0 until profilesArr.length()) {
             val pObj = profilesArr.optJSONObject(i) ?: continue
             val prof = NamedMappingProfile(
-                id = pObj.optString("id", UUID.randomUUID().toString().take(8)),
+                id = pObj.optString("id", "").ifBlank { UUID.randomUUID().toString().take(8) },
                 name = pObj.optString("name", "Profile ${i + 1}").ifBlank { "Profile ${i + 1}" },
                 baseWidthPx = pObj.optInt("baseWidthPx", 2400).coerceAtLeast(100),
                 baseHeightPx = pObj.optInt("baseHeightPx", 1080).coerceAtLeast(100),
@@ -316,7 +317,7 @@ object JsonProfileManager {
                 val tObj = targetsArr.optJSONObject(ti) ?: continue
                 targets.add(
                     TargetPoint(
-                        id = tObj.optString("id", "t$ti"),
+                        id = tObj.optString("id", "").ifBlank { "t$ti" },
                         x = optFiniteFloat(tObj, "x", 0.5f, 0f, 1f),
                         y = optFiniteFloat(tObj, "y", 0.5f, 0f, 1f)
                     )
@@ -325,7 +326,7 @@ object JsonProfileManager {
 
             parsedNodes.add(
                 MappingNodeConfig(
-                    id = nObj.optString("id", "n$i"),
+                    id = nObj.optString("id", "").ifBlank { "n$i" },
                     label = nObj.optString("label", "K${i + 1}"),
                     mode = mode,
                     triggerX = optFiniteFloat(nObj, "triggerX", 0.2f, 0f, 1f),

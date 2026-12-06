@@ -79,6 +79,15 @@ class UinputTouchInjector(
             }
             return Triple(bounds.width().coerceAtLeast(1), bounds.height().coerceAtLeast(1), rotation)
         }
+
+        internal fun parseReadyDimensionsOrNull(readyLine: String): Pair<Int, Int>? {
+            val parts = readyLine.trim().split(' ')
+            if (parts.size < 3) return null
+            val maxX = parts[1].toIntOrNull() ?: return null
+            val maxY = parts[2].toIntOrNull() ?: return null
+            if (maxX !in 99..1_000_000 || maxY !in 99..1_000_000) return null
+            return (maxX + 1) to (maxY + 1)
+        }
     }
 
     override val maxSlots: Int = 10
@@ -195,6 +204,9 @@ class UinputTouchInjector(
                 Log.i(TAG, "Started Rust virtual touchscreen daemon (${panelRawWidth}x${panelRawHeight})")
                 true
             } catch (e: Exception) {
+                if (e is InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
                 closeQuietly(reader)
                 proc?.let { destroyLocked(it) }
                 Log.e(TAG, "Failed launching uinput-daemon: ${e.message}")
@@ -278,18 +290,14 @@ class UinputTouchInjector(
     }
 
     private fun parseReadyDimensions(readyLine: String) {
-        val parts = readyLine.split(' ')
-        if (parts.size >= 3) {
-            val maxX = parts[1].toIntOrNull()
-            val maxY = parts[2].toIntOrNull()
-            if (maxX != null && maxY != null && maxX >= 99 && maxY >= 99) {
-                panelRawWidth = maxX + 1
-                panelRawHeight = maxY + 1
-                return
-            }
+        val parsed = parseReadyDimensionsOrNull(readyLine)
+        if (parsed != null) {
+            panelRawWidth = parsed.first
+            panelRawHeight = parsed.second
+        } else {
+            panelRawWidth = PANEL_RAW_WIDTH
+            panelRawHeight = PANEL_RAW_HEIGHT
         }
-        panelRawWidth = PANEL_RAW_WIDTH
-        panelRawHeight = PANEL_RAW_HEIGHT
     }
 
     private fun startPipeDrainThreads(proc: Process, stdoutReader: BufferedReader) {
@@ -355,6 +363,7 @@ class UinputTouchInjector(
                 writer.flush()
             } catch (e: Exception) {
                 Log.w(TAG, "uinput pipe write broken (${e.message}), recycling daemon")
+                unregisterDisplayCacheListenerLocked()
                 closeQuietly(writer)
                 daemonWriter = null
                 daemonProcess?.let { destroyLocked(it) }
@@ -376,7 +385,10 @@ class UinputTouchInjector(
             if (proc.isAlive) {
                 proc.destroyForcibly()
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            if (e is InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
             try {
                 proc.destroyForcibly()
             } catch (_: Exception) {}

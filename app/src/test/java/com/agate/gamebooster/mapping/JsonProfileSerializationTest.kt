@@ -1,6 +1,7 @@
 package com.agate.gamebooster.mapping
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class JsonProfileSerializationTest {
@@ -132,5 +133,36 @@ class JsonProfileSerializationTest {
         assertEquals(0.58f, parsedNode.triggerOpacity, 0.001f)
         assertEquals(0.5f, parsedNode.targets.first().x, 0.001f)
         assertEquals(0.5f, parsedNode.targets.first().y, 0.001f)
+    }
+
+    @Test
+    fun handlesEmptyProfilesAndBlankIdsSafely() {
+        val emptyStore = GameMappingStore(
+            packageName = "com.example.empty",
+            activeProfileId = "missing",
+            profiles = emptyList()
+        )
+        assertEquals("Profile 1", emptyStore.activeProfile().name)
+
+        val blankIdJson = """
+            {
+              "packageName": "com.example.blankid",
+              "activeProfileId": "",
+              "profiles": [{
+                "id": "",
+                "name": "   ",
+                "nodes": [{
+                  "id": "",
+                  "targets": [{"id": "  ", "x": 0.5, "y": 0.5}]
+                }]
+              }]
+            }
+        """.trimIndent()
+        val parsed = JsonProfileManager.deserializeStore(blankIdJson, "fallback")
+        val prof = parsed.activeProfile()
+        assertTrue(prof.id.isNotBlank())
+        assertEquals("Profile 1", prof.name)
+        assertEquals("n0", prof.nodes.first().id)
+        assertEquals("t0", prof.nodes.first().targets.first().id)
     }
 }
