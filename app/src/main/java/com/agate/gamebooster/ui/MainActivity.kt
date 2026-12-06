@@ -88,7 +88,7 @@ class MainActivity : ComponentActivity() {
                     if (!isFinishing && !isDestroyed) {
                         onRootAvailable()
                     }
-                } else if (GameConfigManager.isAutoDetectEnabled(appCtx)) {
+                } else if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
                     GameDetectorService.startMonitoring(appCtx)
                 }
             }

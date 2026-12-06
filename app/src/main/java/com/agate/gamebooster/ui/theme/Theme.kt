@@ -12,7 +12,7 @@ fun GameBoosterTheme(
 ) {
     val context = LocalContext.current
 
-    val colorScheme = remember(colorMode) {
+    val colorScheme = remember(colorMode, context) {
         ThemeManager.buildM3DarkColorScheme(
             context = context,
             mode = colorMode

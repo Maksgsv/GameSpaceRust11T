@@ -355,14 +355,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): guard FloatingOverlayService bypass markTuningApplied, NaN slider flows, and appContext` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-35 — Guard ThemeManager dynamic color OEM crashes, MainActivity resume start & DashboardScreen appContext
+### [DONE] N-35 — Guard ThemeManager dynamic color OEM crashes, MainActivity resume start & DashboardScreen appContext
 - **Prioritas:** P1
 - **Kategori:** Error Handling | Memory Leak | State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/ui/theme/ThemeManager.kt`, `app/src/main/java/com/agate/gamebooster/ui/theme/Theme.kt`, `app/src/main/java/com/agate/gamebooster/ui/MainActivity.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/DashboardScreen.kt`
 - **Temuan & Rencana Perbaikan:** `ThemeManager.buildM3DarkColorScheme` memanggil `dynamicDarkColorScheme(context)` tanpa `try/catch` menghadapi bug resource OEM; `GameBoosterTheme` meng-cache `remember(colorMode)` tanpa kunci `context`; `MainActivity.onResume` memicu `startMonitoring` tanpa cek `!GameDetectorService.isRunning`; dan `DashboardScreen` meneruskan `Context` Activity ke `AndroidDashboardDataSource` & `HardwareTuningTab`. Ditambahkan fallback preset aman, key `remember(colorMode, context)`, cek `!GameDetectorService.isRunning`, dan `applicationContext`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): guard ThemeManager dynamic color crashes, MainActivity resume start, and DashboardScreen appContext` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 

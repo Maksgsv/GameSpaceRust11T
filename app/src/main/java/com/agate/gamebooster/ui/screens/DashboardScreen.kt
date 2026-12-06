@@ -62,10 +62,11 @@ import java.util.Locale
 @Composable
 fun DashboardScreen() {
     val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
     val coroutineScope = rememberCoroutineScope()
-    val stateHolder = remember(context, coroutineScope) {
+    val stateHolder = remember(appContext, coroutineScope) {
         DashboardStateHolder(
-            dataSource = AndroidDashboardDataSource(context),
+            dataSource = AndroidDashboardDataSource(appContext),
             scope = coroutineScope
         )
     }
@@ -152,7 +153,7 @@ fun DashboardScreen() {
                 )
 
                 2 -> HardwareTuningTab(
-                    context = context,
+                    context = appContext,
                     isGyroLockEnabled = isGlobalGyroLockEnabled,
                     isGyroHardwareActive = isGyroHardwareActive,
                     gyroHardwareInfo = gyroHardwareInfo,

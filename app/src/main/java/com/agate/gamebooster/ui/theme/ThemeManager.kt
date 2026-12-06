@@ -174,7 +174,11 @@ object ThemeManager {
         return when (mode) {
             ColorPaletteMode.SYSTEM -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    dynamicDarkColorScheme(context)
+                    try {
+                        dynamicDarkColorScheme(context)
+                    } catch (_: Exception) {
+                        buildPresetDarkColorScheme(EmeraldPreset)
+                    }
                 } else {
                     buildPresetDarkColorScheme(EmeraldPreset)
                 }
