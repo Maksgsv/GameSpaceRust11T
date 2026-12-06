@@ -10,9 +10,10 @@ use gamespace_agate::kernel::io::{
     write_atomic_secure,
 };
 use gamespace_agate::kernel::power::{
-    evaluate_charge_stop_safety, ChargeStopSafetyAction, PowerController, PowerSafetyConfig,
+    evaluate_charge_stop_safety, parse_battery_capacity, ChargeStopSafetyAction, PowerController,
+    PowerSafetyConfig, INPUT_SUSPEND_NODE,
 };
-use gamespace_agate::kernel::snapshot::KernelSnapshot;
+use gamespace_agate::kernel::snapshot::{KernelSnapshot, NodeEntry};
 use gamespace_agate::kernel::thermal::{
     BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF, BYPASS_CLBCCT, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF,
     STOCK_CLBCCT,
@@ -20,7 +21,7 @@ use gamespace_agate::kernel::thermal::{
 use gamespace_agate::kernel::touch::{
     TouchPreset, IOCTL_GET_CUR_VALUE, IOCTL_RESET_MODE, IOCTL_SET_CUR_VALUE,
 };
-use gamespace_agate::kernel::uclamp::{STOCK_FG_MIN, STOCK_TOP_APP_MIN};
+use gamespace_agate::kernel::uclamp::{sanitize_stock_uclamp, STOCK_FG_MIN, STOCK_TOP_APP_MIN};
 use gamespace_agate::kernel::uinput::parse_command_line;
 use gamespace_agate::{KernelManager, PerformanceLevel, TuningOptions};
 
@@ -626,4 +627,48 @@ fn test_touch_controller_with_state_dir_uses_custom_snapshot_path() {
     let km = KernelManager::with_state_dir(&dir);
     assert_eq!(km.touch.snapshot_path(), dir.join("touch_snapshot.json"));
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_battery_capacity_rejects_above_100_and_invalid() {
+    assert_eq!(parse_battery_capacity("0").unwrap(), 0);
+    assert_eq!(parse_battery_capacity(" 85\n").unwrap(), 85);
+    assert_eq!(parse_battery_capacity("100").unwrap(), 100);
+    assert!(parse_battery_capacity("101").is_err());
+    assert!(parse_battery_capacity("255").is_err());
+    assert!(parse_battery_capacity("").is_err());
+    assert!(parse_battery_capacity("-1").is_err());
+}
+
+#[test]
+fn test_uclamp_stock_sanitization_and_snapshot_safe_revert_never_suspends_charging() {
+    assert_eq!(sanitize_stock_uclamp(Some("10.00"), STOCK_TOP_APP_MIN), "10.00");
+    assert_eq!(sanitize_stock_uclamp(Some("0"), STOCK_TOP_APP_MIN), "0");
+    assert_eq!(sanitize_stock_uclamp(Some("max"), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some("NaN"), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some(""), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some("80.0"), STOCK_TOP_APP_MIN), STOCK_TOP_APP_MIN);
+    assert_eq!(sanitize_stock_uclamp(Some("-1"), STOCK_FG_MIN), STOCK_FG_MIN);
+
+    let tampered_input_suspend = NodeEntry {
+        path: INPUT_SUSPEND_NODE.to_string(),
+        value: "1".to_string(),
+        existed: true,
+        is_readable: true,
+        mode: 0o660,
+        uid: Some(1000),
+        gid: Some(1000),
+    };
+    assert_eq!(KernelSnapshot::safe_revert_value(&tampered_input_suspend), "0");
+
+    let tampered_uclamp = NodeEntry {
+        path: "/dev/cpuctl/top-app/cpu.uclamp.min".to_string(),
+        value: "max".to_string(),
+        existed: true,
+        is_readable: true,
+        mode: 0o644,
+        uid: None,
+        gid: None,
+    };
+    assert_eq!(KernelSnapshot::safe_revert_value(&tampered_uclamp), STOCK_TOP_APP_MIN);
 }

@@ -319,14 +319,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ### Wave 6 (Antrean Aktif)
 
-### [TODO] N-31 — Harden Rust PowerController, UclampManager, KernelSnapshot, ThermalController & DisplayController fail-closed safety invariants
+### [DONE] N-31 — Harden Rust PowerController, UclampManager, KernelSnapshot, ThermalController & DisplayController fail-closed safety invariants
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management
 - **Stack:** Rust
 - **Target File:** `src/kernel/power.rs`, `src/kernel/uclamp.rs`, `src/kernel/snapshot.rs`, `src/kernel/thermal.rs`, `src/kernel/display.rs`, `tests/kernel_tests.rs`
 - **Temuan & Rencana Perbaikan:** `read_battery_capacity` masih menerima angka `> 100`, `enable_charge_stop` tidak memastikan `disable_charge_stop` saat pembacaan kapasitas gagal ketika suspended, `tick_safety_monitor` gagal fail-closed ketika `input_suspend` tak terbaca pada node yang didukung, `UclampManager::restore_stock` / `KernelSnapshot::revert_all` belum menyaring nilai baseline/snapshot korup (misalnya `"max"` atau `input_suspend="1"`), `ThermalController::disable_thermal_throttling` gagal setengah jalan tanpa rollback penuh, dan `DisplayController::capture_baseline_once` belum memakai `ensure_secure_dir`. Ditambahkan `parse_battery_capacity`, guard fail-closed power, `sanitize_stock_uclamp`, `safe_revert_value`, rollback penuh thermal, `ensure_secure_dir`, serta 2 test integrasi di `tests/kernel_tests.rs`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): enforce Rust battery capacity range, uclamp/snapshot safe revert, and thermal rollback` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (8 + 23 = 31 passed) -> EXIT 0
 
 ### [TODO] N-32 — Fix RustEngineBridge state-dir shell precedence & appPid > 1, fail-closed PowerController & KernelTuner refresh-rate sanitization
 - **Prioritas:** P0

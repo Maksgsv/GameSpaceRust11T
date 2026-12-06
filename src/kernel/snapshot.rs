@@ -227,13 +227,27 @@ impl KernelSnapshot {
         Ok(())
     }
 
+    pub fn safe_revert_value(entry: &NodeEntry) -> &str {
+        match entry.path.as_str() {
+            INPUT_SUSPEND_NODE => "0",
+            "/dev/cpuctl/top-app/cpu.uclamp.min" => {
+                UclampManager::sanitize_stock_uclamp(Some(&entry.value), STOCK_TOP_APP_MIN)
+            }
+            "/dev/cpuctl/foreground/cpu.uclamp.min" => {
+                UclampManager::sanitize_stock_uclamp(Some(&entry.value), STOCK_FG_MIN)
+            }
+            _ => entry.value.as_str(),
+        }
+    }
+
     pub fn revert_all(&self) -> Result<()> {
         let mut first_err = None;
         for entry in self.scalar_nodes.values() {
             if !entry.existed {
                 continue;
             }
-            if let Err(e) = write_if_exists(&entry.path, &format!("{}\n", entry.value)) {
+            let val = Self::safe_revert_value(entry);
+            if let Err(e) = write_if_exists(&entry.path, &format!("{}\n", val)) {
                 log::warn!("Snapshot revert warning for {}: {}", entry.path, e);
                 if first_err.is_none() {
                     first_err = Some(e);
@@ -247,13 +261,14 @@ impl KernelSnapshot {
 
         for entry in self.scalar_nodes.values() {
             if entry.existed && entry.is_readable {
+                let val = Self::safe_revert_value(entry);
                 if let Ok(actual) = read_node(&entry.path) {
-                    if actual.trim() != entry.value {
+                    if actual.trim() != val {
                         log::warn!(
                             "Post-revert readback mismatch at {}: got '{}', expected '{}'",
                             entry.path,
                             actual.trim(),
-                            entry.value
+                            val
                         );
                     }
                 }

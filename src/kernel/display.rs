@@ -4,7 +4,7 @@ use std::process::Command;
 
 use crate::error::{GameSpaceError, Result};
 use crate::kernel::io::write_atomic_secure;
-use crate::kernel::snapshot::DEFAULT_AGATE_DIR;
+use crate::kernel::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
 
 pub const EXTREME_RR_BASELINE_NAME: &str = "display_extreme_rr.baseline";
 pub const PEAK_RR_BASELINE_NAME: &str = "display_peak_rr.baseline";
@@ -95,12 +95,12 @@ impl DisplayController {
                         .unwrap_or(false)
                 };
                 if valid {
-                    let _ = fs::create_dir_all(DEFAULT_AGATE_DIR);
+                    let _ = KernelSnapshot::ensure_secure_dir(Path::new(DEFAULT_AGATE_DIR));
                     let _ = write_atomic_secure(&path, &val, 0o600);
                 }
             }
             Ok(None) => {
-                let _ = fs::create_dir_all(DEFAULT_AGATE_DIR);
+                let _ = KernelSnapshot::ensure_secure_dir(Path::new(DEFAULT_AGATE_DIR));
                 let _ = write_atomic_secure(&path, UNSET_SENTINEL, 0o600);
             }
             Err(()) => {}

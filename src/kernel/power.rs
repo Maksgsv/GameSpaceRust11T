@@ -51,6 +51,20 @@ pub enum ChargeStopSafetyAction {
     ClearHysteresis,
 }
 
+pub fn parse_battery_capacity(raw: &str) -> Result<u8> {
+    let cap = raw
+        .trim()
+        .parse::<u8>()
+        .map_err(|e| GameSpaceError::Parse(format!("battery capacity: {}", e)))?;
+    if cap > 100 {
+        return Err(GameSpaceError::Parse(format!(
+            "battery capacity out of range: {}",
+            cap
+        )));
+    }
+    Ok(cap)
+}
+
 pub fn evaluate_charge_stop_safety(
     currently_suspended: bool,
     is_tripped: bool,
@@ -156,10 +170,7 @@ impl PowerController {
 
     pub fn read_battery_capacity(&self) -> Result<u8> {
         let content = read_node(BATTERY_CAPACITY_NODE)?;
-        content
-            .trim()
-            .parse::<u8>()
-            .map_err(|e| GameSpaceError::Parse(format!("battery capacity: {}", e)))
+        parse_battery_capacity(&content)
     }
 
     pub fn read_battery_temperature(&self) -> Result<f32> {
@@ -210,7 +221,15 @@ impl PowerController {
             return Err(GameSpaceError::NodeNotFound(INPUT_SUSPEND_NODE.to_string()));
         }
 
-        let cap = self.read_battery_capacity()?;
+        let cap = match self.read_battery_capacity() {
+            Ok(c) => c,
+            Err(e) => {
+                if self.is_suspended() {
+                    let _ = self.disable_charge_stop();
+                }
+                return Err(e);
+            }
+        };
         let resume_threshold = self
             .config
             .floor_percent
@@ -300,7 +319,10 @@ impl PowerController {
     pub fn tick_safety_monitor(&mut self) -> Result<bool> {
         let cap_res = self.read_battery_capacity();
         let temp_res = self.read_battery_temperature();
-        let currently_suspended = self.is_suspended();
+        let currently_suspended = match self.read_suspended_opt() {
+            Some(v) => v,
+            None => self.is_supported(),
+        };
 
         let action = evaluate_charge_stop_safety(
             currently_suspended,

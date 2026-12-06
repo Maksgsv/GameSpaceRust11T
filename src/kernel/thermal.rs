@@ -58,7 +58,7 @@ impl ThermalController {
             Ok(())
         })();
         if res.is_err() {
-            Self::resume_thermal_daemons();
+            let _ = Self::restore_thermal_defaults();
             return res;
         }
         log::info!("Thermal throttling limits disabled for active game session");
