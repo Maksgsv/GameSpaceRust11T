@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1–5 selesai 30/30 [DONE]; waktu `04:39 WIB < 05:00 WIB`, siap handoff untuk Wave 6)
+- **Status Sesi:** `IN_PROGRESS` (Wave 6: `N-31`..`N-35` siap dieksekusi)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `ae35332 fix(nightly): bound MacroScriptParser line allocation and harden SidebarToolsController checks`
+- **Commit Terakhir:** `f1008a4 chore(nightly): record wave 5 verification summary`
 
 ---
 
@@ -315,6 +315,55 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): bound MacroScriptParser line allocation and harden SidebarToolsController checks` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
+---
+
+### Wave 6 (Antrean Aktif)
+
+### [TODO] N-31 — Harden Rust PowerController, UclampManager, KernelSnapshot, ThermalController & DisplayController fail-closed safety invariants
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management
+- **Stack:** Rust
+- **Target File:** `src/kernel/power.rs`, `src/kernel/uclamp.rs`, `src/kernel/snapshot.rs`, `src/kernel/thermal.rs`, `src/kernel/display.rs`, `tests/kernel_tests.rs`
+- **Temuan & Rencana Perbaikan:** `read_battery_capacity` masih menerima angka `> 100`, `enable_charge_stop` tidak memastikan `disable_charge_stop` saat pembacaan kapasitas gagal ketika suspended, `tick_safety_monitor` gagal fail-closed ketika `input_suspend` tak terbaca pada node yang didukung, `UclampManager::restore_stock` / `KernelSnapshot::revert_all` belum menyaring nilai baseline/snapshot korup (misalnya `"max"` atau `input_suspend="1"`), `ThermalController::disable_thermal_throttling` gagal setengah jalan tanpa rollback penuh, dan `DisplayController::capture_baseline_once` belum memakai `ensure_secure_dir`. Ditambahkan `parse_battery_capacity`, guard fail-closed power, `sanitize_stock_uclamp`, `safe_revert_value`, rollback penuh thermal, `ensure_secure_dir`, serta 2 test integrasi di `tests/kernel_tests.rs`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-32 — Fix RustEngineBridge state-dir shell precedence & appPid > 1, fail-closed PowerController & KernelTuner refresh-rate sanitization
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/RustEngineBridge.kt`, `app/src/main/java/com/agate/gamebooster/kernel/PowerController.kt`, `app/src/main/java/com/agate/gamebooster/kernel/KernelTuner.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `ensureBinariesReady()` menuliskan `&& rm ... || true` tanpa subshell sehingga `|| true` menutupi kegagalan `mkdir`/`chmod`/`chown`; `startGuardDaemon` masih menerima `appPid == 1`; `PowerController.setBypassCharging` dan `checkAndEnforceFloor` belum fail-closed saat kapasitas tidak valid atau JSON status null; dan `KernelTuner.setDisplayRefreshRate` belum menyaring nilai refresh rate selain `60`/`90`/`120`. Ditambahkan `buildPrepareStateDirCommand`, guard `appPid > 1`, fail-closed `PowerController`, helper `sanitizeRefreshRate`, serta 2 test baru di `SafetySanitizationTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-33 — Harden GameDetectorService thermal safety net fail-closed on blind sensors, reuse orientationHandler & guard stopService
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management | Memory Leak
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorParserTest.kt`
+- **Temuan & Rencana Perbaikan:** `startSafetyNetWatchdog()` me-reset counter panas jika kedua sensor suhu terbaca invalid/NaN berulang kali sehingga thermal bypass tetap aktif dalam kondisi buta sensor; `startOrientationSync()` mengalokasikan `Handler(Looper.getMainLooper())` baru tanpa pembersihan; dan panggilan `stopService()` belum dilindungi `try/catch`. Ditambahkan `ThermalSafetyTracker` (trip setelah 2 pembacaan panas atau 3 pembacaan buta berturut-turut), field `orientationHandler` + `removeCallbacksAndMessages(null)`, guard `stopService`, serta test di `GameDetectorParserTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-34 — Fix FloatingOverlayService premature markTuningApplied, bypass error state recovery, appContext & NaN slider flow guards
+- **Prioritas:** P1
+- **Kategori:** State Management | Memory Leak | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
+- **Temuan & Rencana Perbaikan:** `handleBypassToggle` memanggil `markTuningApplied()` sebelum `setBypassCharging` sukses dan tidak menyinkronkan ulang status tombol saat exception; `TelemetryCollector`, `setMediaMuted`, dan `setVolumeFraction` menerima `Service` `this` bukan `applicationContext`; serta `handleBrightnessChange`/`handleVolumeChange` meneruskan nilai slider sebelum menyaring `isFinite()`/rentang. Diterapkan `applicationContext`, pemindahan `markTuningApplied` setelah `actualActive`, rekonsiliasi state saat error, dan sanitasi flow slider.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-35 — Guard ThemeManager dynamic color OEM crashes, MainActivity resume start & DashboardScreen appContext
+- **Prioritas:** P1
+- **Kategori:** Error Handling | Memory Leak | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/ui/theme/ThemeManager.kt`, `app/src/main/java/com/agate/gamebooster/ui/theme/Theme.kt`, `app/src/main/java/com/agate/gamebooster/ui/MainActivity.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/DashboardScreen.kt`
+- **Temuan & Rencana Perbaikan:** `ThemeManager.buildM3DarkColorScheme` memanggil `dynamicDarkColorScheme(context)` tanpa `try/catch` menghadapi bug resource OEM; `GameBoosterTheme` meng-cache `remember(colorMode)` tanpa kunci `context`; `MainActivity.onResume` memicu `startMonitoring` tanpa cek `!GameDetectorService.isRunning`; dan `DashboardScreen` meneruskan `Context` Activity ke `AndroidDashboardDataSource` & `HardwareTuningTab`. Ditambahkan fallback preset aman, key `remember(colorMode, context)`, cek `!GameDetectorService.isRunning`, dan `applicationContext`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
 ```markdown
@@ -345,6 +394,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 04:00 WIB | Nightly Autonomous | Wave 4 selesai 6/6 `[DONE]`, total 24/24 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `04:00 WIB < 05:00 WIB`; siap review/audit Wave 5 |
 | 2026-12-07 04:06 WIB | Nightly Autonomous | Rencana Wave 5 (6 item prioritas: `N-25` s/d `N-30`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 5 (`00:00–06:00 WIB`) |
 | 2026-12-07 04:39 WIB | Nightly Autonomous | Wave 5 selesai 6/6 `[DONE]`, total 30/30 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `04:39 WIB < 05:00 WIB`; siap review/audit Wave 6 |
+| 2026-12-07 04:46 WIB | Nightly Autonomous | Rencana Wave 6 (5 item prioritas: `N-31` s/d `N-35`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 6 (`00:00–06:00 WIB`) |
 
 ---
 
