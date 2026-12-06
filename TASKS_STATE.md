@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE], `02:40 WIB < 05:00 WIB`; siap review/lanjut Wave 3)
+- **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `d4bc694 fix(nightly): fix AppIconView stale icon/cancellation, NaN guards, and hot-path allocs`
+- **Commit Terakhir:** `84bab36 chore(nightly): record wave 2 verification summary`
 
 ---
 
@@ -143,6 +143,64 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): fix AppIconView stale icon/cancellation, NaN guards, and hot-path allocs` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
+---
+
+### Wave 3 (Antrean Aktif)
+
+### [TODO] N-13 — Track charge-stop restore errors, preserve dirty flag & remove uinput write_raw_events Vec alloc
+- **Prioritas:** P0
+- **Kategori:** Error Handling | UI/FPS | State Management
+- **Stack:** Rust
+- **Target File:** `src/kernel/mod.rs`, `src/kernel/uinput.rs`, `tests/kernel_tests.rs`
+- **Temuan & Rencana Perbaikan:** `KernelManager::restore_default_mode()` mengabaikan error `disable_charge_stop()` dan tetap menghapus `tuning.active` walau langkah restore gagal; `mark_tuning_active` belum memakai `write_atomic_secure`; `try_acquire_grab` tidak membatasi iterasi drain; serta `write_raw_events` mengalokasikan `Vec<InputEvent>` di tiap frame sentuhan. Lacak error `disable_charge_stop()`, hanya hapus `tuning.active` saat `first_err.is_none()`, gunakan `write_atomic_secure`, batasi loop grab drain max 64 iterasi, pakai buffer stack `[InputEvent; 64]` untuk frame normal `uinput`, dan tambah 2 test di `tests/kernel_tests.rs`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-14 — Harden GameDetectorService thermal NaN guard, monitor/watchdog loops & exitJob race
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorSessionTest.kt`
+- **Temuan & Rencana Perbaikan:** `screenWakeSignal.receive()` bisa melempar `ClosedReceiveChannelException` saat `onDestroy()`, loop monitor & watchdog belum menangkap exception non-pembatalan, `recoverOrReconcileStartup()` belum diproteksi exception, perbandingan suhu thermal di watchdog belum mengecek `isFinite()`, dan `exitJob = null` pada akhir grace period dapat menimpa `exitJob` baru. Tambahkan `isThermalReadingValid`/`isThermalThresholdExceeded`, `receiveCatching()`, proteksi `CancellationException`-safe di loop & reconcile, guard identitas `exitJob`, dan unit test validator thermal.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-15 — Serialize FloatingOverlayService async jobs, prevent stuck RAM cleaner & harden post-destroy guards
+- **Prioritas:** P0
+- **Kategori:** State Management | Error Handling | Memory Leak
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
+- **Temuan & Rencana Perbaikan:** `refreshLiveControlStateAsync`, `reloadShortcutsAsync`, `loadInitialMappingProfileAsync`, `handlePerfLevelChange`, `handleBypassToggle`, dan `handleToggleRecord` belum men-cancel/menjaga job paralel yang tumpang tindih maupun membersihkan job di `onDestroy()`, `handleCleanRam()` tidak mereset `isCleaningRam = false` saat terjadi exception, dan sejumlah `withContext(Dispatchers.Main)` / `collapseSidebar` belum mengecek `isOverlayInitialized`. Serialisasi job, batalkan seluruh job pada `onDestroy()`, jamin reset `isCleaningRam`, dan tambahkan guard post-destroy.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-16 — Guard TouchEngine post-destroy calls, nested hold loops & swipe step bounds
+- **Prioritas:** P1
+- **Kategori:** State Management | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchEngine.kt`, `app/src/test/java/com/agate/gamebooster/mapping/TouchEngineTest.kt`
+- **Temuan & Rencana Perbaikan:** `TouchEngine` tidak memiliki flag `isDestroyed` sehingga `prepareAsync`/`pauseInjection`/`onTriggerTouch`/`cancelAll` setelah `destroy()` tetap bisa menjadwalkan job atau menyentuh injector yang sudah mati; `hasImmediateHoldLoop` hanya memeriksa level teratas tanpa rekursi ke loop bersarang; `destroy()` tidak membersihkan `heldFlags`/`orderIndices`; dan `executeRawSwipeOnSlot` belum membatasi batas atas `steps`. Tambahkan `AtomicBoolean isDestroyed`, rekursi `hasImmediateHoldLoop`, cleanup map lengkap, batas `steps.coerceIn(4, 500)`, serta 2 unit test di `TouchEngineTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-17 — Fix UinputTouchInjector listener leak/overflow & empty profile/ID guards
+- **Prioritas:** P1
+- **Kategori:** Memory Leak | Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/UinputTouchInjector.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MappingModels.kt`, `app/src/main/java/com/agate/gamebooster/mapping/JsonProfileManager.kt`, `app/src/test/java/com/agate/gamebooster/mapping/JsonProfileSerializationTest.kt`, `app/src/test/java/com/agate/gamebooster/mapping/UinputCoordMappingTest.kt`
+- **Temuan & Rencana Perbaikan:** `UinputTouchInjector.sendLine()` tidak melepas `DisplayListener` saat pipe daemon mati; `prepare()`/`destroyLocked()` menelan status `InterruptedException`; `parseReadyDimensions` rentan integer overflow jika nilai `Int.MAX_VALUE`; `GameMappingStore.activeProfile()` memanggil `.first()` pada list kosong; `deleteProfile()` tidak mengecek `remaining.isEmpty()`; dan JSON dengan `"id": ""` meloloskan ID kosong. Perbaiki seluruh guard beserta `parseReadyDimensionsOrNull` dan unit test baru di kedua kelas test.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-18 — Fix UsageMonitorHelper failed-root retry debounce & cap MacroScriptParser loop/line bounds
+- **Prioritas:** P1
+- **Kategori:** Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/root/UsageMonitorHelper.kt`, `app/src/main/java/com/agate/gamebooster/mapping/MacroScriptParser.kt`, `app/src/test/java/com/agate/gamebooster/mapping/MacroScriptParserTest.kt`
+- **Temuan & Rencana Perbaikan:** `UsageMonitorHelper.ensurePermissionsAndCleanLegacy()` tetap menyetel timestamp debounce `60 detik` meski root belum tersedia atau eksekusi shell gagal sehingga pemanggilan berikutnya terblokir; serta `MacroScriptParser.parse()` menerima jumlah baris tak terbatas dan `loop <count>` sangat besar tanpa batas wajar. Hanya perbarui debounce saat root aktif & eksekusi sukses, batasi `MAX_SCRIPT_LINES = 500` & `MAX_LOOP_COUNT = 1000`, serta tambah unit test di `MacroScriptParserTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
 ```markdown
@@ -167,6 +225,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 02:04 WIB | Nightly Autonomous | Wave 1 selesai 6/6 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `< 05:00 WIB`; lanjut perencanaan audit Wave 2 |
 | 2026-12-07 02:11 WIB | Nightly Autonomous | Rencana Wave 2 (6 item prioritas: `N-07` s.d. `N-12`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 2 (`00:00–06:00 WIB`) |
 | 2026-12-07 02:40 WIB | Nightly Autonomous | Wave 2 selesai 6/6 `[DONE]`, total 12/12 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `02:40 WIB < 05:00 WIB`; siap review/audit Wave 3 |
+| 2026-12-07 02:44 WIB | Nightly Autonomous | Rencana Wave 3 (6 item prioritas: `N-13` s.d. `N-18`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 3 (`00:00–06:00 WIB`) |
 
 ---
 
