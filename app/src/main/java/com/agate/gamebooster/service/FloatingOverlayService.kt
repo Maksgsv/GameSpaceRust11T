@@ -169,7 +169,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         lifecycleRegistry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        telemetryCollector = TelemetryCollector(scope, this)
+        telemetryCollector = TelemetryCollector(scope, applicationContext)
 
         touchInjector = UinputTouchInjector(applicationContext)
         touchEngine = TouchEngine(
@@ -813,8 +813,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         bypassJob?.cancel()
         bypassJob = scope.launch(Dispatchers.IO) {
             try {
-                com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(appCtx)
-                com.agate.gamebooster.kernel.KernelSnapshotManager.markTuningApplied(appCtx)
+                if (enable) {
+                    com.agate.gamebooster.kernel.KernelSnapshotManager.ensureSnapshot(appCtx)
+                }
                 resolveActiveGamePackage(appCtx)?.let {
                     GameConfigManager.setAppBypassCharging(appCtx, it, enable)
                 }
@@ -825,6 +826,9 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                     floor = floor,
                     maxBatteryTempC = maxBatTempC
                 )
+                if (enable && actualActive) {
+                    com.agate.gamebooster.kernel.KernelSnapshotManager.markTuningApplied(appCtx)
+                }
                 withContext(Dispatchers.Main) {
                     if (!isOverlayInitialized) return@withContext
                     controlState.value = controlState.value.copy(isBypassCharging = actualActive)
@@ -833,6 +837,11 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                 throw ce
             } catch (e: Exception) {
                 Log.w(TAG, "handleBypassToggle error: ${e.message}")
+                val actual = runCatching { kernelTuner.power.isBypassActive() }.getOrDefault(false)
+                withContext(Dispatchers.Main) {
+                    if (!isOverlayInitialized) return@withContext
+                    controlState.value = controlState.value.copy(isBypassCharging = actual)
+                }
             }
         }
     }
@@ -911,7 +920,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun handleToggleMute(mute: Boolean) {
-        val newVolume = SidebarToolsController.setMediaMuted(this, mute)
+        val newVolume = SidebarToolsController.setMediaMuted(applicationContext, mute)
         volumeFlow.value = newVolume
         controlState.value = controlState.value.copy(isMuted = mute)
     }
@@ -934,12 +943,13 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun handleBrightnessChange(fraction: Float) {
-        brightnessFlow.value = fraction
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0.05f, 1f) else brightnessFlow.value
+        brightnessFlow.value = safeFraction
         brightnessJob?.cancel()
         brightnessJob = scope.launch(Dispatchers.IO) {
             try {
                 delay(40L)
-                SidebarToolsController.setBrightnessFraction(fraction)
+                SidebarToolsController.setBrightnessFraction(safeFraction)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -949,12 +959,13 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun handleVolumeChange(fraction: Float) {
-        volumeFlow.value = fraction
-        val nowMuted = fraction <= 0.01f
+        val safeFraction = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else volumeFlow.value
+        volumeFlow.value = safeFraction
+        val nowMuted = safeFraction <= 0.01f
         if (controlState.value.isMuted != nowMuted) {
             controlState.value = controlState.value.copy(isMuted = nowMuted)
         }
-        SidebarToolsController.setVolumeFraction(this, fraction)
+        SidebarToolsController.setVolumeFraction(applicationContext, safeFraction)
     }
 
     private fun handleLaunchFloatingApp(packageName: String) {

@@ -346,14 +346,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): fail-closed GameDetectorService thermal safety on blind sensors and clean orientation handler` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-34 — Fix FloatingOverlayService premature markTuningApplied, bypass error state recovery, appContext & NaN slider flow guards
+### [DONE] N-34 — Fix FloatingOverlayService premature markTuningApplied, bypass error state recovery, appContext & NaN slider flow guards
 - **Prioritas:** P1
 - **Kategori:** State Management | Memory Leak | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/FloatingOverlayService.kt`
 - **Temuan & Rencana Perbaikan:** `handleBypassToggle` memanggil `markTuningApplied()` sebelum `setBypassCharging` sukses dan tidak menyinkronkan ulang status tombol saat exception; `TelemetryCollector`, `setMediaMuted`, dan `setVolumeFraction` menerima `Service` `this` bukan `applicationContext`; serta `handleBrightnessChange`/`handleVolumeChange` meneruskan nilai slider sebelum menyaring `isFinite()`/rentang. Diterapkan `applicationContext`, pemindahan `markTuningApplied` setelah `actualActive`, rekonsiliasi state saat error, dan sanitasi flow slider.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): guard FloatingOverlayService bypass markTuningApplied, NaN slider flows, and appContext` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-35 — Guard ThemeManager dynamic color OEM crashes, MainActivity resume start & DashboardScreen appContext
 - **Prioritas:** P1
