@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 class TouchEngineTest {
 
@@ -201,6 +202,77 @@ class TouchEngineTest {
             )
             assertFalse(engine.hasImmediateHoldLoop(listOf(MacroOp.Loop(2, listOf(clickOp)))))
             assertFalse(engine.hasImmediateHoldLoop(listOf(MacroOp.Loop(-2, listOf(clickOp)))))
+        } finally {
+            engine.destroy()
+        }
+    }
+
+    @Test
+    fun freesSlotsWhenInjectorThrowsOnUp() {
+        val upFailures = AtomicInteger(0)
+        val simUpFailures = AtomicInteger(0)
+        val events = CopyOnWriteArrayList<String>()
+        val flakyInjector = object : TouchInjector {
+            override val maxSlots: Int = 2
+
+            override fun prepare(): Boolean = true
+
+            override fun dispatchDown(pointerId: Int, screenX: Float, screenY: Float) {
+                events.add("DOWN:$pointerId")
+            }
+
+            override fun dispatchMove(pointerId: Int, screenX: Float, screenY: Float) {
+                events.add("MOVE:$pointerId")
+            }
+
+            override fun dispatchUp(pointerId: Int) {
+                upFailures.incrementAndGet()
+                throw RuntimeException("simulated uinput failure")
+            }
+
+            override fun dispatchSimultaneousUp(pointerIds: List<Int>) {
+                simUpFailures.incrementAndGet()
+                throw RuntimeException("simulated uinput failure")
+            }
+
+            override fun dispatchSimultaneousDown(pointers: List<Pair<Int, Pair<Float, Float>>>) {
+                events.add("SIMULTANEOUS_DOWN:${pointers.size}")
+            }
+
+            override fun releaseAll() {}
+
+            override fun shutdown() {}
+        }
+
+        val engine = TouchEngine(
+            injector = flakyInjector,
+            screenBoundsProvider = { 1000 to 1000 }
+        )
+        try {
+            val swipeNode = MappingNodeConfig(
+                id = "swipe_flaky",
+                mode = ActionMode.SWIPE,
+                swipeDurationMs = 25L,
+                targets = listOf(TargetPoint(x = 0.2f, y = 0.2f), TargetPoint(x = 0.8f, y = 0.8f))
+            )
+            repeat(4) { attempt ->
+                engine.onTriggerTouch(swipeNode, MotionEvent.ACTION_DOWN)
+                assertTrue(waitUntil { upFailures.get() >= attempt + 1 })
+                Thread.sleep(25L)
+            }
+            assertEquals(4, events.count { it.startsWith("DOWN:") })
+
+            val multiNode = MappingNodeConfig(
+                id = "macro_flaky",
+                mode = ActionMode.MULTI_TOUCH_MACRO,
+                macroScript = "multiclick 100 100 200 200"
+            )
+            repeat(4) { attempt ->
+                engine.onTriggerTouch(multiNode, MotionEvent.ACTION_DOWN)
+                assertTrue(waitUntil { simUpFailures.get() >= attempt + 1 })
+                Thread.sleep(25L)
+            }
+            assertEquals(4, events.count { it == "SIMULTANEOUS_DOWN:2" })
         } finally {
             engine.destroy()
         }

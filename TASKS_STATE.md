@@ -270,14 +270,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): handle evdev SYN_DROPPED, cap phys_frame, and detach on fatal read error` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (8 + 21 = 29 passed) -> EXIT 0
 
-### [TODO] N-26 — Fix TouchEngine permanent slot leaks on injector exceptions, remap overwrite & macroProgramCache growth
+### [DONE] N-26 — Fix TouchEngine permanent slot leaks on injector exceptions, remap overwrite & macroProgramCache growth
 - **Prioritas:** P0
 - **Kategori:** Memory Leak | State Management | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchEngine.kt`, `app/src/test/java/com/agate/gamebooster/mapping/TouchEngineTest.kt`
-- **Temuan & Rencana Perbaikan:** `releaseSlotIfCurrent()` dan `MacroOp.MultiClick` `finally` tidak membungkus `freeSlot` dengan `try/finally`, sehingga exception dari `TouchInjector` membuat virtual slot di `slotInUse` bocor permanen. Selain itu overwrite `heldRemapSlots` tidak melepas pasangan lama, `macroProgramCache` tidak dibatasi ukurannya, serta `MacroOp.Delay`/`Slide` tidak memiliki guard durasi defensif. Ditambahkan helper `releaseSlotPairAsync`, `try/finally` + guard `CancellationException` di seluruh path `injector`, pembatasan cache `MAX_MACRO_CACHE_ENTRIES = 64`, clamp defensif durasi, serta test di `TouchEngineTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `releaseSlotIfCurrent()` dan `MacroOp.MultiClick` `finally` tidak membungkus `freeSlot` dengan `try/finally`, sehingga exception dari `TouchInjector` membuat virtual slot di `slotInUse` bocor permanen. Selain itu overwrite `heldRemapSlots` tidak melepas pasangan lama, `macroProgramCache` tidak dibatasi ukurannya, serta `MacroOp.Delay`/`Slide` tidak memiliki guard durasi defensif. Ditambahkan helper `releaseSlotPairAsync` & `launchRemapTargetDown`, `try/finally` + guard `CancellationException` di seluruh path `injector`, pembatasan cache `MAX_MACRO_CACHE_ENTRIES = 64`, clamp defensif durasi, serta test `freesSlotsWhenInjectorThrowsOnUp` di `TouchEngineTest`.
+- **Status Percobaan:** 2/3
+- **Commit & Verifikasi:** `fix(nightly): guarantee TouchEngine slot release on injector errors and cap macro cache` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-27 — Harden UinputTouchInjector monotonic timeout, EOF exit, DisplayListener rollback & dead-daemon cleanup
 - **Prioritas:** P0
