@@ -203,14 +203,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ### Wave 4 (Antrean Aktif)
 
-### [TODO] N-19 — Harden Rust WatchdogDaemon heartbeat/PID safety, CLI restore snapshot ordering & TouchController snapshot retention
+### [DONE] N-19 — Harden Rust WatchdogDaemon heartbeat/PID safety, CLI restore snapshot ordering & TouchController snapshot retention
 - **Prioritas:** P0
 - **Kategori:** Error Handling | State Management
 - **Stack:** Rust
 - **Target File:** `src/guard/daemon.rs`, `src/bin/cli.rs`, `src/kernel/touch.rs`, `src/kernel/mod.rs`, `tests/kernel_tests.rs`
-- **Temuan & Rencana Perbaikan:** `WatchdogDaemon::new` tidak menyaring `app_pid <= 1`, `run()` menyisakan `guard.heartbeat` saat keluar bersih via `guard.stop`, dan `heartbeat_age_secs` dapat langsung men-trip bila ada heartbeat sesi lama (`last_beat < started_mono`). Selain itu subcommand `restore` pada `fpsgo`/`ppm`/`uclamp` di `cli.rs` memanggil `ensure_snapshot()` sebelum restore, `uinput-daemon` menerima dimensi `<= 0`, `TouchController::restore_stock()` menghapus `touch_snapshot.json` meski ioctl gagal, dan `KernelManager::with_state_dir()` tidak meneruskan `state_dir` ke `TouchController`. Perbaiki seluruh guard & tambah test di `tests/kernel_tests.rs`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `WatchdogDaemon::new` tidak menyaring `app_pid <= 1`, `run()` menyisakan `guard.heartbeat` saat keluar bersih via `guard.stop`, dan `heartbeat_age_secs` dapat langsung men-trip bila ada heartbeat sesi lama (`last_beat < started_mono`). Selain itu subcommand `restore` pada `fpsgo`/`ppm`/`uclamp` di `cli.rs` memanggil `ensure_snapshot()` sebelum restore, `uinput-daemon` menerima dimensi `<= 0`, `TouchController::restore_stock()` menghapus `touch_snapshot.json` meski ioctl gagal, dan `KernelManager::with_state_dir()` tidak meneruskan `state_dir` ke `TouchController`. Seluruhnya diperbaiki beserta `evaluate_heartbeat_age_secs` dan 2 unit test baru di `tests/kernel_tests.rs`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): harden Rust watchdog heartbeat/PID, CLI restore snapshot, and touch snapshot retention` | `cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` (6 + 21 = 27 passed) -> EXIT 0
 
 ### [TODO] N-20 — Enforce fail-closed charge-stop safety in PowerController & verify guard PID before root kill in RustEngineBridge
 - **Prioritas:** P0

@@ -88,7 +88,7 @@ impl KernelManager {
     pub fn with_state_dir(state_dir: &Path) -> Self {
         Self {
             snapshot: None,
-            touch: TouchController::new(),
+            touch: TouchController::with_state_dir(state_dir),
             power: PowerController::with_state_dir(PowerSafetyConfig::default(), state_dir),
             zones: ThermalZones::default(),
             zones_probed: false,

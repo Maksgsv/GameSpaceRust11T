@@ -256,10 +256,15 @@ fn run(args: &[String]) -> gamespace_agate::Result<()> {
         }
         "fpsgo" => {
             let mode = args.get(2).map(String::as_str).unwrap_or("");
-            km.ensure_snapshot()?;
             match mode {
-                "off" | "disable" => FpsgoController::disable_throttling()?,
-                "balanced" => FpsgoController::apply_balanced()?,
+                "off" | "disable" => {
+                    km.ensure_snapshot()?;
+                    FpsgoController::disable_throttling()?;
+                }
+                "balanced" => {
+                    km.ensure_snapshot()?;
+                    FpsgoController::apply_balanced()?;
+                }
                 "restore" => FpsgoController::restore_defaults()?,
                 _ => {
                     return Err(gamespace_agate::GameSpaceError::InvalidConfiguration(
@@ -270,11 +275,19 @@ fn run(args: &[String]) -> gamespace_agate::Result<()> {
         }
         "ppm" => {
             let mode = args.get(2).map(String::as_str).unwrap_or("");
-            km.ensure_snapshot()?;
             match mode {
-                "extreme" | "lock" => PpmController::lock_max_frequencies()?,
-                "balanced" => PpmController::apply_balanced_frequencies()?,
-                "unthrottle" => PpmController::disable_throttling_policies_only()?,
+                "extreme" | "lock" => {
+                    km.ensure_snapshot()?;
+                    PpmController::lock_max_frequencies()?;
+                }
+                "balanced" => {
+                    km.ensure_snapshot()?;
+                    PpmController::apply_balanced_frequencies()?;
+                }
+                "unthrottle" => {
+                    km.ensure_snapshot()?;
+                    PpmController::disable_throttling_policies_only()?;
+                }
                 "restore" => PpmController::restore_default_governor()?,
                 _ => {
                     return Err(gamespace_agate::GameSpaceError::InvalidConfiguration(
@@ -285,10 +298,15 @@ fn run(args: &[String]) -> gamespace_agate::Result<()> {
         }
         "uclamp" => {
             let mode = args.get(2).map(String::as_str).unwrap_or("");
-            km.ensure_snapshot()?;
             match mode {
-                "extreme" => UclampManager::apply_gaming_mode()?,
-                "balanced" => UclampManager::apply_balanced_mode()?,
+                "extreme" => {
+                    km.ensure_snapshot()?;
+                    UclampManager::apply_gaming_mode()?;
+                }
+                "balanced" => {
+                    km.ensure_snapshot()?;
+                    UclampManager::apply_balanced_mode()?;
+                }
                 "restore" => UclampManager::restore_stock(None, None)?,
                 _ => {
                     return Err(gamespace_agate::GameSpaceError::InvalidConfiguration(
@@ -447,10 +465,12 @@ fn main() {
         let w = args
             .get(2)
             .and_then(|s| s.parse::<i32>().ok())
+            .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_PANEL_WIDTH);
         let h = args
             .get(3)
             .and_then(|s| s.parse::<i32>().ok())
+            .filter(|&v| v > 0)
             .unwrap_or(DEFAULT_PANEL_HEIGHT);
         if let Err(e) = run_uinput_daemon(w, h) {
             eprintln!("uinput-daemon error: {}", e);

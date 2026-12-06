@@ -136,6 +136,17 @@ impl TouchController {
         }
     }
 
+    pub fn with_state_dir(state_dir: &Path) -> Self {
+        Self {
+            device_path: TOUCH_DEV_PATH.to_string(),
+            snapshot_path: state_dir.join("touch_snapshot.json"),
+        }
+    }
+
+    pub fn snapshot_path(&self) -> &Path {
+        &self.snapshot_path
+    }
+
     pub fn is_supported(&self) -> bool {
         node_exists(&self.device_path)
     }
@@ -292,7 +303,9 @@ impl TouchController {
             }
         }
 
-        let _ = fs::remove_file(&self.snapshot_path);
+        if first_err.is_none() {
+            let _ = fs::remove_file(&self.snapshot_path);
+        }
 
         match first_err {
             Some(e) => Err(e),

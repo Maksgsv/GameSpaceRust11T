@@ -559,3 +559,71 @@ fn test_uinput_parse_command_line_edge_cases() {
     assert!(parse_command_line("B D:0:10:20;BAD").is_err());
     assert!(parse_command_line("UNKNOWN 1 2").is_err());
 }
+
+#[test]
+fn test_watchdog_heartbeat_age_and_invalid_pid_sanitization() {
+    let dir = temp_test_dir("guard_hb_age");
+    let hb_path = WatchdogDaemon::heartbeat_path(&dir);
+
+    // Prior-session stale heartbeat (100 < started_mono 5000) should clamp to started_mono
+    fs::write(&hb_path, "100\n").unwrap();
+    assert_eq!(
+        WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 5002, 5000),
+        2
+    );
+    assert_eq!(
+        WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 5030, 5000),
+        30
+    );
+
+    // Fresh monotonic heartbeat
+    fs::write(&hb_path, "5020\n").unwrap();
+    assert_eq!(
+        WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 5024, 5000),
+        4
+    );
+
+    // Wall-clock / future timestamp (> now_mono + 2) falls back to file mtime bounded by since_start
+    fs::write(&hb_path, "1796581880\n").unwrap();
+    let age = WatchdogDaemon::evaluate_heartbeat_age_secs(&hb_path, 200, 100);
+    assert!(
+        age <= 5,
+        "expected fresh wall-clock fallback age <= 5s, got {}",
+        age
+    );
+
+    // Invalid PIDs (<= 1) are filtered to None, valid PID > 1 preserved
+    let d_zero = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(0),
+        ..Default::default()
+    });
+    assert_eq!(d_zero.config().app_pid, None);
+
+    let d_neg = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(-1),
+        ..Default::default()
+    });
+    assert_eq!(d_neg.config().app_pid, None);
+
+    let d_init = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(1),
+        ..Default::default()
+    });
+    assert_eq!(d_init.config().app_pid, None);
+
+    let d_valid = WatchdogDaemon::new(GuardConfig {
+        app_pid: Some(4321),
+        ..Default::default()
+    });
+    assert_eq!(d_valid.config().app_pid, Some(4321));
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_touch_controller_with_state_dir_uses_custom_snapshot_path() {
+    let dir = temp_test_dir("touch_state_dir");
+    let km = KernelManager::with_state_dir(&dir);
+    assert_eq!(km.touch.snapshot_path(), dir.join("touch_snapshot.json"));
+    let _ = fs::remove_dir_all(dir);
+}
