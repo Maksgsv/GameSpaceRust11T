@@ -1,6 +1,6 @@
 # GEMINI.md — Aturan Wajib Nightly Autonomous Relay (Game Space App)
 
-Dokumen ini adalah kontrak kerja wajib bagi **Agent 1 (00:30 WIB)** dan **Agent 2 (02:45 WIB)** saat menjalankan siklus **Nightly Autonomous Auto-Improve Relay** pada proyek **Game Space (Xiaomi 11T / `agate`)**.
+Dokumen ini adalah kontrak kerja wajib bagi agen otomatis saat menjalankan siklus **Nightly Autonomous Auto-Improve Relay** pada jendela aktif **00:00–06:00 WIB** (mulai **00:00 WIB**, estafet **03:00 WIB**, finalizer guard **05:45 WIB**, **hard stop 06:00 WIB**) untuk proyek **Game Space (Xiaomi 11T / `agate`)**.
 
 ---
 
@@ -37,6 +37,21 @@ Dokumen ini adalah kontrak kerja wajib bagi **Agent 1 (00:30 WIB)** dan **Agent 
 4. **Perlindungan Kontrak JNI & Binary Prebuilt:**
    - Jangan mengubah atau menimpa file prebuilt `app/src/main/jniLibs/arm64-v8a/libgamespace_agate.so` dan `libgamespace_cli.so` secara sembarangan tanpa rebuild penuh yang terverifikasi.
    - Jika mengubah signature fungsi native di `src/jni/bridge.rs` atau `GameSpaceNative.kt`, wajib menjaga sinkronisasi dua arah serta aturan di `app/proguard-rules.pro`.
+
+### Batas Jam Kerja (00:00–06:00 WIB) & Effort Maksimal
+
+1. **Cek Jam Lokal Wajib (`00:00–06:00 WIB`):**
+   - Di awal sesi **dan sebelum memulai setiap item baru**, jalankan cek waktu sistem lokal:
+     ```powershell
+     Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'
+     ```
+   - **Jendela aktif:** `00:00–05:59 WIB`. Jika jam lokal saat ini berada di rentang `06:00–23:59 WIB` (`hour >= 6`), **SEGERA BERHENTI** tanpa mengubah, menulis, atau meng-commit file apa pun.
+2. **Soft Stop (`05:40 WIB`) & Hard Cutoff (`05:55 WIB` / `06:00 WIB`):**
+   - Mulai pukul **`05:40 WIB`**, dilarang memulai item `[TODO]` baru. Segera jalankan Final Gate verification (6 perintah), lengkapi `## RINGKASAN HASIL MALAM INI` di `TASKS_STATE.md`, dan lakukan commit finalisasi sebelum `06:00 WIB`.
+   - Mulai pukul **`05:55 WIB`**, hentikan seluruh pekerjaan baru. Jika ada perubahan kode setengah jalan yang belum lolos verifikasi, rollback aman (`git checkout -- .`), perbarui status di `TASKS_STATE.md`, commit `TASKS_STATE.md`, dan berhenti sebelum **`06:00 WIB`**.
+3. **Effort Maksimal:**
+   - Jalankan audit dan perbaikan secara mendalam dengan model/konfigurasi effort tertinggi (`Orchestrator (Neon)`).
+   - Jika mendelegasikan sub-tugas audit mendalam atau estafet lintas akun (`antigravity` / `antigravity_2`), wajib gunakan model dengan effort tertinggi (`gemini-4-neon` dengan `thought_level: "xhigh"` atau `gemini-pro-orchestrator-neon`). Jangan pernah menurunkan ke `low`, `medium`, atau model ringan.
 
 ---
 

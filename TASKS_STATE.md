@@ -1,6 +1,6 @@
 # TASKS_STATE.md — Status Estafet Nightly Auto-Improve Relay
 
-File ini adalah papan status estafet bersama antara **Agent 1 (00:30 WIB)** dan **Agent 2 (02:45 WIB)** pada branch `auto-improve/nightly`.
+File ini adalah papan status estafet bersama untuk siklus **Nightly Autonomous Auto-Improve Relay** pada jendela aktif **00:00–06:00 WIB** (mulai **00:00 WIB**, estafet **03:00 WIB**, finalizer guard **05:45 WIB**, **hard stop 06:00 WIB**) pada branch `auto-improve/nightly`.
 Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikasi kode atau mengubah status di file ini.
 
 ---
@@ -9,7 +9,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** Belum berjalan (Setup Awal)
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `READY` — Menunggu audit & eksekusi perdana oleh Agent 1 (00:30 WIB)
+- **Status Sesi:** `READY` — Menunggu jadwal otomatis `00:00 WIB` (Hard Stop `06:00 WIB`)
 - **Agen Terakhir:** Setup Awal
 - **Commit Terakhir:** `chore: setup nightly autonomous relay workflow`
 
@@ -31,7 +31,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 ## ANTREAN TUGAS MALAM INI
 
-> *Belum ada item aktif. Agent 1 akan mengisi maksimal 6 item prioritas (`N-01` .. `N-06`) setelah melakukan audit mendalam pada pukul 00:30 WIB.*
+> *Belum ada item aktif. Siklus otomatis akan mengisi maksimal 6 item prioritas per wave (`N-01` .. `N-06`) mulai pukul `00:00 WIB` hingga batas `06:00 WIB`.*
 
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
@@ -52,7 +52,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 | Waktu (WIB) | Agen | Aksi / Progress | Status Working Tree | Catatan Handoff |
 | :--- | :--- | :--- | :--- | :--- |
-| Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md` | Clean | Siap untuk jadwal Agent 1 (00:30 WIB) |
+| Setup Awal | Setup | Inisialisasi `auto-improve/nightly`, `GEMINI.md`, `TASKS_STATE.md`, `NIGHTLY_SETUP_GUIDE.md` | Clean | Siap untuk jadwal otomatis `00:00–06:00 WIB` (mulai `00:00 WIB`) |
 
 ---
 

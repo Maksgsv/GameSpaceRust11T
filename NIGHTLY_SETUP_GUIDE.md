@@ -1,6 +1,6 @@
 # NIGHTLY_SETUP_GUIDE.md — Panduan Setup T3 Code Nightly Relay
 
-Panduan ini menjelaskan cara menghubungkan **2 Akun Google Antigravity** di **T3 Code** dan memasang **2 Scheduled Tasks** untuk menjalankan estafet **Nightly Autonomous Auto-Improve Relay** pada proyek **Game Space (Xiaomi 11T / `agate`)**.
+Panduan ini menjelaskan arsitektur jadwal **Nightly Autonomous Auto-Improve Relay** yang aktif otomatis pada jendela **00:00–06:00 WIB** (mulai **00:00 WIB**, estafet **03:00 WIB**, finalizer **05:45 WIB**, **hard stop 06:00 WIB**) menggunakan **effort paling tinggi** (`Orchestrator (Neon)` + delegasi `thought_level: xhigh` lintas akun `antigravity` & `antigravity_2`) pada proyek **Game Space (Xiaomi 11T / `agate`)**.
 
 ---
 
@@ -46,86 +46,84 @@ Sistem estafet memanfaatkan dua akun Antigravity berbeda agar batas kuota harian
 
 ---
 
-## 3. Dua Prompt Siap Salin untuk Scheduled Tasks T3 Code
+## 3. Jadwal Otomatis Aktif di T3 Code (`00:00–06:00 WIB`, Max Effort)
 
-Buka menu **Scheduled Tasks** di T3 Code, lalu buat 2 jadwal berikut dengan menyalin prompt apa adanya.
+Seluruh jadwal dijalankan otomatis melalui fitur **Scheduled Tasks** T3 Code yang terikat ke thread worktree terisolasi (`auto-improve/nightly`) dengan model **`Orchestrator (Neon)`** (effort planner maksimal bawaan) dan opsi delegasi effort tertinggi (`gemini-4-neon` + `thought_level: "xhigh"`) pada `antigravity` maupun `antigravity_2`:
 
-### Scheduled Task 1 — Agent 1 (Audit & Eksekusi Utama)
-- **Title:** `Nightly Auto-Improve - Agent 1 (Game Space)`
-- **Schedule:** Fixed Time — **00:30** setiap hari (WIB)
-- **Environment:** Akun Antigravity 1 (Default)
-- **Model:** `Orchestrator (Neon)`
-- **Effort:** `High`
-- **Session Mode:** Fresh session per run (`freshSession: true`) pada direktori repo lokal (`auto-improve/nightly`)
+### Scheduled Task 1 — Mulai Siklus & Audit Mendalam (`00:00 WIB`)
+- **Title:** `Game Space Self-Improve — Mulai 00:00 WIB (Max Effort)`
+- **Schedule:** Fixed Time — **00:00** setiap hari (WIB)
+- **Model & Effort:** `Orchestrator (Neon)` (max planner effort; delegasi sub-tugas menggunakan `gemini-4-neon` + `thought_level: xhigh` atau `gemini-pro-orchestrator-neon`)
+- **Session Mode:** Fresh session per run pada thread worktree terisolasi (`bindToCurrentThread: true`, `freshSession: true`)
 
-**Prompt siap salin:**
+**Prompt aktif:**
 
 ```text
-Kamu adalah Agent 1 dalam sistem Nightly Autonomous Auto-Improve Relay untuk proyek Game Space App (Xiaomi 11T / agate — hybrid Android Kotlin/Compose + Rust JNI/CLI).
+Kamu menjalankan Siklus 1 Self-Improve Otomatis (00:00–06:00 WIB, Effort Maksimal) untuk proyek Game Space App (Xiaomi 11T / agate — hybrid Android Kotlin/Compose + Rust JNI/CLI).
+
+ATURAN BATAS JAM KERJA (WAJIB DIPATUHI):
+1. Cek waktu lokal terlebih dahulu dengan PowerShell: `Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'`.
+2. Jendela aktif HANYA 00:00–05:59 WIB. Jika jam lokal saat ini >= 06 (`(Get-Date).Hour -ge 6`), SEGERA BERHENTI tanpa mengubah atau meng-commit file apa pun.
+3. Sebelum memulai setiap item, cek ulang jam lokal:
+   - Jika waktu >= 05:40 WIB: DILARANG memulai item baru; jalankan Final Gate (6 perintah), tulis `## RINGKASAN HASIL MALAM INI` dan set `Status Sesi: COMPLETED` di `TASKS_STATE.md`, commit `chore(nightly): finalize nightly relay summary`, lalu BERHENTI sebelum 06:00 WIB.
+   - Jika waktu >= 05:55 WIB: hentikan segera; jika ada perubahan belum terverifikasi di working tree, rollback (`git checkout -- .`), catat kondisi di `TASKS_STATE.md`, commit `TASKS_STATE.md`, dan BERHENTI.
 
 LANGKAH WAJIB AWAL SESI:
-1. Baca penuh file GEMINI.md dan TASKS_STATE.md di root proyek. Patuhi seluruh aturan di GEMINI.md tanpa pengecualian.
-2. Pastikan branch Git aktif adalah `auto-improve/nightly` (cek dengan `git branch --show-current`; jika belum, lakukan `git checkout auto-improve/nightly`). DILARANG KERAS bekerja di `main`/`master`, melakukan `git push`, atau menyentuh file sensitif (.env*, keystore.properties, local.properties, *.jks, *.keystore, *.p12).
-3. Cek `git status --short`. Jika ada sisa perubahan kotor dari sesi malam sebelumnya yang belum terselesaikan, rapikan atau catat kondisinya terlebih dahulu sebelum memulai audit malam ini.
+1. Baca penuh GEMINI.md dan TASKS_STATE.md di root proyek. Patuhi seluruh aturan keamanan branch dan verifikasi tanpa pengecualian.
+2. Pastikan branch Git aktif adalah `auto-improve/nightly` (`git branch --show-current`). DILARANG KERAS bekerja di `main`/`master`, menjalankan `git push`, atau menyentuh file sensitif (.env*, keystore.properties, local.properties, *.jks, *.keystore, *.p12).
+3. Cek `git status --short` dan rapikan atau tangani sisa perubahan kotor jika ada.
 
-TUGAS AUDIT & PERENCANAAN (MAKSIMAL 6 ITEM):
-1. Lakukan audit mendalam pada codebase Android (`app/src/main/java/com/agate/gamebooster/**`) dan Rust (`src/**`), dengan prioritas ketat sesuai GEMINI.md:
-   - Memory & resource leak (CoroutineScope/Job, BroadcastReceiver, DisplayListener, WindowManager views, Handler callbacks, child process/stream uinput-daemon, FD/sysfs).
-   - Frame-rate drop / lag UI (I/O atau root shell di Dispatchers.Main, recomposition Compose berlebihan, alokasi berulang di TelemetryCollector / onDraw / onTouchEvent).
-   - Bug state management & concurrency (race condition @Volatile/StateFlow/Mutex, JNI KERNEL_MANAGER lock, session lifecycle masuk/keluar game, rotasi, thermal bypass & watchdog recovery).
-   - Error handling & safety hardening (CancellationException tertelan, WindowManager/Security exception, validasi input/parsing/NaN, jaminan fallback restore stok).
-2. Reset daftar antrean malam sebelumnya di `TASKS_STATE.md`, perbarui Metadata Sesi dengan tanggal hari ini dan status `IN_PROGRESS`, lalu isi maksimal 6 item prioritas (`N-01` s/d `N-06`, urut P0 -> P1 -> P2) berstatus `[TODO]` lengkap dengan target file, baris, serta temuan yang benar-benar terverifikasi di kode.
-3. Commit inisialisasi antrean malam ini dengan pesan `chore(nightly): plan nightly audit queue` sebelum mulai mengedit kode.
-
-TUGAS EKSEKUSI (SIKLUS ATOMIC COMMIT):
-1. Kerjakan item `[TODO]` satu per satu secara berurutan. Maksimal 1 item berstatus `[IN_PROGRESS]` dalam 1 waktu.
-2. Untuk setiap item:
-   - Ubah statusnya menjadi `[IN_PROGRESS]` di `TASKS_STATE.md`.
-   - Terapkan perbaikan bersih, terfokus, dan tambahkan/perbarui unit test bila memungkinkan.
-   - Jalankan seluruh perintah verifikasi wajib di GEMINI.md sesuai stack yang disentuh (`cargo clippy --all-targets -- -D warnings`, `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`, `cargo test` untuk Rust; `.\gradlew.bat testDebugUnitTest`, `.\gradlew.bat lintDebug`, `.\gradlew.bat assembleDebug` untuk Android; atau semua jika lintas JNI/CLI). Catatan Windows PowerShell 5.1: jangan gunakan `&&` atau `||`, gunakan `;` dan cek `$LASTEXITCODE`.
-   - Jika gagal 3x pada item yang sama: jalankan `git checkout -- .`, hapus file baru untracked percobaan gagal bila ada, tandai `[SKIPPED]` beserta alasan teknis di `TASKS_STATE.md`, commit `TASKS_STATE.md` saja (`chore(nightly): skip <ID> after 3 failed attempts`), lalu lanjut ke item berikutnya.
-   - Jika lolos verifikasi: perbarui status menjadi `[DONE]` di `TASKS_STATE.md`, cek `git status --short`, lalu lakukan atomic commit: `git add .` diikuti `git commit -m "fix(nightly): <deskripsi singkat>"`.
-3. Sebelum mengakhiri sesi (atau jika seluruh 6 item selesai), perbarui tabel `## LOG ESTAFET (AGENT 1 -> AGENT 2)` di `TASKS_STATE.md` dan commit pembaruan log bila ada perubahan tertunda. Jangan jalankan `git push`.
+TUGAS AUDIT & EKSEKUSI (EFFORT PALING TINGGI):
+1. Lakukan audit mendalam Android (`app/src/main/java/com/agate/gamebooster/**`) dan Rust (`src/**`) dengan prioritas GEMINI.md (memory/resource leak, UI/FPS lag, state/concurrency, error handling & hardware safety). Bila mendelegasikan sub-tugas audit/verifikasi paralel atau estafet lintas akun (`antigravity` / `antigravity_2`), wajib pakai effort tertinggi (`gemini-4-neon` dengan `options: { thought_level: "xhigh" }` atau `gemini-pro-orchestrator-neon`).
+2. Reset antrean malam sebelumnya di `TASKS_STATE.md`, isi tanggal hari ini, set `Status Sesi: IN_PROGRESS`, dan tambahkan maksimal 6 item prioritas terverifikasi (`N-01` s/d `N-06`). Commit antrean dengan `chore(nightly): plan nightly audit queue`.
+3. Kerjakan satu per satu (maksimal 1 `[IN_PROGRESS]`), lengkapi unit test, loloskan verifikasi wajib GEMINI.md (PowerShell 5.1: gunakan `;` dan cek `$LASTEXITCODE`, jangan `&&`/`||`), lalu atomic commit `fix(nightly): <deskripsi singkat>` (atau fail-safe 3x rollback + `[SKIPPED]`).
+4. Jika seluruh item selesai sebelum 05:00 WIB, mulai gelombang audit berikutnya (maks 6 item baru) dan lanjutkan hingga soft stop 05:40 WIB. Sebelum berakhir, perbarui `## LOG ESTAFET (AGENT 1 -> AGENT 2)` di `TASKS_STATE.md`. Jangan pernah `git push`.
 ```
 
 ---
 
-### Scheduled Task 2 — Agent 2 (Estafet Pemulihan, Penyelesaian & Finalisasi)
-- **Title:** `Nightly Auto-Improve - Agent 2 (Estafet & Finalisasi)`
-- **Schedule:** Fixed Time — **02:45** setiap hari (WIB)
-- **Environment:** Akun Antigravity 2 (Separate Environment)
-- **Model:** `Orchestrator (Neon)`
-- **Effort:** `Medium`
-- **Session Mode:** Fresh session per run (`freshSession: true`) pada direktori repo lokal yang sama (`auto-improve/nightly`)
+### Scheduled Task 2 — Estafet Tengah Malam & Lanjutan (`03:00 WIB`)
+- **Title:** `Game Space Self-Improve — Estafet 03:00 WIB (Max Effort)`
+- **Schedule:** Fixed Time — **03:00** setiap hari (WIB)
+- **Model & Effort:** `Orchestrator (Neon)` (max planner effort; delegasi sub-tugas menggunakan `gemini-4-neon` + `thought_level: xhigh` atau `gemini-pro-orchestrator-neon`)
+- **Session Mode:** Fresh session per run pada thread worktree terisolasi (`bindToCurrentThread: true`, `freshSession: true`)
 
-**Prompt siap salin:**
+**Prompt aktif:**
 
 ```text
-Kamu adalah Agent 2 (Estafet & Finalisasi) dalam sistem Nightly Autonomous Auto-Improve Relay untuk proyek Game Space App (Xiaomi 11T / agate — hybrid Android Kotlin/Compose + Rust JNI/CLI).
+Kamu menjalankan Siklus Estafet 03:00 WIB (jendela aktif 00:00–06:00 WIB, Effort Maksimal) untuk proyek Game Space App (Xiaomi 11T / agate — hybrid Android Kotlin/Compose + Rust JNI/CLI).
 
-LANGKAH WAJIB AWAL SESI & PEMULIHAN ESTAFET:
-1. Baca penuh file GEMINI.md dan TASKS_STATE.md di root proyek. Patuhi seluruh aturan di GEMINI.md tanpa pengecualian.
-2. Pastikan branch Git aktif adalah `auto-improve/nightly` (cek `git branch --show-current`; jika belum, jalankan `git checkout auto-improve/nightly`). DILARANG KERAS bekerja di `main`/`master`, melakukan `git push`, atau menyentuh file sensitif (.env*, keystore.properties, local.properties, *.jks, *.keystore, *.p12).
-3. Jalankan `git status --short` dan `git diff --stat` untuk memeriksa apakah Agent 1 terputus karena limit kuota saat mengerjakan item `[IN_PROGRESS]`:
-   - Jika ada item `[IN_PROGRESS]` dan ada perubahan kode di working tree: evaluasi `git diff`, lanjutkan/perbaiki sampai tuntas lalu verifikasi penuh sesuai GEMINI.md. Jika perubahan setengah jalan tersebut rusak atau sudah melewati 3x percobaan gagal, jalankan `git checkout -- .`, tandai `[SKIPPED]` dengan alasan jelas di `TASKS_STATE.md`, dan commit catatan skip tersebut.
-   - Jika ada item `[IN_PROGRESS]` namun working tree bersih, mulai kerjakan item tersebut dari awal.
-   - Jika semua item sudah `[DONE]` atau `[SKIPPED]` (atau antrean kosong), lanjut langsung ke tahap Final Verification & Ringkasan.
+ATURAN BATAS JAM KERJA (WAJIB DIPATUHI):
+1. Cek waktu lokal terlebih dahulu: `Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'`. Jika `(Get-Date).Hour -ge 6`, SEGERA BERHENTI tanpa mengubah apa pun.
+2. Sebelum memulai setiap item, cek jam lokal: soft stop memulai item baru pada `05:40 WIB` (langsung Final Gate + ringkasan + commit final), hard cutoff `05:55 WIB` (rollback perubahan menggantung, catat di `TASKS_STATE.md`, berhenti sebelum `06:00 WIB`).
 
-PENYELESAIAN SISA ANTREAN:
-1. Kerjakan seluruh sisa item `[TODO]` di `TASKS_STATE.md` satu per satu dengan siklus Atomic Commit yang sama (maksimal 1 `[IN_PROGRESS]`, verifikasi wajib lulus sebelum commit, fail-safe rollback + `[SKIPPED]` jika gagal 3x, format commit `fix(nightly): <deskripsi singkat>`).
-2. Catatan Windows PowerShell 5.1: jangan gunakan `&&` atau `||` saat menjalankan perintah shell; gunakan `;` dan cek `$LASTEXITCODE`.
+LANGKAH PEMULIHAN & EKSEKUSI:
+1. Baca penuh GEMINI.md dan TASKS_STATE.md. Pastikan branch aktif adalah `auto-improve/nightly` dan working tree bebas file sensitif. Jangan pernah `git push`.
+2. Jika `TASKS_STATE.md` sudah berstatus `COMPLETED` untuk tanggal hari ini dan waktu >= `05:00 WIB` serta `git status --short` bersih, langsung berhenti. Jika waktu < `05:00 WIB`, lakukan gelombang audit tambahan (maks 6 item) dan eksekusi hingga `05:40 WIB`.
+3. Cek `git status --short` dan `git diff --stat`: pulihkan item `[IN_PROGRESS]` yang terputus limit/turn (lanjutkan sampai lolos verifikasi + atomic commit, atau fail-safe rollback + `[SKIPPED]` jika rusak/gagal 3x).
+4. Selesaikan seluruh sisa item `[TODO]` secara berurutan dengan effort maksimal (bila mendelegasikan ke `antigravity` / `antigravity_2`, gunakan `gemini-4-neon` `thought_level: "xhigh"` atau `gemini-pro-orchestrator-neon`), aturan PowerShell 5.1 (pakai `;`, bukan `&&`), dan atomic commit `fix(nightly): <deskripsi singkat>`.
+5. Setelah semua selesai atau memasuki >= `05:40 WIB`, jalankan Final Gate lengkap (6 perintah Rust + Android), perbarui `## LOG ESTAFET (AGENT 1 -> AGENT 2)` & `## RINGKASAN HASIL MALAM INI`, set `Status Sesi: COMPLETED`, lalu commit `chore(nightly): finalize nightly relay summary`.
+```
 
-FINAL GATE VERIFICATION & RINGKASAN HASIL:
-1. Setelah tidak ada lagi item `[IN_PROGRESS]` atau `[TODO]`, jalankan **SELURUH 6 perintah verifikasi penuh** sebagai gerbang akhir tanpa pengecualian:
-   - `cargo clippy --all-targets -- -D warnings`
-   - `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`
-   - `cargo test`
-   - `.\gradlew.bat testDebugUnitTest`
-   - `.\gradlew.bat lintDebug`
-   - `.\gradlew.bat assembleDebug`
-   Jika ada regresi yang baru terdeteksi pada Final Gate, perbaiki dan commit dengan `fix(nightly): <deskripsi singkat>`, lalu ulangi keenam perintah hingga semua EXIT 0.
-2. Perbarui Metadata Sesi, tabel `## LOG ESTAFET (AGENT 1 -> AGENT 2)`, dan isi lengkap bagian `## RINGKASAN HASIL MALAM INI` di `TASKS_STATE.md` (total item `[DONE]`/`[SKIPPED]`/`[TODO]`, daftar commit `git log main..auto-improve/nightly --oneline`, hasil exact keenam verifikasi, serta catatan/risiko untuk review pagi hari).
-3. Commit finalisasi dengan pesan `chore(nightly): finalize nightly relay summary`. Jangan jalankan `git push`.
+---
+
+### Scheduled Task 3 — Finalizer & Hard-Stop Guard (`05:45 WIB`)
+- **Title:** `Game Space Self-Improve — Finalizer & Stop 06:00 WIB`
+- **Schedule:** Fixed Time — **05:45** setiap hari (WIB)
+- **Model & Effort:** `Orchestrator (Neon)`
+- **Session Mode:** Fresh session per run pada thread worktree terisolasi (`bindToCurrentThread: true`, `freshSession: true`)
+
+**Prompt aktif:**
+
+```text
+Kamu adalah Finalizer & Hard-Stop Guard (05:45 WIB, batas mutlak berhenti 06:00 WIB) untuk Game Space App di branch `auto-improve/nightly`.
+
+1. Cek waktu lokal: `Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz'`. Jika `(Get-Date).Hour -ge 6`, SEGERA BERHENTI tanpa mengubah apa pun.
+2. Baca GEMINI.md dan TASKS_STATE.md, lalu cek `git branch --show-current` dan `git status --short`.
+3. Jika `TASKS_STATE.md` sudah berstatus `COMPLETED` untuk tanggal hari ini DAN `git status --short` bersih, langsung selesai tanpa perubahan apa pun.
+4. Jika belum selesai: DILARANG memulai item `[TODO]` baru. Jika ada perubahan kode setengah jalan di working tree, rollback dengan `git checkout -- .` dan kembalikan item `[IN_PROGRESS]` ke `[TODO]` dengan catatan handoff.
+5. Jika waktu masih < `05:54 WIB`, jalankan Final Gate verification (6 perintah Rust + Android sesuai GEMINI.md) sepanjang tidak melewati `05:58 WIB`.
+6. Isi `## RINGKASAN HASIL MALAM INI` & `## LOG ESTAFET (AGENT 1 -> AGENT 2)` di `TASKS_STATE.md`, set `Status Sesi: COMPLETED (Stopped at 06:00 WIB limit)`, commit `chore(nightly): finalize nightly relay summary`, lalu BERHENTI sebelum `06:00 WIB`. Jangan pernah `git push`.
 ```
 
 ---
