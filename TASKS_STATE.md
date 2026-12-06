@@ -11,7 +11,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Branch Aktif:** `auto-improve/nightly`
 - **Status Sesi:** `IN_PROGRESS` (Wave 1 selesai 6/6 [DONE]; Wave 2 aktif 6 item: `N-07` s.d. `N-12`)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `ff82d39 fix(nightly): move startup root binary init off main thread and guard root callback` (memfinalisasi `N-09`)
+- **Commit Terakhir:** `abaf666 fix(nightly): prevent GyroBoostController HandlerThread leak and stale post-unlock Hz`
 
 ---
 
@@ -116,14 +116,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): prevent GyroBoostController HandlerThread leak and stale post-unlock Hz` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-10 — Serialize DashboardStateHolder concurrent refreshes & harden launch/dialog state
+### [DONE] N-10 — Serialize DashboardStateHolder concurrent refreshes & harden launch/dialog state
 - **Prioritas:** P1
 - **Kategori:** State Management | Error Handling
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolder.kt`, `app/src/main/java/com/agate/gamebooster/ui/screens/dashboard/DashboardDialogs.kt`, `app/src/test/java/com/agate/gamebooster/ui/screens/dashboard/DashboardStateHolderTest.kt`
-- **Temuan & Rencana Perbaikan:** `refreshLibrary()`, `readMiniTelemetry()`, `toggleTelemetryShield()`, dan `refreshTouchProfiles()` dapat berjalan tumpang tindih dan menimpa UI state secara out-of-order; `auditTelemetry`/`cleanBackgroundApps` tidak menangkap exception non-pembatalan sehingga flag loading tersangkut atau scope crash; `launchGame()` dapat double-tap dan melempar exception ke UI jika launch intent gagal; serta `SidebarShortcutsDialog`/`AddGameDialog` bisa menulis/menimpa state secara out-of-order. Serialisasi/batalkan job stale, amankan exception & launch rollback, sanitasi finite values di mini telemetry, dan tambah 4 test baru di `DashboardStateHolderTest`.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `refreshLibrary()`, `readMiniTelemetry()`, `toggleTelemetryShield()`, dan `refreshTouchProfiles()` dapat berjalan tumpang tindih dan menimpa UI state secara out-of-order; `auditTelemetry`/`cleanBackgroundApps` tidak menangkap exception non-pembatalan sehingga flag loading tersangkut atau scope crash; `launchGame()` dapat double-tap dan melempar exception ke UI jika launch intent gagal; serta `SidebarShortcutsDialog`/`AddGameDialog` bisa menulis/menimpa state secara out-of-order. Ditambahkan pembatalan job stale (`refreshLibraryJob`, `miniTelemetryJob`, `telemetryShieldJob`, `touchProfilesJob`, `launchJob`, `saveJob`), merge aman `refreshTouchProfiles`, sanitasi `isFinite()` mini telemetry, rollback tuning aman di `launchGame()`, recovery exception non-pembatalan, serta 4 unit test baru di `DashboardStateHolderTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): serialize DashboardStateHolder refreshes and harden launch/dialog state` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-11 — Fix TouchOverlayManager & MappingEditorUi leaks, attach rollback & zero-screen guard
 - **Prioritas:** P1

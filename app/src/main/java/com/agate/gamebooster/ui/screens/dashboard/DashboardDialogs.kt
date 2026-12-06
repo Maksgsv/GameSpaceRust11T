@@ -69,6 +69,7 @@ import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.theme.M3StatusError
 import com.agate.gamebooster.ui.theme.M3StatusGreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -84,6 +85,7 @@ internal fun SidebarShortcutsDialog(
     var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
+    var saveJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) {
@@ -173,8 +175,10 @@ internal fun SidebarShortcutsDialog(
                                     if (isSelected) updatedSet.remove(app.packageName)
                                     else updatedSet.add(app.packageName)
                                     selectedPackages = updatedSet
-                                    coroutineScope.launch(Dispatchers.IO) {
-                                        GameConfigManager.setSidebarShortcutPackages(context, updatedSet.toList())
+                                    val snapshot = updatedSet.toList()
+                                    saveJob?.cancel()
+                                    saveJob = coroutineScope.launch(Dispatchers.IO) {
+                                        GameConfigManager.setSidebarShortcutPackages(context, snapshot)
                                     }
                                 },
                                 shape = MaterialTheme.shapes.medium,
@@ -398,17 +402,14 @@ internal fun AddGameDialog(
                             Surface(
                                 onClick = {
                                     val isAdded = !app.isAddedToLibrary
+                                    allApps = allApps.map {
+                                        if (it.packageName == app.packageName) it.copy(isAddedToLibrary = isAdded)
+                                        else it
+                                    }
                                     coroutineScope.launch(Dispatchers.IO) {
                                         GameConfigManager.setGameEnabled(context, app.packageName, isAdded)
                                         if (isAdded && GameConfigManager.isAutoDetectEnabled(context)) {
                                             GameDetectorService.startMonitoring(context)
-                                        }
-                                        val updated = allApps.map {
-                                            if (it.packageName == app.packageName) it.copy(isAddedToLibrary = isAdded)
-                                            else it
-                                        }
-                                        withContext(Dispatchers.Main) {
-                                            allApps = updated
                                         }
                                     }
                                 },

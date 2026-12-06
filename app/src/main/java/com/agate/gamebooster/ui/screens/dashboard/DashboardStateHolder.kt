@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
 import com.agate.gamebooster.kernel.GyroBoostController
 import com.agate.gamebooster.kernel.KernelTuner
 import com.agate.gamebooster.kernel.RustEngineBridge
@@ -17,9 +18,11 @@ import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.FloatingOverlayService
 import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.service.GameSpaceNative
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -155,11 +158,11 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
             if (statusJson != null) {
                 if (soc == null) {
                     val s = statusJson.optDouble("socTempC", -1.0)
-                    if (s > 0.0) soc = s.toInt()
+                    if (s.isFinite() && s > 0.0) soc = s.toInt()
                 }
                 if (bat == null) {
                     val b = statusJson.optDouble("batTempC", -1.0)
-                    if (b > 0.0) bat = b.toInt()
+                    if (b.isFinite() && b > 0.0) bat = b.toInt()
                 }
             }
         }
@@ -287,8 +290,9 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
             return false
         }
         GameDetectorService.markManualLaunchPending(app.packageName)
+        val tuner = KernelTuner()
+        var tuningApplied = false
         try {
-            val tuner = KernelTuner()
             val customProfile = GameConfigManager.getCustomTouchProfile(appContext, app.packageName)
             val perfLevel = GameConfigManager.getGamePerfLevel(appContext, app.packageName)
             val enableCpuLock = (perfLevel == "extreme")
@@ -297,6 +301,7 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
             val enableFpsgoBypass = GameConfigManager.isAppFpsgoDisabled(appContext, app.packageName)
             val refreshRate = GameConfigManager.getGameRefreshRate(appContext, app.packageName)
             val thermalBypass = GameConfigManager.isThermalBypassEnabled(appContext)
+            tuningApplied = true
             tuner.applyExtremeMode(
                 enableCpuLock = enableCpuLock,
                 touchProfile = customProfile,
@@ -315,9 +320,16 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
                 appContext.startActivity(launchIntent)
             }
             return true
-        } catch (e: Throwable) {
+        } catch (ce: CancellationException) {
             GameDetectorService.clearManualLaunchPending(app.packageName)
-            throw e
+            throw ce
+        } catch (e: Exception) {
+            GameDetectorService.clearManualLaunchPending(app.packageName)
+            if (tuningApplied && GameDetectorService.activeGamePackage == null) {
+                runCatching { tuner.restoreDefaultMode(appContext) }
+            }
+            Log.w("DashboardDataSource", "Failed launching ${app.packageName}: ${e.message}")
+            return false
         }
     }
 }
@@ -341,6 +353,12 @@ class DashboardStateHolder(
         }
     )
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
+
+    private var refreshLibraryJob: Job? = null
+    private var miniTelemetryJob: Job? = null
+    private var telemetryShieldJob: Job? = null
+    private var touchProfilesJob: Job? = null
+    private var launchJob: Job? = null
 
     fun initialize() {
         scope.launch(mainDispatcher) {
@@ -402,7 +420,8 @@ class DashboardStateHolder(
     }
 
     fun refreshLibrary() {
-        scope.launch(mainDispatcher) {
+        refreshLibraryJob?.cancel()
+        refreshLibraryJob = scope.launch(mainDispatcher) {
             refreshLibraryInternal()
         }
     }
@@ -432,7 +451,8 @@ class DashboardStateHolder(
     }
 
     fun readMiniTelemetry() {
-        scope.launch(mainDispatcher) {
+        miniTelemetryJob?.cancel()
+        miniTelemetryJob = scope.launch(mainDispatcher) {
             val mini = withContext(ioDispatcher) { dataSource.readMiniTelemetry() }
             _uiState.update {
                 it.copy(
@@ -474,7 +494,8 @@ class DashboardStateHolder(
 
     fun toggleTelemetryShield(enabled: Boolean) {
         _uiState.update { it.copy(isTelemetryShieldEnabled = enabled) }
-        scope.launch(ioDispatcher) {
+        telemetryShieldJob?.cancel()
+        telemetryShieldJob = scope.launch(ioDispatcher) {
             dataSource.setTelemetryShield(enabled)
         }
     }
@@ -503,14 +524,17 @@ class DashboardStateHolder(
                         isCleaning = false
                     )
                 }
-            } catch (t: Throwable) {
+            } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isCleaning = false) }
-                throw t
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isCleaning = false) }
             }
         }
     }
 
     fun auditTelemetry() {
+        if (_uiState.value.isAuditingTelemetry) return
         _uiState.update { it.copy(isAuditingTelemetry = true) }
         scope.launch(mainDispatcher) {
             try {
@@ -522,14 +546,17 @@ class DashboardStateHolder(
                         isAuditDialogOpen = true
                     )
                 }
-            } catch (t: Throwable) {
+            } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isAuditingTelemetry = false) }
-                throw t
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isAuditingTelemetry = false) }
             }
         }
     }
 
     fun reAuditTelemetry() {
+        if (_uiState.value.isAuditingTelemetry) return
         _uiState.update { it.copy(isAuditingTelemetry = true) }
         scope.launch(mainDispatcher) {
             try {
@@ -540,9 +567,11 @@ class DashboardStateHolder(
                         isAuditingTelemetry = false
                     )
                 }
-            } catch (t: Throwable) {
+            } catch (ce: CancellationException) {
                 _uiState.update { it.copy(isAuditingTelemetry = false) }
-                throw t
+                throw ce
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isAuditingTelemetry = false) }
             }
         }
     }
@@ -554,14 +583,20 @@ class DashboardStateHolder(
     }
 
     fun refreshTouchProfiles() {
-        scope.launch(mainDispatcher) {
-            val currentApps = _uiState.value.libraryApps
-            val updatedApps = withContext(ioDispatcher) {
-                currentApps.map { entry ->
-                    entry.copy(touchProfile = dataSource.getCustomTouchProfile(entry.packageName))
-                }
+        touchProfilesJob?.cancel()
+        touchProfilesJob = scope.launch(mainDispatcher) {
+            val packages = _uiState.value.libraryApps.map { it.packageName }
+            if (packages.isEmpty()) return@launch
+            val updatedByPackage = withContext(ioDispatcher) {
+                packages.associateWith { pkg -> dataSource.getCustomTouchProfile(pkg) }
             }
-            _uiState.update { it.copy(libraryApps = updatedApps) }
+            _uiState.update { current ->
+                current.copy(
+                    libraryApps = current.libraryApps.map { entry ->
+                        updatedByPackage[entry.packageName]?.let { entry.copy(touchProfile = it) } ?: entry
+                    }
+                )
+            }
         }
     }
 
@@ -571,11 +606,13 @@ class DashboardStateHolder(
             withContext(ioDispatcher) {
                 dataSource.saveGameProfile(app.packageName, update)
             }
+            refreshLibraryJob?.cancel()
             refreshLibraryInternal()
         }
     }
 
     fun saveAndLaunchGame(app: AppEntry, update: DashboardGameProfileUpdate) {
+        if (launchJob?.isActive == true) return
         _uiState.update { it.copy(selectedGameForOption = null) }
         val updatedApp = app.copy(
             perfLevel = update.perfLevel,
@@ -587,10 +624,11 @@ class DashboardStateHolder(
             isFpsgoDisabled = update.fpsgoBypass,
             isCpuLockEnabled = (update.perfLevel == "extreme")
         )
-        scope.launch(mainDispatcher) {
+        launchJob = scope.launch(mainDispatcher) {
             withContext(ioDispatcher) {
                 dataSource.saveGameProfile(app.packageName, update)
             }
+            refreshLibraryJob?.cancel()
             refreshLibraryInternal()
             withContext(ioDispatcher) {
                 dataSource.launchGame(updatedApp)
@@ -604,12 +642,14 @@ class DashboardStateHolder(
             withContext(ioDispatcher) {
                 dataSource.removeGameFromLibrary(app.packageName)
             }
+            refreshLibraryJob?.cancel()
             refreshLibraryInternal()
         }
     }
 
     fun launchGame(app: AppEntry) {
-        scope.launch(ioDispatcher) {
+        if (launchJob?.isActive == true) return
+        launchJob = scope.launch(ioDispatcher) {
             dataSource.launchGame(app)
         }
     }
