@@ -1,6 +1,6 @@
 [package]
 name = "gamespace_agate"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 authors = ["GameSpace Contributors"]
 description = "Rust hardware optimization, snapshot, and thermal safety engine for Game Space"
