@@ -40,14 +40,14 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): guard FloatingOverlayService init lifecycle and overlay attach failures` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
-### [TODO] N-02 — Serialize GameDetectorService session transitions & harden watchdog
+### [DONE] N-02 — Serialize GameDetectorService session transitions & harden watchdog
 - **Prioritas:** P0
 - **Kategori:** State Management
 - **Stack:** Android
 - **Target File:** `app/src/main/java/com/agate/gamebooster/service/GameDetectorService.kt`, `app/src/test/java/com/agate/gamebooster/service/GameDetectorSessionTest.kt`
-- **Temuan & Rencana Perbaikan:** `startGameSession()`, `attachPreTunedSession()`, dan `stopGameSession()` berjalan pada korutin tanpa mutex serialisasi sehingga transisi cepat keluar/masuk game dapat membuat `restoreDefaultMode()` berpacu dengan `applyExtremeMode()`. Selain itu `isThermalBypassTripped`/`consecutiveHotReadings` belum `@Volatile`, loop watchdog belum mengecek `isActive`, `notify()` belum menangkis `SecurityException`, dan cleanup `onDestroy()` belum dibungkus `try/catch`. Tambahkan `SessionTransitionCoordinator` berbasis `Mutex` beserta unit test transisi cepat.
-- **Status Percobaan:** 0/3
-- **Commit & Verifikasi:** `-`
+- **Temuan & Rencana Perbaikan:** `startGameSession()`, `attachPreTunedSession()`, dan `stopGameSession()` berjalan pada korutin tanpa mutex serialisasi sehingga transisi cepat keluar/masuk game dapat membuat `restoreDefaultMode()` berpacu dengan `applyExtremeMode()`. Selain itu `isThermalBypassTripped`/`consecutiveHotReadings` belum `@Volatile`, loop watchdog belum mengecek `isActive`, `notify()` belum menangkis `SecurityException`, dan cleanup `onDestroy()` belum dibungkus `try/catch`. Ditambahkan `SessionTransitionCoordinator` berbasis `Mutex`, proteksi `SecurityException`/`CancellationException`, `@Volatile` state thermal, dan 3 unit test di `GameDetectorSessionTest`.
+- **Status Percobaan:** 1/3
+- **Commit & Verifikasi:** `fix(nightly): serialize GameDetectorService session transitions and harden watchdog` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
 ### [TODO] N-03 — Close uinput pipe streams reliably & guard NaN touch coordinates
 - **Prioritas:** P0
