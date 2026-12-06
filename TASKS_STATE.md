@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1 & Wave 2 selesai 12/12 [DONE]; Wave 3 aktif 6 item: `N-13` s.d. `N-18`)
+- **Status Sesi:** `IN_PROGRESS` (Wave 1–3 selesai 18/18 [DONE]; waktu `03:10 WIB < 05:00 WIB`, siap handoff untuk Wave 4)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `ca9dd3c fix(nightly): fix UinputTouchInjector listener leak/overflow and empty profile/ID guards`
+- **Commit Terakhir:** `808bc77 fix(nightly): fix UsageMonitorHelper retry debounce and cap MacroScriptParser bounds`
 
 ---
 
@@ -226,15 +226,16 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 02:11 WIB | Nightly Autonomous | Rencana Wave 2 (6 item prioritas: `N-07` s.d. `N-12`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 2 (`00:00–06:00 WIB`) |
 | 2026-12-07 02:40 WIB | Nightly Autonomous | Wave 2 selesai 6/6 `[DONE]`, total 12/12 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `02:40 WIB < 05:00 WIB`; siap review/audit Wave 3 |
 | 2026-12-07 02:44 WIB | Nightly Autonomous | Rencana Wave 3 (6 item prioritas: `N-13` s.d. `N-18`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 3 (`00:00–06:00 WIB`) |
+| 2026-12-07 03:10 WIB | Nightly Autonomous | Wave 3 selesai 6/6 `[DONE]`, total 18/18 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `03:10 WIB < 05:00 WIB`; siap review/audit Wave 4 |
 
 ---
 
 ## RINGKASAN HASIL MALAM INI
 
-> *Diperbarui setelah Final Gate Wave 2 (`02:40 WIB`); akan difinalisasi ulang setelah gelombang berikutnya atau saat memasuki batas `05:40–06:00 WIB`.*
+> *Diperbarui setelah Final Gate Wave 3 (`03:10 WIB`); akan difinalisasi ulang setelah gelombang berikutnya atau saat memasuki batas `05:40–06:00 WIB`.*
 
-- **Waktu Selesai (Sementara Wave 2):** `2026-12-07 02:40 WIB`
-- **Total Item (Wave 1 + Wave 2):** `12` (`12 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
+- **Waktu Selesai (Sementara Wave 3):** `2026-12-07 03:10 WIB`
+- **Total Item (Wave 1 + Wave 2 + Wave 3):** `18` (`18 [DONE]`, `0 [SKIPPED]`, `0 [TODO]`)
 - **Daftar Commit Perbaikan (`main..auto-improve/nightly`):**
   - **Wave 1 (`N-01`..`N-06`):**
     - `0f69233` `fix(nightly): guard FloatingOverlayService init lifecycle and overlay attach failures` (`N-01`)
@@ -250,12 +251,19 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
     - `3592362` `fix(nightly): serialize DashboardStateHolder refreshes and harden launch/dialog state` (`N-10`)
     - `5dcf140` `fix(nightly): fix TouchOverlayManager leaks, attach rollback, and toolbar callback cleanup` (`N-11`)
     - `d4bc694` `fix(nightly): fix AppIconView stale icon/cancellation, NaN guards, and hot-path allocs` (`N-12`)
-- **Hasil Final Verification (Wave 2 — 6 Perintah Resmi):**
+  - **Wave 3 (`N-13`..`N-18`):**
+    - `6ecc6b7` `fix(nightly): track charge-stop restore errors and eliminate uinput write_raw_events alloc` (`N-13`)
+    - `0365362` `fix(nightly): harden GameDetectorService thermal NaN guard, monitor loop, and exitJob` (`N-14`)
+    - `dc8e7c4` `fix(nightly): serialize FloatingOverlayService jobs, fix stuck RAM clean, and add destroy guards` (`N-15`)
+    - `874baf2` `fix(nightly): guard TouchEngine post-destroy calls, nested hold loops, and swipe steps` (`N-16`)
+    - `ca9dd3c` `fix(nightly): fix UinputTouchInjector listener leak/overflow and empty profile/ID guards` (`N-17`)
+    - `808bc77` `fix(nightly): fix UsageMonitorHelper retry debounce and cap MacroScriptParser bounds` (`N-18`)
+- **Hasil Final Verification (Wave 3 — 6 Perintah Resmi):**
   - `cargo clippy --all-targets -- -D warnings`: `EXIT 0`
   - `cargo clippy --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings`: `EXIT 0`
-  - `cargo test`: `EXIT 0` (`23 passed; 0 failed` — 6 unit + 17 integration)
+  - `cargo test`: `EXIT 0` (`25 passed; 0 failed` — 6 unit + 19 integration)
   - `.\gradlew.bat testDebugUnitTest`: `EXIT 0`
   - `.\gradlew.bat lintDebug`: `EXIT 0`
   - `.\gradlew.bat assembleDebug`: `EXIT 0`
 - **Catatan & Rekomendasi Review Pagi Hari:**
-  - Wave 1 & Wave 2 berfokus pada fail-closed power safety, atomic state persistence, EINTR/buffer guard `uinput-daemon`, non-blocking startup initialization, lifecycle callback/HandlerThread gyro, serialisasi state dashboard/dialog, overlay detach/attach rollback, pembatasan alokasi UI/hot-path, serta sanitasi `NaN`/`Infinity` lintas Android dan Rust. Melanjutkan ke audit Wave 3 karena waktu masih `02:40 WIB`.
+  - Wave 1–3 mencakup hardening fail-closed power safety, atomic state persistence, EINTR/stack buffer `uinput-daemon`, startup & service lifecycle/coroutine serialization, TouchEngine/UinputTouchInjector/MappingModels/JsonProfileManager guards, UsageMonitorHelper retry debounce, dan batas aman `MacroScriptParser`. Melanjutkan ke evaluasi/audit Wave 4 karena waktu masih `03:10 WIB`.
