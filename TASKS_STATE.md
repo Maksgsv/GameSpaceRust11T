@@ -9,9 +9,9 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 
 - **Tanggal Sesi:** 2026-12-07
 - **Branch Aktif:** `auto-improve/nightly`
-- **Status Sesi:** `IN_PROGRESS` (Wave 1–4 selesai 24/24 [DONE]; waktu `04:00 WIB < 05:00 WIB`, siap handoff untuk Wave 5)
+- **Status Sesi:** `IN_PROGRESS` (Wave 5: `N-25`..`N-30` siap dieksekusi)
 - **Agen Terakhir:** Nightly Autonomous (Orchestrator Neon)
-- **Commit Terakhir:** `7575f8b fix(nightly): guard overlay/editor/slider NaN arithmetic, macro cache leak, and BootReceiver`
+- **Commit Terakhir:** `9fb739e chore(nightly): record wave 4 verification summary`
 
 ---
 
@@ -257,6 +257,64 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 - **Status Percobaan:** 1/3
 - **Commit & Verifikasi:** `fix(nightly): guard overlay/editor/slider NaN arithmetic, macro cache leak, and BootReceiver` | `.\gradlew.bat testDebugUnitTest lintDebug assembleDebug` -> EXIT 0
 
+---
+
+### Wave 5 (Antrean Aktif)
+
+### [TODO] N-25 — Harden uinput daemon against SYN_DROPPED ghost touches, unbounded phys_frame & fatal read errors
+- **Prioritas:** P0
+- **Kategori:** Error Handling | State Management | Memory Leak
+- **Stack:** Rust
+- **Target File:** `src/kernel/uinput.rs`
+- **Temuan & Rencana Perbaikan:** `SlotMultiplexer::process_physical_frame()` dan `run_uinput_daemon()` belum menangani `EV_SYN/SYN_DROPPED` maupun membekukan frame hingga `SYN_REPORT` berikutnya, sehingga kehilangan event kernel evdev dapat meninggalkan jari fisik macet (ghost touches). Selain itu `phys_frame` dapat tumbuh tanpa batas jika `SYN_REPORT` tertinggal, `EV_SYN` non-report ikut diteruskan mentah, dan error read fatal (`ENODEV`/`EIO`) pada physical fd hanya diperlakukan seperti break sementara. Ditambahkan penanganan `SYN_DROPPED`, `MAX_PHYS_FRAME_EVENTS`, filter `(EV_SYN, _)`, pemulihan slot fisik aman, detaching bersih saat error fatal, serta 2 test baru di `uinput.rs`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-26 — Fix TouchEngine permanent slot leaks on injector exceptions, remap overwrite & macroProgramCache growth
+- **Prioritas:** P0
+- **Kategori:** Memory Leak | State Management | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/TouchEngine.kt`, `app/src/test/java/com/agate/gamebooster/mapping/TouchEngineTest.kt`
+- **Temuan & Rencana Perbaikan:** `releaseSlotIfCurrent()` dan `MacroOp.MultiClick` `finally` tidak membungkus `freeSlot` dengan `try/finally`, sehingga exception dari `TouchInjector` membuat virtual slot di `slotInUse` bocor permanen. Selain itu overwrite `heldRemapSlots` tidak melepas pasangan lama, `macroProgramCache` tidak dibatasi ukurannya, serta `MacroOp.Delay`/`Slide` tidak memiliki guard durasi defensif. Ditambahkan helper `releaseSlotPairAsync`, `try/finally` + guard `CancellationException` di seluruh path `injector`, pembatasan cache `MAX_MACRO_CACHE_ENTRIES = 64`, clamp defensif durasi, serta test di `TouchEngineTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-27 — Harden UinputTouchInjector monotonic timeout, EOF exit, DisplayListener rollback & dead-daemon cleanup
+- **Prioritas:** P0
+- **Kategori:** Memory Leak | State Management | Error Handling
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/UinputTouchInjector.kt`, `app/src/test/java/com/agate/gamebooster/mapping/UinputCoordMappingTest.kt`
+- **Temuan & Rencana Perbaikan:** `UinputTouchInjector.prepare()` memakai `System.currentTimeMillis()` yang rentan pergeseran jam dinding, tetap polling 15ms saat EOF `readLine() == null`, tidak membatalkan `DisplayListener`/stream writer saat gagal di `catch`, dan `sendLine()` dengan `autoStart=false` membiarkan daemon mati + `DisplayListener` tidak dibersihkan. Ditambahkan `readReadyLineWithTimeout` berbasis `nanoTime()` & stop EOF langsung, `cleanupDeadDaemonLocked()`, rollback penuh di `catch`, pembersihan `mainHandler`, guard API 29 metrics, serta test baru di `UinputCoordMappingTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-28 — Guard GyroBoostController null looper, rollback failed lock requests & clear SensorManager
+- **Prioritas:** P1
+- **Kategori:** Error Handling | State Management | Memory Leak
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/kernel/GyroBoostController.kt`, `app/src/test/java/com/agate/gamebooster/kernel/GyroRateEstimatorTest.kt`
+- **Temuan & Rencana Perbaikan:** `syncHardwareRegistrationLocked()` langsung memanggil `Handler(thread.looper)` tanpa null-check `looper`, `setManualLock`/`startGameSession`/`setGameSessionLock` menyimpan flag aktif meski registrasi sensor gagal sehingga status UI desync, `unregisterListenerLocked()` belum mengosongkan `sensorManager`, dan `GyroRateEstimator` belum menjaga `windowNs <= 0`. Ditambahkan null-check `looper`, kelas terisolasi `GyroLockRequests` dengan rollback atomik + sinkronisasi `_isManualLockEnabled`, cleanup `sensorManager = null`, guard `safeWindowNs`, serta unit test di `GyroRateEstimatorTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-29 — Harden AppIconView recycled/zero-dim BitmapDrawable, intrinsicless icons, bounds restore & appContext
+- **Prioritas:** P1
+- **Kategori:** Error Handling | Memory Leak | UI/FPS
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/ui/components/AppIconView.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `AppIconView` menangkap `Context` UI bukan `applicationContext` ke `loadOrGet`, `rasterizeCapped` tidak memeriksa `bitmap == null` / `isRecycled` / dimensi `<= 0` pada `BitmapDrawable`, fallback drawable tanpa `intrinsicWidth`/`intrinsicHeight` (`<= 0`) menciut jadi 1x1 piksel akibat `coerceAtLeast(1)`, dan `setBounds` memutasi `Drawable` bersama tanpa mengembalikan bounds semula. Ditambahkan helper `computeCappedIconDimensions`, pemakaian `applicationContext`, validasi `isRecycled`/ukuran, pemulihan `prevBounds` di `try/finally`, serta test di `SafetySanitizationTest`.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
+### [TODO] N-30 — Bound MacroScriptParser line allocation & harden SidebarToolsController screenshot/screenrecord/am-start checks
+- **Prioritas:** P1
+- **Kategori:** UI/FPS | Error Handling | State Management
+- **Stack:** Android
+- **Target File:** `app/src/main/java/com/agate/gamebooster/mapping/MacroScriptParser.kt`, `app/src/main/java/com/agate/gamebooster/kernel/SidebarToolsController.kt`, `app/src/test/java/com/agate/gamebooster/mapping/MacroScriptParserTest.kt`, `app/src/test/java/com/agate/gamebooster/kernel/SafetySanitizationTest.kt`
+- **Temuan & Rencana Perbaikan:** `MacroScriptParser.parse()` memanggil `script.lines()` secara eager sebelum memangkas ke `MAX_SCRIPT_LINES`; sementara `SidebarToolsController` belum memverifikasi ukuran > 0 byte pada `screencap` (`FLAG_SECURE`), belum mengirim fallback `pkill -TERM` jika `screenrecord` tetap berjalan, dan hanya mengecek `startsWith("Error:")` pada output `am start`. Diubah ke `lineSequence().take(MAX_SCRIPT_LINES + 1)`, cek `-s` screenshot + cleanup file kosong, eskalasi stop `screenrecord`, helper `hasAmStartSucceeded`, serta unit test baru.
+- **Status Percobaan:** 0/3
+- **Commit & Verifikasi:** `-`
+
 ### Template Format Item (Salin untuk setiap item `N-01` .. `N-06`)
 
 ```markdown
@@ -285,6 +343,7 @@ Baca dan patuhi seluruh aturan pada [GEMINI.md](./GEMINI.md) sebelum memodifikas
 | 2026-12-07 03:10 WIB | Nightly Autonomous | Wave 3 selesai 6/6 `[DONE]`, total 18/18 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `03:10 WIB < 05:00 WIB`; siap review/audit Wave 4 |
 | 2026-12-07 03:27 WIB | Nightly Autonomous | Rencana Wave 4 (6 item prioritas: `N-19` s.d. `N-24`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 4 (`00:00–06:00 WIB`) |
 | 2026-12-07 04:00 WIB | Nightly Autonomous | Wave 4 selesai 6/6 `[DONE]`, total 24/24 `[DONE]`, lolos 6 verifikasi Final Gate | Clean | Waktu `04:00 WIB < 05:00 WIB`; siap review/audit Wave 5 |
+| 2026-12-07 04:06 WIB | Nightly Autonomous | Rencana Wave 5 (6 item prioritas: `N-25` s/d `N-30`) diisi ke `TASKS_STATE.md` | Clean | Memulai eksekusi Wave 5 (`00:00–06:00 WIB`) |
 
 ---
 
