@@ -4,9 +4,12 @@ All notable changes, release artifacts, and audited engineering fixes for **Game
 
 ---
 
-## [Unreleased]
+## [v1.2.1] - 2026-12-07
 
-### Post-v1.2.0 Comprehensive Audit Fixes
+**Version:** `1.2.1-rust-agate` (`versionCode = 4`, Rust `gamespace_agate = 1.2.1`)  
+**Target ABI:** `arm64-v8a` | **Min SDK:** Android 10 (API 29) | **Target SDK:** Android 14 (API 34)
+
+### Comprehensive Post-v1.2.0 Audit & Hardening Fixes (`40d8c3d`)
 
 - **Rust Engine, Thermal/PPM Safety & Watchdog Daemon:**
   - Coupled PPM throttling policy toggles (`3`, `4`, `5`) to explicit thermal-bypass state (`lock_max_frequencies_with_thermal_bypass`, `apply_balanced_frequencies_with_thermal_bypass`), hardened thermal daemon pause/resume to target system-UID `mi_thermald`/`thermalloadalgod`, restored kernel thermal nodes (`sspm_thermal_throttle`, `clbcct`, `clabcct`, `clabcct_lcmoff`, `thermal_limit`) before `SIGCONT`, added live bypass detection (`is_bypass_active_live`) and `thermal_bypass.active` tracking, and restored thermal limits on battery over-temperature in `nativeTickSafetyMonitor`.
