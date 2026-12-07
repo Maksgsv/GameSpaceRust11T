@@ -1,7 +1,9 @@
 package com.agate.gamebooster.model
 
+import androidx.compose.runtime.Immutable
 import java.util.Locale
 
+@Immutable
 data class TouchProfile(
     val isCustom: Boolean = false,
     val gameMode: Int = 1,
@@ -18,6 +20,7 @@ data class TouchProfile(
 
     fun selectCustom(): TouchProfile = copy(
         isCustom = true,
+        gameMode = if (gameMode != 0) 1 else 0,
         tapSensitivity = tapSensitivity.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
         followPerformance = followPerformance.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
         aimSensitivity = aimSensitivity.coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),

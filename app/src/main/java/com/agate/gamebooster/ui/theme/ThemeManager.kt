@@ -150,21 +150,49 @@ object ThemeManager {
     var currentColorMode by mutableStateOf(ColorPaletteMode.EMERALD)
         private set
 
-    fun init(context: Context) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedColor = prefs.getString(KEY_COLOR_MODE, ColorPaletteMode.EMERALD.name)
-            ?: ColorPaletteMode.EMERALD.name
-        currentColorMode = try {
-            ColorPaletteMode.valueOf(savedColor)
-        } catch (_: Exception) {
+    internal fun isDynamicColorSupported(sdkInt: Int = Build.VERSION.SDK_INT): Boolean {
+        return sdkInt >= Build.VERSION_CODES.S
+    }
+
+    internal fun parseColorPaletteMode(
+        raw: String?,
+        sdkInt: Int = Build.VERSION.SDK_INT
+    ): ColorPaletteMode {
+        val parsed = if (raw.isNullOrBlank()) {
             ColorPaletteMode.EMERALD
+        } else {
+            try {
+                ColorPaletteMode.valueOf(raw.trim())
+            } catch (_: Exception) {
+                ColorPaletteMode.EMERALD
+            }
+        }
+        return if (parsed == ColorPaletteMode.SYSTEM && !isDynamicColorSupported(sdkInt)) {
+            ColorPaletteMode.EMERALD
+        } else {
+            parsed
         }
     }
 
+    fun init(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedColor = try {
+            prefs.getString(KEY_COLOR_MODE, ColorPaletteMode.EMERALD.name)
+        } catch (_: ClassCastException) {
+            null
+        }
+        currentColorMode = parseColorPaletteMode(savedColor)
+    }
+
     fun setColorMode(context: Context, mode: ColorPaletteMode) {
-        currentColorMode = mode
+        val resolved = if (mode == ColorPaletteMode.SYSTEM && !isDynamicColorSupported()) {
+            ColorPaletteMode.EMERALD
+        } else {
+            mode
+        }
+        currentColorMode = resolved
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_COLOR_MODE, mode.name).apply()
+            .edit().putString(KEY_COLOR_MODE, resolved.name).apply()
     }
 
     fun buildM3DarkColorScheme(

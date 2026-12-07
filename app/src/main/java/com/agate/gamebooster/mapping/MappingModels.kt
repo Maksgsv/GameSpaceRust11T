@@ -36,6 +36,14 @@ data class MappingNodeConfig(
     companion object {
         const val MIN_TRIGGER_SIZE_DP = 36f
         const val MAX_TRIGGER_SIZE_DP = 88f
+        const val DEFAULT_TRIGGER_SIZE_DP = 52f
+        const val MIN_TRIGGER_OPACITY = 0.18f
+        const val MAX_TRIGGER_OPACITY = 1.0f
+        const val DEFAULT_TRIGGER_OPACITY = 0.58f
+        const val MIN_RAPID_FIRE_INTERVAL_MS = 25L
+        const val MAX_RAPID_FIRE_INTERVAL_MS = 2000L
+        const val MIN_SWIPE_DURATION_MS = 40L
+        const val MAX_SWIPE_DURATION_MS = 2500L
         const val DEFAULT_MACRO_SCRIPT = "# Comments\n# One command per line\n"
     }
 }

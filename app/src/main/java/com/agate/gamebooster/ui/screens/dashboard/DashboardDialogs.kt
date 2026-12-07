@@ -1,5 +1,6 @@
 package com.agate.gamebooster.ui.screens.dashboard
 
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -14,15 +15,20 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -42,9 +48,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,8 +60,13 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,69 +75,174 @@ import androidx.compose.ui.window.DialogProperties
 import com.agate.gamebooster.kernel.TelemetryAndBackgroundController
 import com.agate.gamebooster.model.AppEntry
 import com.agate.gamebooster.model.GameConfigManager
-import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.theme.M3StatusError
 import com.agate.gamebooster.ui.theme.M3StatusGreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+private const val DIALOG_TAG = "DashboardDialogs"
+
 @Composable
 internal fun SidebarShortcutsDialog(
+    onSaveShortcuts: (List<String>) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val appContext = remember(context) { context.applicationContext }
-    val colorScheme = MaterialTheme.colorScheme
-    val coroutineScope = rememberCoroutineScope()
-    var searchQuery by remember { mutableStateOf("") }
     var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
     var selectedPackages by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
-    var saveJob by remember { mutableStateOf<Job?>(null) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(reloadNonce) {
+        isLoading = true
+        loadFailed = false
         try {
-            withContext(Dispatchers.IO) {
+            val (sorted, saved) = withContext(Dispatchers.IO) {
                 val apps = GameConfigManager.loadLauncherCatalog(appContext)
-                val saved = GameConfigManager.getSidebarShortcutPackages(appContext).toSet()
-                val sorted = apps.sortedWith(
-                    compareByDescending<AppEntry> { saved.contains(it.packageName) }
+                val savedSet = GameConfigManager.getSidebarShortcutPackages(appContext).toSet()
+                val ordered = apps.sortedWith(
+                    compareByDescending<AppEntry> { savedSet.contains(it.packageName) }
                         .thenBy { it.appName.lowercase() }
                 )
-                withContext(Dispatchers.Main) {
-                    allApps = sorted
-                    selectedPackages = saved
-                }
+                ordered to savedSet
             }
+            allApps = sorted
+            selectedPackages = saved
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(DIALOG_TAG, "Failed loading launcher catalog for shortcuts: ${e.message}")
+            loadFailed = true
         } finally {
             isLoading = false
         }
     }
 
-    val filteredApps = remember(allApps, searchQuery) {
-        if (searchQuery.isBlank()) allApps
-        else allApps.filter {
-            it.appName.contains(searchQuery, ignoreCase = true) ||
-                it.packageName.contains(searchQuery, ignoreCase = true)
+    val footerText = if (selectedPackages.size == 1) {
+        "1 shortcut selected"
+    } else {
+        String.format(Locale.US, "%d shortcuts selected", selectedPackages.size)
+    }
+
+    AppPickerDialog(
+        title = "Floating App Shortcuts",
+        apps = allApps,
+        isLoading = isLoading,
+        loadFailed = loadFailed,
+        isSelected = { selectedPackages.contains(it.packageName) },
+        onToggleApp = { app ->
+            val updatedSet = selectedPackages.toMutableSet()
+            if (!updatedSet.add(app.packageName)) {
+                updatedSet.remove(app.packageName)
+            }
+            selectedPackages = updatedSet
+            onSaveShortcuts(updatedSet.toList())
+        },
+        onRetryLoad = { reloadNonce++ },
+        footerLabel = footerText,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+internal fun AddGameDialog(
+    onToggleGame: (packageName: String, enabled: Boolean) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
+    var isLoading by remember { mutableStateOf(true) }
+    var loadFailed by remember { mutableStateOf(false) }
+    var reloadNonce by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(reloadNonce) {
+        isLoading = true
+        loadFailed = false
+        try {
+            allApps = withContext(Dispatchers.IO) {
+                GameConfigManager.loadLauncherCatalog(appContext)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(DIALOG_TAG, "Failed loading launcher catalog for library: ${e.message}")
+            loadFailed = true
+        } finally {
+            isLoading = false
+        }
+    }
+
+    val addedCount = remember(allApps) { allApps.count { it.isAddedToLibrary } }
+    val footerText = if (addedCount == 1) {
+        "1 game in library"
+    } else {
+        String.format(Locale.US, "%d games in library", addedCount)
+    }
+
+    AppPickerDialog(
+        title = "Add to Game Space",
+        apps = allApps,
+        isLoading = isLoading,
+        loadFailed = loadFailed,
+        isSelected = { it.isAddedToLibrary },
+        onToggleApp = { app ->
+            val nextAdded = !app.isAddedToLibrary
+            allApps = allApps.map {
+                if (it.packageName == app.packageName) it.copy(isAddedToLibrary = nextAdded) else it
+            }
+            onToggleGame(app.packageName, nextAdded)
+        },
+        onRetryLoad = { reloadNonce++ },
+        footerLabel = footerText,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun AppPickerDialog(
+    title: String,
+    apps: List<AppEntry>,
+    isLoading: Boolean,
+    loadFailed: Boolean,
+    isSelected: (AppEntry) -> Boolean,
+    onToggleApp: (AppEntry) -> Unit,
+    onRetryLoad: () -> Unit,
+    footerLabel: String?,
+    onDismiss: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    var searchQuery by remember { mutableStateOf("") }
+
+    val filteredApps = remember(apps, searchQuery) {
+        if (searchQuery.isBlank()) {
+            apps
+        } else {
+            apps.filter {
+                it.appName.contains(searchQuery, ignoreCase = true) ||
+                    it.packageName.contains(searchQuery, ignoreCase = true)
+            }
         }
     }
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier
-                .width(660.dp)
-                .heightIn(max = 330.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 660.dp)
+                .heightIn(max = 340.dp)
+                .imePadding()
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             shape = MaterialTheme.shapes.extraLarge,
             color = colorScheme.surfaceContainerHigh,
@@ -136,122 +252,194 @@ internal fun SidebarShortcutsDialog(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Floating App Shortcuts",
-                        fontSize = 18.sp,
+                        text = title,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurface
+                        color = colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
 
                     CompactSearchBar(
                         query = searchQuery,
                         onQueryChange = { searchQuery = it },
                         cursorColor = colorScheme.primary,
-                        modifier = Modifier.width(240.dp)
+                        modifier = Modifier
+                            .weight(0.9f, fill = false)
+                            .widthIn(max = 250.dp)
                     )
 
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = colorScheme.onSurfaceVariant)
+                    IconButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.size(40.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close",
+                            tint = colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = colorScheme.outlineVariant,
+                    thickness = 0.5.dp
+                )
 
-                if (isLoading) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = colorScheme.primary)
+                when {
+                    isLoading -> {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = colorScheme.primary)
+                        }
                     }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            val isSelected = selectedPackages.contains(app.packageName)
-                            Surface(
-                                onClick = {
-                                    val updatedSet = selectedPackages.toMutableSet()
-                                    if (isSelected) updatedSet.remove(app.packageName)
-                                    else updatedSet.add(app.packageName)
-                                    selectedPackages = updatedSet
-                                    val snapshot = updatedSet.toList()
-                                    saveJob?.cancel()
-                                    saveJob = coroutineScope.launch(Dispatchers.IO) {
-                                        try {
-                                            GameConfigManager.setSidebarShortcutPackages(appContext, snapshot)
-                                        } catch (ce: CancellationException) {
-                                            throw ce
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                color = colorScheme.surfaceContainer
+
+                    loadFailed -> {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth(),
+                            verticalArrangement = Arrangement.Center,
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = "Could not load installed apps.",
+                                color = colorScheme.onSurfaceVariant,
+                                fontSize = 12.5.sp,
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = onRetryLoad,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, colorScheme.outline)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Text("Retry", fontSize = 12.sp, color = colorScheme.primary)
+                            }
+                        }
+                    }
+
+                    filteredApps.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = if (searchQuery.isBlank()) {
+                                    "No launchable apps found."
+                                } else {
+                                    "No apps match \"${searchQuery.trim()}\"."
+                                },
+                                color = colorScheme.onSurfaceVariant,
+                                fontSize = 12.5.sp,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                val selected = isSelected(app)
+                                Surface(
+                                    modifier = Modifier
+                                        .clip(MaterialTheme.shapes.medium)
+                                        .toggleable(
+                                            value = selected,
+                                            role = Role.Checkbox,
+                                            onValueChange = { onToggleApp(app) }
+                                        ),
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = colorScheme.surfaceContainer
                                 ) {
-                                    AppIconView(
-                                        drawable = app.icon,
-                                        packageName = app.packageName,
-                                        modifier = Modifier.size(32.dp).clip(MaterialTheme.shapes.small)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = app.appName,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Checkbox(
-                                        checked = isSelected,
-                                        onCheckedChange = null,
-                                        modifier = Modifier.size(24.dp),
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = colorScheme.primary,
-                                            checkmarkColor = colorScheme.onPrimary
+                                    Row(
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AppIconView(
+                                            packageName = app.packageName,
+                                            modifier = Modifier
+                                                .size(32.dp)
+                                                .clip(MaterialTheme.shapes.small)
                                         )
-                                    )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = app.appName,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Checkbox(
+                                            checked = selected,
+                                            onCheckedChange = null,
+                                            modifier = Modifier.size(24.dp),
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = colorScheme.primary,
+                                                checkmarkColor = colorScheme.onPrimary
+                                            )
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    color = colorScheme.outlineVariant,
+                    thickness = 0.5.dp
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = if (footerLabel != null) Arrangement.SpaceBetween else Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = String.format(Locale.US, "%d shortcuts selected", selectedPackages.size),
-                        fontSize = 11.5.sp,
-                        color = colorScheme.onSurfaceVariant
-                    )
+                    if (footerLabel != null) {
+                        Text(
+                            text = footerLabel,
+                            fontSize = 11.5.sp,
+                            color = colorScheme.onSurfaceVariant
+                        )
+                    }
                     Button(
                         onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 40.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colorScheme.primary,
                             contentColor = colorScheme.onPrimary
                         ),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp)
                     ) {
                         Text("Done", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
@@ -270,12 +458,16 @@ private fun CompactSearchBar(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val textStyle = remember(colorScheme.onSurface) {
+        TextStyle(color = colorScheme.onSurface, fontSize = 12.sp)
+    }
     Surface(
         shape = CircleShape,
         color = colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, colorScheme.outlineVariant),
         modifier = modifier
-            .height(36.dp)
+            .height(38.dp)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null
@@ -286,10 +478,15 @@ private fun CompactSearchBar(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(start = 12.dp, end = if (query.isNotEmpty()) 4.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(Icons.Default.Search, contentDescription = null, tint = colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
+            Icon(
+                imageVector = Icons.Default.Search,
+                contentDescription = null,
+                tint = colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
             Spacer(modifier = Modifier.width(6.dp))
             Box(
                 modifier = Modifier
@@ -304,200 +501,32 @@ private fun CompactSearchBar(
                 contentAlignment = Alignment.CenterStart
             ) {
                 if (query.isEmpty()) {
-                    Text("Search apps...", color = colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                    Text("Search apps...", color = colorScheme.onSurfaceVariant, fontSize = 12.sp, maxLines = 1)
                 }
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
-                    textStyle = TextStyle(color = colorScheme.onSurface, fontSize = 12.sp),
+                    textStyle = textStyle,
                     cursorBrush = SolidColor(cursorColor),
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .focusRequester(focusRequester)
                 )
             }
             if (query.isNotEmpty()) {
-                IconButton(onClick = { onQueryChange("") }, modifier = Modifier.size(20.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Clear search", tint = colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun AddGameDialog(
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    val appContext = remember(context) { context.applicationContext }
-    val colorScheme = MaterialTheme.colorScheme
-    val coroutineScope = rememberCoroutineScope()
-    var searchQuery by remember { mutableStateOf("") }
-    var allApps by remember { mutableStateOf<List<AppEntry>>(emptyList()) }
-    var isLoading by remember { mutableStateOf(true) }
-    var saveJob by remember { mutableStateOf<Job?>(null) }
-
-    LaunchedEffect(Unit) {
-        try {
-            withContext(Dispatchers.IO) {
-                val apps = GameConfigManager.loadLauncherCatalog(appContext)
-                withContext(Dispatchers.Main) {
-                    allApps = apps
-                }
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-        } finally {
-            isLoading = false
-        }
-    }
-
-    val filteredApps = remember(allApps, searchQuery) {
-        if (searchQuery.isBlank()) allApps
-        else allApps.filter {
-            it.appName.contains(searchQuery, ignoreCase = true) ||
-                it.packageName.contains(searchQuery, ignoreCase = true)
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
-    ) {
-        Surface(
-            modifier = Modifier
-                .width(660.dp)
-                .heightIn(max = 330.dp)
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            shape = MaterialTheme.shapes.extraLarge,
-            color = colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            border = BorderStroke(1.dp, colorScheme.outlineVariant)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(34.dp)
                 ) {
-                    Text(
-                        text = "Add to Game Space",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurface
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Clear search",
+                        tint = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
                     )
-
-                    CompactSearchBar(
-                        query = searchQuery,
-                        onQueryChange = { searchQuery = it },
-                        cursorColor = colorScheme.primary,
-                        modifier = Modifier.width(260.dp)
-                    )
-
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
-
-                if (isLoading) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = colorScheme.primary)
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        modifier = Modifier.weight(1f),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(filteredApps, key = { it.packageName }) { app ->
-                            Surface(
-                                onClick = {
-                                    val isAdded = !app.isAddedToLibrary
-                                    val updatedApps = allApps.map {
-                                        if (it.packageName == app.packageName) it.copy(isAddedToLibrary = isAdded)
-                                        else it
-                                    }
-                                    allApps = updatedApps
-                                    val enabledSnapshot = updatedApps
-                                        .asSequence()
-                                        .filter { it.isAddedToLibrary }
-                                        .map { it.packageName }
-                                        .toSet()
-                                    saveJob?.cancel()
-                                    saveJob = coroutineScope.launch(Dispatchers.IO) {
-                                        try {
-                                            GameConfigManager.setEnabledPackages(appContext, enabledSnapshot)
-                                            if (isAdded && GameConfigManager.isAutoDetectEnabled(appContext)) {
-                                                GameDetectorService.startMonitoring(appContext)
-                                            }
-                                        } catch (ce: CancellationException) {
-                                            throw ce
-                                        } catch (_: Exception) {
-                                        }
-                                    }
-                                },
-                                shape = MaterialTheme.shapes.medium,
-                                color = colorScheme.surfaceContainer
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    AppIconView(
-                                        drawable = app.icon,
-                                        packageName = app.packageName,
-                                        modifier = Modifier.size(32.dp).clip(MaterialTheme.shapes.small)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = app.appName,
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Checkbox(
-                                        checked = app.isAddedToLibrary,
-                                        onCheckedChange = null,
-                                        modifier = Modifier.size(24.dp),
-                                        colors = CheckboxDefaults.colors(
-                                            checkedColor = colorScheme.primary,
-                                            checkmarkColor = colorScheme.onPrimary
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    Button(
-                        onClick = onDismiss,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colorScheme.primary,
-                            contentColor = colorScheme.onPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 4.dp)
-                    ) {
-                        Text("Done", fontSize = 13.sp, fontWeight = FontWeight.Bold)
-                    }
                 }
             }
         }
@@ -507,6 +536,7 @@ internal fun AddGameDialog(
 @Composable
 internal fun AuditDialog(
     report: TelemetryAndBackgroundController.TelemetryVerificationReport,
+    isAuditing: Boolean = false,
     onDismiss: () -> Unit,
     onReAudit: () -> Unit
 ) {
@@ -514,12 +544,17 @@ internal fun AuditDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier
-                .width(660.dp)
+                .fillMaxWidth(0.92f)
+                .widthIn(max = 660.dp)
                 .heightIn(max = 330.dp)
+                .imePadding()
                 .padding(horizontal = 8.dp, vertical = 4.dp),
             shape = MaterialTheme.shapes.extraLarge,
             color = colorScheme.surfaceContainerHigh,
@@ -536,38 +571,54 @@ internal fun AuditDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Kernel & Privacy Audit Report",
+                            text = "Diagnostic Settings Audit",
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold,
-                            color = colorScheme.onSurface
+                            color = colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${report.totalBlocked}/${report.totalChecked} background logging services blocked",
+                            text = "${report.totalBlocked}/${report.totalChecked} Android diagnostic settings disabled",
                             fontSize = 11.5.sp,
                             color = colorScheme.primary
                         )
                     }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
+                    Spacer(modifier = Modifier.width(8.dp))
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Close", tint = colorScheme.onSurfaceVariant)
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    color = colorScheme.outlineVariant,
+                    thickness = 0.5.dp
+                )
 
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
-                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    items(report.items) { item ->
+                    items(
+                        items = report.items,
+                        key = { "${it.category}:${it.target}" }
+                    ) { item ->
                         AuditStatusItem(item.target, item.isBlocked, item.status)
                     }
                 }
 
-                HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                HorizontalDivider(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    color = colorScheme.outlineVariant,
+                    thickness = 0.5.dp
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -576,14 +627,21 @@ internal fun AuditDialog(
                 ) {
                     OutlinedButton(
                         onClick = onReAudit,
+                        enabled = !isAuditing,
+                        modifier = Modifier.heightIn(min = 40.dp),
                         shape = CircleShape,
                         border = BorderStroke(1.dp, colorScheme.outline)
                     ) {
-                        Text("Re-Audit", fontSize = 12.sp, color = colorScheme.primary)
+                        Text(
+                            text = if (isAuditing) "Auditing..." else "Re-Audit",
+                            fontSize = 12.sp,
+                            color = colorScheme.primary
+                        )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 40.dp),
                         shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colorScheme.primary,
@@ -604,7 +662,9 @@ private fun AuditStatusItem(title: String, isOk: Boolean, status: String = "") {
     Surface(
         shape = RoundedCornerShape(10.dp),
         color = colorScheme.surfaceContainer,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics(mergeDescendants = true) {}
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -612,14 +672,20 @@ private fun AuditStatusItem(title: String, isOk: Boolean, status: String = "") {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(text = title, fontSize = 11.5.sp, color = colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(
+                    text = title,
+                    fontSize = 11.5.sp,
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
                 if (status.isNotEmpty()) {
-                    Text(text = status, fontSize = 9.5.sp, color = colorScheme.onSurfaceVariant)
+                    Text(text = status, fontSize = 10.sp, color = colorScheme.onSurfaceVariant)
                 }
             }
             Icon(
                 imageVector = if (isOk) Icons.Default.Check else Icons.Default.Close,
-                contentDescription = null,
+                contentDescription = if (isOk) "Disabled" else "ROM default",
                 tint = if (isOk) M3StatusGreen else M3StatusError,
                 modifier = Modifier.size(16.dp)
             )

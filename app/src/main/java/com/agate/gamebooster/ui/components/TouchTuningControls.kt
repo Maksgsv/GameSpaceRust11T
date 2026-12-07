@@ -8,7 +8,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +22,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -46,6 +47,14 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -124,9 +133,10 @@ fun TouchTuningControls(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(if (compact) 5.dp else 8.dp)) {
-
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .selectableGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             TouchModePill(
@@ -136,8 +146,8 @@ fun TouchTuningControls(
                 compact = compact,
                 modifier = Modifier.weight(1f),
                 onClick = {
+                    if (!currentProfile.isCustom) return@TouchModePill
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-
                     val lockedProf = currentProfile.selectDefaultLock()
                     onProfileChange(lockedProf)
                     onTuningCommitted?.invoke(lockedProf)
@@ -150,6 +160,7 @@ fun TouchTuningControls(
                 compact = compact,
                 modifier = Modifier.weight(1f),
                 onClick = {
+                    if (currentProfile.isCustom) return@TouchModePill
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     val customProf = currentProfile.selectCustom()
                     onProfileChange(customProf)
@@ -185,13 +196,13 @@ fun TouchTuningControls(
                     ) {
                         Icon(
                             imageVector = AppIcons.Lock,
-                            contentDescription = "Locked",
+                            contentDescription = null,
                             tint = colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(if (compact) 11.dp else 13.dp)
                         )
                         Text(
                             text = "Locked · Default (3/3/3/3 · Edge 0)",
-                            fontSize = if (compact) 9.5.sp else 10.5.sp,
+                            fontSize = if (compact) 10.sp else 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colorScheme.onSurface,
                             maxLines = 1,
@@ -201,7 +212,7 @@ fun TouchTuningControls(
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "Tap Custom to tune",
-                        fontSize = if (compact) 8.5.sp else 9.5.sp,
+                        fontSize = if (compact) 9.5.sp else 10.sp,
                         fontWeight = FontWeight.Medium,
                         color = colorScheme.onSurfaceVariant,
                         maxLines = 1
@@ -228,7 +239,7 @@ fun TouchTuningControls(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 6.dp else 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 7.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 3.dp else 6.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -237,7 +248,7 @@ fun TouchTuningControls(
                     ) {
                         Text(
                             text = if (isCustom) "Custom Sliders Active" else "Locked · Default (3 / Edge 0)",
-                            fontSize = if (compact) 9.sp else 10.5.sp,
+                            fontSize = if (compact) 9.5.sp else 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = if (isCustom) colorScheme.primary else colorScheme.onSurfaceVariant
                         )
@@ -265,7 +276,6 @@ fun TouchTuningControls(
                             },
                             onChangeFinished = { finalVal ->
                                 val committed = spec.applyValue(currentProfile, finalVal)
-                                onProfileChange(committed)
                                 onTuningCommitted?.invoke(committed)
                             }
                         )
@@ -288,35 +298,48 @@ private fun TouchModePill(
     val colorScheme = MaterialTheme.colorScheme
     val radius = if (compact) 11.dp else 12.dp
     val shape = RoundedCornerShape(radius)
-    Row(
+    Box(
         modifier = modifier
-            .height(if (compact) 26.dp else 34.dp)
-            .clip(shape)
-            .background(if (selected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh)
-            .border(
-                width = if (selected) 1.dp else 0.6.dp,
-                color = if (selected) colorScheme.primary else colorScheme.outlineVariant,
-                shape = shape
+            .height(if (compact) 36.dp else 44.dp)
+            .selectable(
+                selected = selected,
+                role = Role.RadioButton,
+                onClick = onClick
             )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+            .padding(vertical = if (compact) 3.dp else 4.dp),
+        contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(if (compact) 12.dp else 14.dp)
-        )
-        Spacer(modifier = Modifier.width(5.dp))
-        Text(
-            text = title,
-            fontSize = if (compact) 10.sp else 11.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
-            maxLines = 1
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (compact) 30.dp else 36.dp)
+                .clip(shape)
+                .background(if (selected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh)
+                .border(
+                    width = if (selected) 1.dp else 0.6.dp,
+                    color = if (selected) colorScheme.primary else colorScheme.outlineVariant,
+                    shape = shape
+                )
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(if (compact) 12.dp else 14.dp)
+            )
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = title,
+                fontSize = if (compact) 10.sp else 11.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -339,6 +362,7 @@ private fun SteppedTouchSliderRow(
     val stepSpan = (range.last - range.first).coerceAtLeast(1)
     val fraction = ((clamped - range.first).toFloat() / stepSpan.toFloat()).coerceIn(0f, 1f)
 
+    val currentClamped by rememberUpdatedState(clamped)
     val currentOnChange by rememberUpdatedState(onValueChange)
     val currentOnFinish by rememberUpdatedState(onChangeFinished)
     var isDragging by remember { mutableStateOf(false) }
@@ -354,11 +378,13 @@ private fun SteppedTouchSliderRow(
         }
     }
 
+    val stepsCount = (range.last - range.first - 1).coerceAtLeast(0)
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .alpha(if (enabled) 1f else 0.62f),
-        verticalArrangement = Arrangement.spacedBy(if (compact) 1.dp else 3.dp)
+        verticalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -367,13 +393,13 @@ private fun SteppedTouchSliderRow(
         ) {
             Text(
                 text = label,
-                fontSize = if (compact) 9.5.sp else 11.5.sp,
+                fontSize = if (compact) 10.sp else 11.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (enabled) colorScheme.onSurface else colorScheme.onSurfaceVariant
             )
             Text(
                 text = valueText,
-                fontSize = if (compact) 9.5.sp else 11.sp,
+                fontSize = if (compact) 10.sp else 11.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 color = if (enabled) colorScheme.primary else colorScheme.onSurfaceVariant,
@@ -384,31 +410,58 @@ private fun SteppedTouchSliderRow(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (compact) 15.dp else 20.dp)
+                .height(if (compact) 30.dp else 36.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = label
+                    stateDescription = valueText
+                    progressBarRangeInfo = ProgressBarRangeInfo(
+                        current = clamped.toFloat(),
+                        range = range.first.toFloat()..range.last.toFloat(),
+                        steps = stepsCount
+                    )
+                    if (!enabled) {
+                        disabled()
+                    }
+                    setProgress { targetValue ->
+                        if (!enabled || !targetValue.isFinite()) return@setProgress false
+                        val snapped = targetValue.roundToInt().coerceIn(range.first, range.last)
+                        if (snapped == currentClamped) return@setProgress false
+                        lastDraft = snapped
+                        currentOnChange(snapped)
+                        currentOnFinish(snapped)
+                        true
+                    }
+                }
                 .pointerInput(enabled, range) {
                     if (!enabled) return@pointerInput
                     detectTapGestures { offset ->
                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
                         val tapSnap = snapToRange(offset.x / widthPx, range)
-                        lastDraft = tapSnap
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        currentOnChange(tapSnap)
-                        currentOnFinish(tapSnap)
+                        if (tapSnap != currentClamped) {
+                            lastDraft = tapSnap
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            currentOnChange(tapSnap)
+                            currentOnFinish(tapSnap)
+                        }
                     }
                 }
                 .pointerInput(enabled, range) {
                     if (!enabled) return@pointerInput
                     var dragX = 0f
+                    var preDragValue = currentClamped
                     try {
                         detectHorizontalDragGestures(
                             onDragStart = { startOffset ->
                                 isDragging = true
+                                preDragValue = currentClamped
                                 val widthPx = size.width.toFloat().coerceAtLeast(1f)
                                 dragX = if (startOffset.x.isFinite()) startOffset.x.coerceIn(0f, widthPx) else 0f
                                 val startSnap = snapToRange(dragX / widthPx, range)
                                 lastDraft = startSnap
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                currentOnChange(startSnap)
+                                if (startSnap != preDragValue) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnChange(startSnap)
+                                }
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
@@ -429,7 +482,10 @@ private fun SteppedTouchSliderRow(
                             },
                             onDragCancel = {
                                 isDragging = false
-                                currentOnFinish(lastDraft)
+                                if (lastDraft != preDragValue) {
+                                    lastDraft = preDragValue
+                                    currentOnChange(preDragValue)
+                                }
                             }
                         )
                     } finally {
@@ -439,8 +495,10 @@ private fun SteppedTouchSliderRow(
             contentAlignment = Alignment.CenterStart
         ) {
             val thumbSize = if (compact) 11.dp else 14.dp
+            val dotSize = if (compact) 3.dp else 4.dp
             val trackHeight = if (compact) 4.dp else 5.dp
             val thumbSizePx = with(density) { thumbSize.toPx() }
+            val dotHalfPx = with(density) { (dotSize / 2).toPx() }
             val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(thumbSizePx)
             val usablePx = (maxWidthPx - thumbSizePx).coerceAtLeast(0f)
             val thumbOffsetDp = with(density) { (usablePx * fraction).toDp() }
@@ -463,11 +521,11 @@ private fun SteppedTouchSliderRow(
 
             for (step in range.first..range.last) {
                 val stepFrac = ((step - range.first).toFloat() / stepSpan.toFloat()).coerceIn(0f, 1f)
-                val dotOffsetDp = with(density) { ((usablePx * stepFrac) + (thumbSizePx / 2f) - 2.dp.toPx()).toDp() }
+                val dotOffsetDp = with(density) { ((usablePx * stepFrac) + (thumbSizePx / 2f) - dotHalfPx).toDp() }
                 Box(
                     modifier = Modifier
                         .offset(x = dotOffsetDp)
-                        .size(if (compact) 3.dp else 4.dp)
+                        .size(dotSize)
                         .clip(CircleShape)
                         .background(
                             if (step <= clamped) {

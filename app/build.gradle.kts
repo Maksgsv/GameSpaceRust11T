@@ -1,3 +1,5 @@
+import org.gradle.api.GradleException
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -7,9 +9,47 @@ plugins {
 
 val keystorePropsFile = rootProject.file("keystore.properties")
 val keystoreProps = Properties().apply {
-    if (keystorePropsFile.exists()) {
+    if (keystorePropsFile.isFile) {
         keystorePropsFile.inputStream().use { load(it) }
     }
+}
+
+fun readSigningValue(propKey: String, envKey: String, trim: Boolean = true): String? {
+    fun normalize(value: String?): String? {
+        if (value == null) return null
+        val candidate = if (trim) value.trim() else value
+        return candidate.takeIf { it.isNotBlank() }
+    }
+    return normalize(keystoreProps.getProperty(propKey)) ?: normalize(System.getenv(envKey))
+}
+
+val releaseStoreFilePath = readSigningValue("storeFile", "KEYSTORE_FILE", trim = true)
+val releaseStorePassword = readSigningValue("storePassword", "KEYSTORE_PASSWORD", trim = false)
+val releaseKeyAlias = readSigningValue("keyAlias", "KEY_ALIAS", trim = true)
+val releaseKeyPassword = readSigningValue("keyPassword", "KEY_PASSWORD", trim = false)
+
+val missingSigningKeys = buildList {
+    if (releaseStoreFilePath == null) add("storeFile (or KEYSTORE_FILE)")
+    if (releaseStorePassword == null) add("storePassword (or KEYSTORE_PASSWORD)")
+    if (releaseKeyAlias == null) add("keyAlias (or KEY_ALIAS)")
+    if (releaseKeyPassword == null) add("keyPassword (or KEY_PASSWORD)")
+}
+
+val releaseStoreFile = releaseStoreFilePath?.let { path ->
+    val raw = File(path)
+    if (raw.isAbsolute) raw else rootProject.file(path)
+}
+
+val releaseSigningError: String? = when {
+    !keystorePropsFile.isFile && missingSigningKeys.size == 4 ->
+        "Release signing is not configured. Create keystore.properties at the repository root " +
+            "(storeFile, storePassword, keyAlias, keyPassword) or set KEYSTORE_FILE, " +
+            "KEYSTORE_PASSWORD, KEY_ALIAS, and KEY_PASSWORD environment variables."
+    missingSigningKeys.isNotEmpty() ->
+        "Incomplete release signing configuration; missing: ${missingSigningKeys.joinToString(", ")}."
+    releaseStoreFile == null || !releaseStoreFile.isFile ->
+        "Release keystore file does not exist: ${releaseStoreFile?.path ?: releaseStoreFilePath}"
+    else -> null
 }
 
 android {
@@ -29,12 +69,13 @@ android {
     }
 
     signingConfigs {
-        if (keystorePropsFile.exists()) {
+        if (releaseSigningError == null) {
             create("release") {
-                storeFile = rootProject.file(keystoreProps.getProperty("storeFile"))
-                storePassword = keystoreProps.getProperty("storePassword")
-                keyAlias = keystoreProps.getProperty("keyAlias")
-                keyPassword = keystoreProps.getProperty("keyPassword")
+                storeFile = releaseStoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV3Signing = true
             }
         }
     }
@@ -69,6 +110,7 @@ android {
     }
 
     testOptions {
+        // Required by pure JVM unit tests invoking classes that call android.util.Log without Robolectric.
         unitTests.isReturnDefaultValues = true
     }
 
@@ -82,10 +124,30 @@ android {
     }
 }
 
+val releaseSigningTaskNames = setOf(
+    "assembleRelease",
+    "bundleRelease",
+    "packageRelease",
+    "packageReleaseBundle",
+    "signReleaseBundle"
+)
+val signingError = releaseSigningError
+if (signingError != null) {
+    val currentProjectPath = project.path
+    gradle.taskGraph.whenReady {
+        val matched = allTasks.firstOrNull { task ->
+            task.project.path == currentProjectPath && task.name in releaseSigningTaskNames
+        }
+        if (matched != null) {
+            throw GradleException("Cannot execute ${matched.path}: $signingError")
+        }
+    }
+}
+
 dependencies {
-    implementation("androidx.core:core-ktx:1.12.0")
+    implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.7.0")
-    implementation("androidx.activity:activity-compose:1.8.2")
+    implementation("androidx.activity:activity-compose:1.9.0")
 
     val composeBom = platform("androidx.compose:compose-bom:2024.02.00")
     implementation(composeBom)

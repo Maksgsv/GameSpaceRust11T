@@ -1,7 +1,12 @@
 package com.agate.gamebooster.ui.screens.dashboard
 
 import android.content.Context
+import android.hardware.display.DisplayManager
+import android.os.Handler
+import android.os.Looper
+import android.view.Display
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
@@ -25,18 +31,24 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -45,40 +57,59 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.kernel.GyroBoostController
 import com.agate.gamebooster.kernel.PanelTouchController
-import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.components.TouchTuningControls
 import com.agate.gamebooster.ui.theme.AppIcons
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import com.agate.gamebooster.ui.theme.M3StatusAmber
 import java.util.Locale
 
 @Composable
 internal fun HardwareTuningTab(
     context: Context,
+    isRootGranted: Boolean?,
+    globalTouchProfile: TouchProfile,
+    batteryFloorPct: Int,
+    batteryCutoffDeciC: Int,
+    socCutoffMilliC: Int,
     isGyroLockEnabled: Boolean,
     isGyroHardwareActive: Boolean,
     gyroHardwareInfo: GyroBoostController.GyroHardwareInfo,
     onToggleGyroLock: (Boolean) -> Unit,
-    onGlobalTouchUpdated: () -> Unit
+    onPreviewGlobalTouch: (TouchProfile) -> Unit,
+    onCommitGlobalTouch: (TouchProfile, Int) -> Unit,
+    onUpdateBatteryFloor: (Int) -> Unit,
+    onUpdateBatteryCutoff: (Int) -> Unit,
+    onUpdateSocCutoff: (Int) -> Unit
 ) {
-    val touchController = remember { PanelTouchController() }
     val appContext = remember(context) { context.applicationContext }
-    val coroutineScope = rememberCoroutineScope()
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
-    var globalTouchProfile by remember { mutableStateOf(GameConfigManager.getGlobalTouchProfile(appContext)) }
-    var currentOrientation by remember { mutableIntStateOf(PanelTouchController.resolvePanelOrientation(appContext)) }
-    var batteryFloorPct by remember { mutableIntStateOf(GameConfigManager.getBatteryProtectionFloor(appContext)) }
-    var batteryCutoffDeciC by remember { mutableIntStateOf(GameConfigManager.getThermalThresholdBattery(appContext)) }
-    var socCutoffMilliC by remember { mutableIntStateOf(GameConfigManager.getThermalThresholdSoc(appContext)) }
-    var touchCommitJob by remember { mutableStateOf<Job?>(null) }
-    var floorSaveJob by remember { mutableStateOf<Job?>(null) }
-    var batCutoffSaveJob by remember { mutableStateOf<Job?>(null) }
-    var socCutoffSaveJob by remember { mutableStateOf<Job?>(null) }
+    val configuration = LocalConfiguration.current
+    val rootAvailable = isRootGranted != false
+
+    var currentOrientation by remember(appContext, configuration.orientation) {
+        mutableIntStateOf(PanelTouchController.resolvePanelOrientation(appContext))
+    }
+
+    // Also listen for 180-degree landscape flips (ROTATION_90 <-> ROTATION_270), which don't fire onConfigurationChanged.
+    DisposableEffect(appContext) {
+        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    currentOrientation = PanelTouchController.resolvePanelOrientation(appContext)
+                }
+            }
+        }
+        dm?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose {
+            dm?.unregisterDisplayListener(listener)
+        }
+    }
+
     val activeGame by GameDetectorService.activeGamePackageFlow.collectAsState()
 
     Row(
@@ -106,33 +137,32 @@ internal fun HardwareTuningTab(
                 fontSize = 11.5.sp
             )
 
+            if (isRootGranted == false) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = colorScheme.errorContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(0.8.dp, colorScheme.error.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Root required to apply kernel touch ioctl parameters and thermal watchdog cutoffs.",
+                        color = colorScheme.onErrorContainer,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                    )
+                }
+            }
+
             TouchTuningControls(
                 profile = globalTouchProfile,
                 compact = false,
                 collapseWhenLocked = true,
-                onProfileChange = { updated ->
-                    globalTouchProfile = updated
-                },
+                onProfileChange = onPreviewGlobalTouch,
                 onTuningCommitted = { committed ->
                     val orient = PanelTouchController.resolvePanelOrientation(appContext)
                     currentOrientation = orient
-                    touchCommitJob?.cancel()
-                    touchCommitJob = coroutineScope.launch(Dispatchers.IO) {
-                        try {
-                            GameConfigManager.saveGlobalTouchProfile(appContext, committed)
-                            onGlobalTouchUpdated()
-
-                            val runningGame = GameDetectorService.activeGamePackage
-                            if (runningGame != null) {
-                                val effectiveForRunning = GameConfigManager.getCustomTouchProfile(appContext, runningGame)
-                                delay(40L)
-                                touchController.applyTouchProfile(effectiveForRunning, appContext, orientationOverride = orient)
-                            }
-                        } catch (ce: CancellationException) {
-                            throw ce
-                        } catch (_: Exception) {
-                        }
-                    }
+                    onCommitGlobalTouch(committed, orient)
                 }
             )
         }
@@ -201,7 +231,19 @@ internal fun HardwareTuningTab(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(MaterialTheme.shapes.medium)
+                            .toggleable(
+                                value = isGyroLockEnabled,
+                                enabled = gyroHardwareInfo.isAvailable,
+                                role = Role.Switch,
+                                onValueChange = { next ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onToggleGyroLock(next)
+                                }
+                            )
+                            .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -246,14 +288,11 @@ internal fun HardwareTuningTab(
                             }
                         }
 
+                        Spacer(modifier = Modifier.width(8.dp))
                         Switch(
                             checked = isGyroLockEnabled,
                             enabled = gyroHardwareInfo.isAvailable,
-                            onCheckedChange = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onToggleGyroLock(it)
-                            },
-                            modifier = Modifier.height(24.dp),
+                            onCheckedChange = null,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = colorScheme.onPrimary,
                                 checkedTrackColor = colorScheme.primary,
@@ -275,16 +314,15 @@ internal fun HardwareTuningTab(
                             fontSize = 11.sp,
                             color = colorScheme.onSurfaceVariant
                         )
-                        GyroLiveRateChip(
-                            isGyroHardwareActive = isGyroHardwareActive,
-                            accentColor = colorScheme.primary
-                        )
+                        GyroLiveRateChip(isGyroHardwareActive = isGyroHardwareActive)
                     }
                 }
             }
 
             Surface(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .alpha(if (rootAvailable) 1f else 0.55f),
                 shape = MaterialTheme.shapes.large,
                 color = colorScheme.surfaceContainer,
                 border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -292,11 +330,33 @@ internal fun HardwareTuningTab(
                 val batCutoffC = (batteryCutoffDeciC / 10).coerceIn(45, 55)
                 val socCutoffC = (socCutoffMilliC / 1000).coerceIn(78, 95)
 
+                val batCutoffColor = when {
+                    batCutoffC >= 53 -> colorScheme.error
+                    batCutoffC >= 51 -> M3StatusAmber
+                    else -> colorScheme.primary
+                }
+                val batCutoffSubtitle = when {
+                    batCutoffC >= 53 -> "High heat risk — stops extreme mode above limit"
+                    batCutoffC >= 51 -> "Elevated cutoff — stops extreme mode above limit"
+                    else -> "Stops extreme mode above battery temp"
+                }
+
+                val socCutoffColor = when {
+                    socCutoffC >= 93 -> colorScheme.error
+                    socCutoffC >= 90 -> M3StatusAmber
+                    else -> colorScheme.primary
+                }
+                val socCutoffSubtitle = when {
+                    socCutoffC >= 93 -> "High heat risk — caps boost above junction limit"
+                    socCutoffC >= 90 -> "Elevated cutoff — caps boost above junction limit"
+                    else -> "Caps boost above SoC junction limit"
+                }
+
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = "Safety Guard Limits",
@@ -309,106 +369,39 @@ internal fun HardwareTuningTab(
                         label = "Battery Floor",
                         subtitle = "Restores charging at or below limit",
                         valueText = String.format(Locale.US, "%d%%", batteryFloorPct),
-                        canDecrement = batteryFloorPct > 10,
-                        canIncrement = batteryFloorPct < 50,
-                        onDecrement = {
-                            val next = (batteryFloorPct - 5).coerceIn(10, 50)
-                            batteryFloorPct = next
-                            floorSaveJob?.cancel()
-                            floorSaveJob = coroutineScope.launch(Dispatchers.IO) {
-                                try {
-                                    GameConfigManager.setBatteryProtectionFloor(appContext, next)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                }
-                            }
-                        },
-                        onIncrement = {
-                            val next = (batteryFloorPct + 5).coerceIn(10, 50)
-                            batteryFloorPct = next
-                            floorSaveJob?.cancel()
-                            floorSaveJob = coroutineScope.launch(Dispatchers.IO) {
-                                try {
-                                    GameConfigManager.setBatteryProtectionFloor(appContext, next)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                }
-                            }
-                        }
+                        valueColor = colorScheme.primary,
+                        canDecrement = rootAvailable && batteryFloorPct > 10,
+                        canIncrement = rootAvailable && batteryFloorPct < 50,
+                        onDecrement = { onUpdateBatteryFloor((batteryFloorPct - 5).coerceIn(10, 50)) },
+                        onIncrement = { onUpdateBatteryFloor((batteryFloorPct + 5).coerceIn(10, 50)) }
                     )
 
                     HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
 
                     SafetyLimitStepperRow(
                         label = "Battery Thermal Cutoff",
-                        subtitle = "Stops extreme mode above battery temp",
+                        subtitle = batCutoffSubtitle,
+                        subtitleColor = if (batCutoffC >= 51) batCutoffColor else null,
                         valueText = String.format(Locale.US, "%d°C", batCutoffC),
-                        canDecrement = batCutoffC > 45,
-                        canIncrement = batCutoffC < 55,
-                        onDecrement = {
-                            val nextDeciC = ((batCutoffC - 1).coerceIn(45, 55)) * 10
-                            batteryCutoffDeciC = nextDeciC
-                            batCutoffSaveJob?.cancel()
-                            batCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
-                                try {
-                                    GameConfigManager.setThermalThresholdBattery(appContext, nextDeciC)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                }
-                            }
-                        },
-                        onIncrement = {
-                            val nextDeciC = ((batCutoffC + 1).coerceIn(45, 55)) * 10
-                            batteryCutoffDeciC = nextDeciC
-                            batCutoffSaveJob?.cancel()
-                            batCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
-                                try {
-                                    GameConfigManager.setThermalThresholdBattery(appContext, nextDeciC)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                }
-                            }
-                        }
+                        valueColor = batCutoffColor,
+                        canDecrement = rootAvailable && batCutoffC > 45,
+                        canIncrement = rootAvailable && batCutoffC < 55,
+                        onDecrement = { onUpdateBatteryCutoff(((batCutoffC - 1).coerceIn(45, 55)) * 10) },
+                        onIncrement = { onUpdateBatteryCutoff(((batCutoffC + 1).coerceIn(45, 55)) * 10) }
                     )
 
                     HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
 
                     SafetyLimitStepperRow(
                         label = "SoC Thermal Cutoff",
-                        subtitle = "Caps boost above SoC junction limit",
+                        subtitle = socCutoffSubtitle,
+                        subtitleColor = if (socCutoffC >= 90) socCutoffColor else null,
                         valueText = String.format(Locale.US, "%d°C", socCutoffC),
-                        canDecrement = socCutoffC > 78,
-                        canIncrement = socCutoffC < 95,
-                        onDecrement = {
-                            val nextMilliC = ((socCutoffC - 1).coerceIn(78, 95)) * 1000
-                            socCutoffMilliC = nextMilliC
-                            socCutoffSaveJob?.cancel()
-                            socCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
-                                try {
-                                    GameConfigManager.setThermalThresholdSoc(appContext, nextMilliC)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                }
-                            }
-                        },
-                        onIncrement = {
-                            val nextMilliC = ((socCutoffC + 1).coerceIn(78, 95)) * 1000
-                            socCutoffMilliC = nextMilliC
-                            socCutoffSaveJob?.cancel()
-                            socCutoffSaveJob = coroutineScope.launch(Dispatchers.IO) {
-                                try {
-                                    GameConfigManager.setThermalThresholdSoc(appContext, nextMilliC)
-                                } catch (ce: CancellationException) {
-                                    throw ce
-                                } catch (_: Exception) {
-                                }
-                            }
-                        }
+                        valueColor = socCutoffColor,
+                        canDecrement = rootAvailable && socCutoffC > 78,
+                        canIncrement = rootAvailable && socCutoffC < 95,
+                        onDecrement = { onUpdateSocCutoff(((socCutoffC - 1).coerceIn(78, 95)) * 1000) },
+                        onIncrement = { onUpdateSocCutoff(((socCutoffC + 1).coerceIn(78, 95)) * 1000) }
                     )
                 }
             }
@@ -421,8 +414,10 @@ private fun SafetyLimitStepperRow(
     label: String,
     subtitle: String,
     valueText: String,
+    valueColor: Color,
     canDecrement: Boolean,
     canIncrement: Boolean,
+    subtitleColor: Color? = null,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit
 ) {
@@ -444,36 +439,41 @@ private fun SafetyLimitStepperRow(
             Text(
                 text = subtitle,
                 fontSize = 10.sp,
-                color = colorScheme.onSurfaceVariant,
+                color = subtitleColor ?: colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Surface(
-                onClick = {
-                    if (canDecrement) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = canDecrement, role = Role.Button) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onDecrement()
                     }
-                },
-                enabled = canDecrement,
-                modifier = Modifier.size(28.dp),
-                shape = CircleShape,
-                color = if (canDecrement) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
+                    .semantics { contentDescription = "Decrease $label" },
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "-",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canDecrement) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    )
+                Surface(
+                    modifier = Modifier.size(30.dp),
+                    shape = CircleShape,
+                    color = if (canDecrement) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "−",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canDecrement) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        )
+                    }
                 }
             }
 
@@ -482,31 +482,38 @@ private fun SafetyLimitStepperRow(
                 fontSize = 12.sp,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
-                color = colorScheme.primary,
+                color = valueColor,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.width(46.dp)
+                modifier = Modifier
+                    .width(46.dp)
+                    .semantics { stateDescription = "$label $valueText" }
             )
 
-            Surface(
-                onClick = {
-                    if (canIncrement) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .clickable(enabled = canIncrement, role = Role.Button) {
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         onIncrement()
                     }
-                },
-                enabled = canIncrement,
-                modifier = Modifier.size(28.dp),
-                shape = CircleShape,
-                color = if (canIncrement) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
-                border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
+                    .semantics { contentDescription = "Increase $label" },
+                contentAlignment = Alignment.Center
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "+",
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (canIncrement) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                    )
+                Surface(
+                    modifier = Modifier.size(30.dp),
+                    shape = CircleShape,
+                    color = if (canIncrement) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
+                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "+",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canIncrement) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                        )
+                    }
                 }
             }
         }
@@ -514,26 +521,34 @@ private fun SafetyLimitStepperRow(
 }
 
 @Composable
-private fun GyroLiveRateChip(
-    isGyroHardwareActive: Boolean,
-    accentColor: Color
-) {
-    val liveGyroHz by GyroBoostController.measuredHz.collectAsState()
+private fun GyroLiveRateChip(isGyroHardwareActive: Boolean) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
         shape = MaterialTheme.shapes.small,
         color = if (isGyroHardwareActive) colorScheme.secondaryContainer else colorScheme.surfaceContainer
     ) {
-        Text(
-            text = if (isGyroHardwareActive) {
-                String.format(Locale.US, "LOCKED · %d Hz", liveGyroHz)
-            } else {
-                "IDLE · 0 Hz"
-            },
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            color = if (isGyroHardwareActive) accentColor else colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-        )
+        if (isGyroHardwareActive) {
+            GyroLiveRateText(color = colorScheme.onSecondaryContainer)
+        } else {
+            Text(
+                text = "IDLE · 0 Hz",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+            )
+        }
     }
+}
+
+@Composable
+private fun GyroLiveRateText(color: Color) {
+    val liveGyroHz by GyroBoostController.measuredHz.collectAsState()
+    Text(
+        text = String.format(Locale.US, "LOCKED · %d Hz", liveGyroHz),
+        fontSize = 11.sp,
+        fontWeight = FontWeight.Bold,
+        color = color,
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+    )
 }

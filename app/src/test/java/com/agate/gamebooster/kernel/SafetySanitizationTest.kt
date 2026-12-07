@@ -2,13 +2,17 @@ package com.agate.gamebooster.kernel
 
 import com.agate.gamebooster.mapping.TouchOverlayManager
 import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.ui.components.computeCappedIconDimensions
 import com.agate.gamebooster.ui.components.snapToRange
 import com.agate.gamebooster.ui.screens.sidebar.computeSliderValue
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class SafetySanitizationTest {
 
@@ -168,5 +172,200 @@ class SafetySanitizationTest {
         assertEquals(120, KernelTuner.sanitizeRefreshRate(-1))
         assertEquals(120, KernelTuner.sanitizeRefreshRate(144))
         assertEquals(120, KernelTuner.sanitizeRefreshRate(240))
+    }
+
+    @Test
+    fun detachedGuardManagerConvertsExplicitUnitsWithoutHeuristicAmbiguity() {
+        assertEquals(48.0f, DetachedGuardManager.deciCToCelsius(480), 0.001f)
+        assertEquals(45.0f, DetachedGuardManager.deciCToCelsius(450), 0.001f)
+        assertEquals(55.0f, DetachedGuardManager.deciCToCelsius(550), 0.001f)
+        assertEquals(85.0f, DetachedGuardManager.milliCToCelsius(85000), 0.001f)
+        assertEquals(78.0f, DetachedGuardManager.milliCToCelsius(78000), 0.001f)
+        assertEquals(95.0f, DetachedGuardManager.milliCToCelsius(95000), 0.001f)
+    }
+
+    @Test
+    fun extractLastJsonLineAndReconcileParserIgnoreLeadingNoise() {
+        assertEquals(
+            """{"reverted":true}""",
+            RustEngineBridge.extractLastJsonLine(
+                listOf("WARNING: linker noise", "Deleted 2 rows", """  {"reverted":true}  """)
+            )
+        )
+        assertEquals(
+            """{"reverted":true}""",
+            RustEngineBridge.extractLastJsonLine(listOf("""Deleted 2 rows{"reverted":true}"""))
+        )
+        assertNull(RustEngineBridge.extractLastJsonLine(listOf("plain text only", "")))
+
+        assertTrue(KernelTuner.parseReconcileReverted(listOf("Deleted 1 rows", """{"reverted":true}""")))
+        assertFalse(KernelTuner.parseReconcileReverted(listOf("""{"reverted":false}""")))
+        assertFalse(KernelTuner.parseReconcileReverted(listOf("not json")))
+    }
+
+    @Test
+    fun kernelTunerBuildsExpectedApplyJsonPayloadsAcrossModesAndLocales() {
+        val originalLocale = Locale.getDefault()
+        try {
+            Locale.setDefault(Locale("tr", "TR"))
+            val extreme = KernelTuner.buildApplyJsonPayload(
+                enableCpuLock = true,
+                touchProfile = TouchProfile(isCustom = true, gameMode = 1, tapSensitivity = 5, edgeFilter = 2),
+                enableBypassCharging = true,
+                enableThermalBypass = true,
+                enableFpsgoBypass = true,
+                perfLevel = "EXTREME",
+                refreshRate = 90,
+                panelOrientation = 3,
+                batteryFloor = 5,
+                maxBatTempC = 99.0f
+            )
+            assertEquals("Extreme", extreme.getString("level"))
+            assertTrue(extreme.getBoolean("thermal_bypass"))
+            assertTrue(extreme.getBoolean("fpsgo_off"))
+            assertTrue(extreme.getBoolean("charge_stop"))
+            assertTrue(extreme.getBoolean("touch_boost"))
+            assertEquals(90, extreme.getInt("target_refresh_rate"))
+            assertEquals(10, extreme.getInt("battery_floor_percent"))
+            assertEquals(55.0, extreme.getDouble("max_battery_temp_c"), 0.01)
+            val tp = extreme.getJSONObject("touch_preset")
+            assertEquals("Custom", tp.getString("name"))
+            assertTrue(tp.getBoolean("game_mode"))
+            assertEquals(5, tp.getInt("tap_sensitivity"))
+            assertEquals(2, tp.getInt("edge_filter"))
+            assertEquals(3, tp.getInt("panel_orientation"))
+
+            val eco = KernelTuner.buildApplyJsonPayload(
+                enableCpuLock = true,
+                touchProfile = TouchProfile(isCustom = true, gameMode = 0),
+                enableBypassCharging = true,
+                enableThermalBypass = true,
+                enableFpsgoBypass = true,
+                perfLevel = "powersave",
+                refreshRate = 144,
+                panelOrientation = 9,
+                batteryFloor = 25,
+                maxBatTempC = Float.NaN
+            )
+            assertEquals("BatterySaver", eco.getString("level"))
+            assertFalse(eco.getBoolean("thermal_bypass"))
+            assertFalse(eco.getBoolean("fpsgo_off"))
+            assertFalse(eco.getBoolean("charge_stop"))
+            assertFalse(eco.getBoolean("touch_boost"))
+            assertEquals(120, eco.getInt("target_refresh_rate"))
+            assertEquals(48.0, eco.getDouble("max_battery_temp_c"), 0.01)
+            assertFalse(eco.getJSONObject("touch_preset").getBoolean("game_mode"))
+            assertEquals(3, eco.getJSONObject("touch_preset").getInt("panel_orientation"))
+
+            val downgraded = KernelTuner.buildApplyJsonPayload(
+                enableCpuLock = false,
+                touchProfile = TouchProfile.defaultProfile(),
+                enableBypassCharging = false,
+                enableThermalBypass = false,
+                enableFpsgoBypass = false,
+                perfLevel = "extreme",
+                refreshRate = 60,
+                panelOrientation = 1,
+                batteryFloor = 20,
+                maxBatTempC = 48.0f
+            )
+            assertEquals("Balanced", downgraded.getString("level"))
+        } finally {
+            Locale.setDefault(originalLocale)
+        }
+    }
+
+    @Test
+    fun powerControllerShouldTripFromStatusJsonHandlesNullAndThresholds() {
+        assertTrue(PowerController.shouldTripFromStatusJson(null, 20, 48.0f))
+        assertFalse(
+            PowerController.shouldTripFromStatusJson(
+                JSONObject("""{"batteryPct":65,"batTempC":39.5,"chargeStop":true}"""),
+                20,
+                48.0f
+            )
+        )
+        assertTrue(
+            PowerController.shouldTripFromStatusJson(
+                JSONObject("""{"batteryPct":20,"batTempC":39.5,"chargeStop":true}"""),
+                20,
+                48.0f
+            )
+        )
+        assertTrue(
+            PowerController.shouldTripFromStatusJson(
+                JSONObject("""{"batteryPct":80,"batTempC":48.2,"chargeStop":true}"""),
+                20,
+                48.0f
+            )
+        )
+        assertFalse(
+            PowerController.shouldTripFromStatusJson(
+                JSONObject("""{"batteryPct":12,"batTempC":52.0,"chargeStop":false}"""),
+                20,
+                48.0f
+            )
+        )
+    }
+
+    @Test
+    fun sidebarToolsResolvesBrightnessRangeAndVerifiesScreenRecordCmdline() {
+        assertEquals(4095, SidebarToolsController.resolveMaxBrightness(4095, 255, 1200))
+        assertEquals(2047, SidebarToolsController.resolveMaxBrightness(null, 2047, 100))
+        assertEquals(4095, SidebarToolsController.resolveMaxBrightness(null, null, 1800))
+        assertEquals(16383, SidebarToolsController.resolveMaxBrightness(null, null, 8000))
+        assertEquals(255, SidebarToolsController.resolveMaxBrightness(null, null, 180))
+        assertEquals(255, SidebarToolsController.resolveMaxBrightness(0, -1, null))
+
+        assertTrue(SidebarToolsController.isVerifiedScreenRecordCmdline("/system/bin/screenrecord --bit-rate 12000000 /tmp/a.mp4"))
+        assertTrue(SidebarToolsController.isVerifiedScreenRecordCmdline("screenrecord /tmp/a.mp4"))
+        assertFalse(SidebarToolsController.isVerifiedScreenRecordCmdline("sh -c screenrecord /tmp/a.mp4"))
+        assertFalse(SidebarToolsController.isVerifiedScreenRecordCmdline("/system/bin/myscreenrecord"))
+        assertFalse(SidebarToolsController.isVerifiedScreenRecordCmdline("   "))
+    }
+
+    @Test
+    fun telemetryRestoreSettingCommandRestoresPriorValueOrDeletesWhenUnset() {
+        assertEquals(
+            "settings put global usage_and_diagnostics_enabled '1' 2>/dev/null",
+            TelemetryAndBackgroundController.buildRestoreSettingCommand("global", "usage_and_diagnostics_enabled", "1")
+        )
+        assertEquals(
+            "settings delete global usage_and_diagnostics_enabled 2>/dev/null",
+            TelemetryAndBackgroundController.buildRestoreSettingCommand("global", "usage_and_diagnostics_enabled", "__UNSET__")
+        )
+        assertEquals(
+            "settings delete secure send_action_app_error 2>/dev/null",
+            TelemetryAndBackgroundController.buildRestoreSettingCommand("secure", "send_action_app_error", "null")
+        )
+        assertEquals(
+            "settings delete secure send_action_app_error 2>/dev/null",
+            TelemetryAndBackgroundController.buildRestoreSettingCommand("secure", "send_action_app_error", null)
+        )
+    }
+
+    @Test
+    fun rustEngineBridgeGuardAliveCheckExcludesOldPidsAndSupportsProcessScan() {
+        val snippet = RustEngineBridge.buildStopOldGuardPidSnippet("/data/adb/agate")
+        assertTrue(snippet.contains("OLD_PID=\$OLD_PID"))
+
+        val verifyNewCmd = RustEngineBridge.buildCheckGuardAliveCommand(
+            expectedPid = 4321,
+            excludePids = setOf(1111, 2222),
+            includeProcessScan = false,
+            agateDir = "/data/adb/agate"
+        )
+        assertTrue(verifyNewCmd.contains("4321"))
+        assertTrue(verifyNewCmd.contains("case \" 1111 2222 \" in *\" \$P \"*) continue ;; esac;"))
+        assertFalse(verifyNewCmd.contains("pgrep"))
+
+        val waitOldCmd = RustEngineBridge.buildCheckGuardAliveCommand(
+            expectedPid = null,
+            excludePids = emptySet(),
+            includeProcessScan = true,
+            agateDir = "/data/adb/agate"
+        )
+        assertTrue(waitOldCmd.contains("pgrep -f"))
+        assertTrue(waitOldCmd.contains("'/data/adb/agate/guard.pid'"))
     }
 }

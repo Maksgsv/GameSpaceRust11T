@@ -26,4 +26,6 @@ interface TouchInjector {
     fun releaseAll()
 
     fun shutdown()
+
+    fun currentError(): String? = null
 }

@@ -1,11 +1,13 @@
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use crate::error::{GameSpaceError, Result};
 use crate::kernel::io::{
-    node_exists, parse_battery_temp_c, read_node, set_mode_and_owner, write_atomic_secure,
-    write_node,
+    ensure_secure_dir, node_exists, parse_battery_temp_c, read_node, set_mode_and_owner,
+    write_atomic_secure, write_node,
 };
+use crate::kernel::snapshot::DEFAULT_AGATE_DIR;
 
 pub const INPUT_SUSPEND_NODE: &str = "/sys/class/power_supply/battery/input_suspend";
 pub const BATTERY_CAPACITY_NODE: &str = "/sys/class/power_supply/battery/capacity";
@@ -13,7 +15,6 @@ pub const BATTERY_TEMP_NODE: &str = "/sys/class/power_supply/battery/temp";
 pub const BATTERY_STATUS_NODE: &str = "/sys/class/power_supply/battery/status";
 pub const BATTERY_CURRENT_NOW_NODE: &str = "/sys/class/power_supply/battery/current_now";
 
-pub const DEFAULT_STATE_DIR: &str = "/data/adb/agate";
 const TRIPPED_FILE_NAME: &str = "battery_floor.tripped";
 
 const SYSTEM_UID: u32 = 1000;
@@ -22,11 +23,8 @@ const INPUT_SUSPEND_MODE: u32 = 0o660;
 
 #[derive(Debug, Clone)]
 pub struct PowerSafetyConfig {
-
     pub floor_percent: u8,
-
     pub hysteresis_percent: u8,
-
     pub max_battery_temp_c: f32,
 }
 
@@ -116,6 +114,7 @@ pub struct PowerController {
     config: PowerSafetyConfig,
     state_dir: PathBuf,
     tripped_in_memory: bool,
+    marker_write_failed: bool,
 }
 
 impl Default for PowerController {
@@ -126,7 +125,7 @@ impl Default for PowerController {
 
 impl PowerController {
     pub fn new(config: PowerSafetyConfig) -> Self {
-        Self::with_state_dir(config, Path::new(DEFAULT_STATE_DIR))
+        Self::with_state_dir(config, Path::new(DEFAULT_AGATE_DIR))
     }
 
     pub fn with_state_dir(config: PowerSafetyConfig, state_dir: &Path) -> Self {
@@ -134,6 +133,7 @@ impl PowerController {
             config: config.sanitized(),
             state_dir: state_dir.to_path_buf(),
             tripped_in_memory: false,
+            marker_write_failed: false,
         }
     }
 
@@ -190,25 +190,54 @@ impl PowerController {
             .map_err(|e| GameSpaceError::Parse(format!("current_now: {}", e)))
     }
 
-    fn tripped_marker_path(&self) -> PathBuf {
+    pub fn tripped_marker_path(&self) -> PathBuf {
         self.state_dir.join(TRIPPED_FILE_NAME)
     }
 
     pub fn is_tripped(&self) -> bool {
-        self.tripped_in_memory || self.tripped_marker_path().exists()
+        let path = self.tripped_marker_path();
+        match fs::metadata(&path) {
+            Ok(_) => true,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                // Treat the marker file as the source of truth when state_dir is accessible
+                // (so an external `gamespace_cli restore` clears long-lived processes too).
+                if self.marker_write_failed {
+                    self.tripped_in_memory
+                } else {
+                    false
+                }
+            }
+            Err(_) => self.tripped_in_memory,
+        }
     }
 
     fn set_tripped(&mut self, tripped: bool) {
-        self.tripped_in_memory = tripped;
         let path = self.tripped_marker_path();
         if tripped {
-            if let Some(parent) = path.parent() {
-                let _ = fs::create_dir_all(parent);
-                let _ = set_mode_and_owner(&parent.to_string_lossy(), Some(0o700), None, None);
+            let persisted = ensure_secure_dir(&self.state_dir)
+                .and_then(|()| write_atomic_secure(&path, "1\n", 0o600));
+            match persisted {
+                Ok(()) => {
+                    self.tripped_in_memory = true;
+                    self.marker_write_failed = false;
+                }
+                Err(GameSpaceError::PermissionDenied(_)) => {
+                    // Never latch in-memory state when running unprivileged without state_dir access.
+                    self.marker_write_failed = false;
+                }
+                Err(_) => {
+                    self.tripped_in_memory = true;
+                    self.marker_write_failed = true;
+                }
             }
-            let _ = write_atomic_secure(&path, "1\n", 0o600);
-        } else if path.exists() {
-            let _ = fs::remove_file(&path);
+        } else {
+            self.tripped_in_memory = false;
+            self.marker_write_failed = false;
+            if let Err(e) = fs::remove_file(&path) {
+                if e.kind() != ErrorKind::NotFound {
+                    log::debug!("Could not remove battery hysteresis marker: {}", e);
+                }
+            }
         }
     }
 
@@ -251,10 +280,10 @@ impl PowerController {
         }
 
         if cap <= self.config.floor_percent {
-            self.set_tripped(true);
             if self.is_suspended() {
-                let _ = self.disable_charge_stop();
+                self.disable_charge_stop()?;
             }
+            self.set_tripped(true);
             log::warn!(
                 "Charge-stop refused: battery at {}% (floor {}%)",
                 cap,
@@ -340,8 +369,10 @@ impl PowerController {
                     cap,
                     self.config.floor_percent
                 );
-                self.set_tripped(true);
+                // Re-enable charging BEFORE persisting/latching tripped state so unprivileged
+                // PermissionDenied callers never poison tripped_in_memory.
                 self.disable_charge_stop()?;
+                self.set_tripped(true);
                 Ok(true)
             }
             ChargeStopSafetyAction::TripSafetyAndRestore => {
@@ -374,5 +405,39 @@ impl PowerController {
                 Ok(false)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn test_marker_file_is_source_of_truth_after_external_removal() {
+        let dir = std::env::temp_dir().join(format!(
+            "gamespace_power_marker_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut power = PowerController::with_state_dir(PowerSafetyConfig::default(), &dir);
+        assert!(!power.is_tripped());
+
+        power.set_tripped(true);
+        assert!(power.is_tripped());
+        assert!(power.tripped_marker_path().exists());
+
+        // Simulate external `gamespace_cli restore` removing the marker file.
+        fs::remove_file(power.tripped_marker_path()).unwrap();
+        assert!(
+            !power.is_tripped(),
+            "long-lived PowerController must clear tripped status once marker file is removed"
+        );
+
+        let _ = fs::remove_dir_all(dir);
     }
 }

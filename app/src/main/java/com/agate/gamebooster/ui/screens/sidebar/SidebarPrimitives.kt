@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,11 +37,19 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -50,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+import kotlin.math.roundToInt
 
 internal val CompactTextStyle = TextStyle(
     platformStyle = PlatformTextStyle(includeFontPadding = false)
@@ -75,33 +86,39 @@ internal fun SidebarPanelContainer(
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(9.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 content = content
             )
         }
     } else {
         Column(
             modifier = modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             content = content
         )
     }
 }
 
 @Composable
-internal fun TelemetryBadge(text: String, color: Color) {
+internal fun TelemetryBadge(
+    text: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .background(color.copy(alpha = 0.18f), RoundedCornerShape(5.dp))
             .border(0.6.dp, color.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
-            .padding(horizontal = 5.dp, vertical = 1.5.dp)
+            .padding(horizontal = 5.dp, vertical = 2.dp)
     ) {
         Text(
             text = text,
             color = color,
-            fontSize = 8.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             style = CompactTextStyle
         )
     }
@@ -116,12 +133,13 @@ internal fun MiniStatCell(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     Column(
+        modifier = Modifier.semantics(mergeDescendants = true) {},
         horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Text(
             text = label,
-            fontSize = 8.5.sp,
+            fontSize = 9.sp,
             color = colorScheme.onSurfaceVariant,
             fontFamily = FontFamily.Monospace,
             style = CompactTextStyle
@@ -133,6 +151,7 @@ internal fun MiniStatCell(
                 fontWeight = FontWeight.SemiBold,
                 color = colorScheme.onSurface,
                 fontFamily = FontFamily.Monospace,
+                maxLines = 1,
                 style = CompactTextStyle
             )
             Spacer(modifier = Modifier.width(3.dp))
@@ -142,6 +161,7 @@ internal fun MiniStatCell(
                 fontWeight = FontWeight.Medium,
                 color = subColor,
                 fontFamily = FontFamily.Monospace,
+                maxLines = 1,
                 style = CompactTextStyle
             )
         }
@@ -164,32 +184,60 @@ internal fun SidebarSectionLabel(text: String) {
 internal fun SidebarSelectableChip(
     title: String,
     selected: Boolean,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    selectableMode: Boolean = true,
+    isToggle: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val pillShape = CircleShape
+    val interactionModifier = when {
+        isToggle -> Modifier.toggleable(
+            value = selected,
+            role = Role.Switch,
+            onValueChange = { onClick() }
+        )
+        selectableMode -> Modifier.selectable(
+            selected = selected,
+            role = Role.RadioButton,
+            onClick = onClick
+        )
+        else -> Modifier.clickable(role = Role.Button, onClick = onClick)
+    }
+
     Box(
         modifier = modifier
-            .height(24.dp)
-            .clip(pillShape)
-            .background(if (selected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
-            .border(
-                width = if (selected) 1.dp else 0.5.dp,
-                color = if (selected) colorScheme.primary else colorScheme.outlineVariant,
-                shape = pillShape
-            )
-            .clickable(onClick = onClick),
+            .height(34.dp)
+            .then(interactionModifier)
+            .padding(vertical = 4.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = title,
-            fontSize = 10.5.sp,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
-            maxLines = 1,
-            style = CompactTextStyle
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(pillShape)
+                .background(
+                    if (selected) colorScheme.secondaryContainer
+                    else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+                )
+                .border(
+                    width = if (selected) 1.dp else 0.5.dp,
+                    color = if (selected) colorScheme.primary else colorScheme.outlineVariant,
+                    shape = pillShape
+                )
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = title,
+                fontSize = 10.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) colorScheme.onSecondaryContainer else colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = CompactTextStyle
+            )
+        }
     }
 }
 
@@ -199,29 +247,44 @@ internal fun SidebarLockCard(
     label: String,
     sublabel: String,
     active: Boolean,
-    shape: RoundedCornerShape = RoundedCornerShape(15.dp),
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    shape: RoundedCornerShape = RoundedCornerShape(15.dp),
+    enabled: Boolean = true
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val effectiveActive = active && enabled
     Row(
         modifier = modifier
             .height(46.dp)
+            .alpha(if (enabled) 1f else 0.5f)
             .clip(shape)
-            .background(if (active) colorScheme.primaryContainer else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+            .background(
+                if (effectiveActive) colorScheme.primaryContainer
+                else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+            )
             .border(
-                width = if (active) 1.dp else 0.6.dp,
-                color = if (active) colorScheme.primary else colorScheme.outlineVariant,
+                width = if (effectiveActive) 1.dp else 0.6.dp,
+                color = if (effectiveActive) colorScheme.primary else colorScheme.outlineVariant,
                 shape = shape
             )
-            .clickable(onClick = onClick)
+            .toggleable(
+                value = effectiveActive,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = { onClick() }
+            )
             .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (active) colorScheme.onPrimaryContainer else colorScheme.primary,
+            tint = when {
+                !enabled -> colorScheme.onSurfaceVariant
+                effectiveActive -> colorScheme.onPrimaryContainer
+                else -> colorScheme.primary
+            },
             modifier = Modifier.size(18.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
@@ -233,15 +296,15 @@ internal fun SidebarLockCard(
                 text = label,
                 fontSize = 10.5.sp,
                 fontWeight = FontWeight.Bold,
-                color = if (active) colorScheme.onPrimaryContainer else colorScheme.onSurface,
+                color = if (effectiveActive) colorScheme.onPrimaryContainer else colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = CompactTextStyle
             )
             Text(
                 text = sublabel,
-                fontSize = 9.sp,
-                color = if (active) colorScheme.onPrimaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
+                fontSize = 9.5.sp,
+                color = if (effectiveActive) colorScheme.onPrimaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = CompactTextStyle
@@ -256,11 +319,21 @@ internal fun SidebarCompactToolTile(
     label: String,
     sublabel: String,
     active: Boolean,
-    shape: RoundedCornerShape = RoundedCornerShape(14.dp),
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    shape: RoundedCornerShape = RoundedCornerShape(14.dp),
+    isToggle: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val interactionModifier = if (isToggle) {
+        Modifier.toggleable(
+            value = active,
+            role = Role.Switch,
+            onValueChange = { onClick() }
+        )
+    } else {
+        Modifier.clickable(role = Role.Button, onClick = onClick)
+    }
     Column(
         modifier = modifier
             .height(50.dp)
@@ -271,7 +344,7 @@ internal fun SidebarCompactToolTile(
                 color = if (active) colorScheme.primary else colorScheme.outlineVariant,
                 shape = shape
             )
-            .clickable(onClick = onClick)
+            .then(interactionModifier)
             .padding(horizontal = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -296,7 +369,7 @@ internal fun SidebarCompactToolTile(
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = sublabel,
-            fontSize = 8.5.sp,
+            fontSize = 9.sp,
             color = if (active) colorScheme.onSecondaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -321,6 +394,7 @@ internal fun computeSliderValue(
 
 @Composable
 internal fun SidebarSliderRow(
+    label: String,
     valueFlow: StateFlow<Float>,
     valueRange: ClosedFloatingPointRange<Float>,
     iconProvider: (Float) -> ImageVector,
@@ -334,28 +408,44 @@ internal fun SidebarSliderRow(
     val clamped = safeValue.coerceIn(valueRange.start, valueRange.endInclusive)
     val span = (valueRange.endInclusive - valueRange.start).coerceAtLeast(0.001f)
     val fraction = ((clamped - valueRange.start) / span).coerceIn(0f, 1f)
+    val percent = (clamped * 100f).roundToInt().coerceIn(0, 100)
     val currentOnChange by rememberUpdatedState(onValueChange)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(15.dp),
+            .height(30.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = label
+                stateDescription = "$percent%"
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = clamped,
+                    range = valueRange
+                )
+                setProgress { target ->
+                    if (!target.isFinite()) return@setProgress false
+                    val next = target.coerceIn(valueRange.start, valueRange.endInclusive)
+                    currentOnChange(next)
+                    true
+                }
+            },
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
             tint = colorScheme.primary,
-            modifier = Modifier.size(15.dp)
+            modifier = Modifier.size(16.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
         BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
-                .height(15.dp)
+                .height(30.dp)
                 .pointerInput(valueRange) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
+                        down.consume()
                         val widthPx = size.width.toFloat().coerceAtLeast(1f)
                         currentOnChange(computeSliderValue(down.position.x, widthPx, valueRange))
 
@@ -382,7 +472,7 @@ internal fun SidebarSliderRow(
 
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fraction.coerceIn(0.02f, 1f))
+                    .width(thumbOffsetDp + (thumbSize / 2))
                     .height(4.dp)
                     .clip(CircleShape)
                     .background(colorScheme.primary)
@@ -398,11 +488,11 @@ internal fun SidebarSliderRow(
         }
         Spacer(modifier = Modifier.width(8.dp))
         Text(
-            text = String.format(Locale.US, "%d%%", (clamped * 100f).toInt().coerceIn(0, 100)),
-            fontSize = 9.5.sp,
+            text = String.format(Locale.US, "%d%%", percent),
+            fontSize = 10.sp,
             fontFamily = FontFamily.Monospace,
             color = colorScheme.onSurfaceVariant,
-            modifier = Modifier.width(30.dp),
+            modifier = Modifier.width(32.dp),
             textAlign = TextAlign.End,
             style = CompactTextStyle
         )

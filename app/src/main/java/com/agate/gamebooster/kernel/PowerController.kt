@@ -23,44 +23,49 @@ class PowerController {
             return false
         }
         val batArg = String.format(Locale.US, "%.1f", safeBatMax)
-        val out = RustEngineBridge.execCliArgsOutput(
+        val lines = RustEngineBridge.execCliArgsOutput(
             "charge-stop",
             "on",
             safeFloor.toString(),
             batArg
-        ).joinToString("").trim()
+        )
+        val raw = RustEngineBridge.extractLastJsonLine(lines) ?: return false
         return try {
-            out.isNotEmpty() && JSONObject(out).optBoolean("engaged", false)
+            JSONObject(raw).optBoolean("engaged", false)
         } catch (_: Exception) {
             false
         }
     }
 
-    fun restoreNormalCharging() {
-        RustEngineBridge.execCliArgs("charge-stop", "off")
+    fun restoreNormalCharging(): Boolean {
+        return RustEngineBridge.execCliArgs("charge-stop", "off")
     }
 
     private fun readNativeTelemetrySlot(slot: Int): Long? {
-        if (directJniBlockedBySelinux || !GameSpaceNative.isLoaded) return null
+        if (!GameSpaceNative.canUseDirectJni()) return null
         val buf = LongArray(12)
         val ok = GameSpaceNative.nativeReadTelemetry(buf)
         if (!ok || buf[6] <= 0L || buf[10] < 0L) {
-            directJniBlockedBySelinux = true
+            GameSpaceNative.recordDirectJniFailure()
             return null
         }
+        GameSpaceNative.recordDirectJniSuccess()
         return buf[slot]
     }
 
     fun checkAndEnforceFloor(
         floor: Int = 20,
-        maxBatteryTempC: Float = 48.0f
+        maxBatteryTempC: Float = 48.0f,
+        prefetchedStatus: JSONObject? = null,
+        hasPrefetchedStatus: Boolean = prefetchedStatus != null
     ): Boolean {
         val safeFloor = floor.coerceIn(10, 50)
         val safeBatMax = sanitizeMaxBatteryTempC(maxBatteryTempC)
-        if (!directJniBlockedBySelinux && GameSpaceNative.isLoaded) {
+        if (!hasPrefetchedStatus && GameSpaceNative.canUseDirectJni()) {
             val batNative = GameSpaceNative.nativeReadBatteryCapacity()
             val batTempNative = GameSpaceNative.nativeReadBatteryTemp()
             if (batNative in 0..100 && batTempNative.isFinite() && batTempNative > 0.0f) {
+                GameSpaceNative.recordDirectJniSuccess()
                 val tripped = GameSpaceNative.nativeTickSafetyMonitor(safeFloor, safeBatMax)
                 if (tripped || shouldTripChargeStopFailClosed(isBypassActive(), batNative, batTempNative, safeFloor, safeBatMax)) {
                     restoreNormalCharging()
@@ -68,17 +73,10 @@ class PowerController {
                 }
                 return false
             }
-            directJniBlockedBySelinux = true
+            GameSpaceNative.recordDirectJniFailure()
         }
-        val status = RustEngineBridge.execStatusJson()
-        if (status == null) {
-            restoreNormalCharging()
-            return true
-        }
-        val cap = status.optInt("batteryPct", -1)
-        val batTempC = status.optDouble("batTempC", -1.0).toFloat()
-        val stopActive = status.optBoolean("chargeStop", false)
-        if (shouldTripChargeStopFailClosed(stopActive, cap, batTempC, safeFloor, safeBatMax)) {
+        val status = if (hasPrefetchedStatus) prefetchedStatus else RustEngineBridge.execStatusJson()
+        if (shouldTripFromStatusJson(status, safeFloor, safeBatMax)) {
             restoreNormalCharging()
             return true
         }
@@ -93,20 +91,32 @@ class PowerController {
     }
 
     fun getBatteryCapacity(): Int {
-        if (!directJniBlockedBySelinux && GameSpaceNative.isLoaded) {
+        if (GameSpaceNative.canUseDirectJni()) {
             val cap = GameSpaceNative.nativeReadBatteryCapacity()
-            if (cap in 0..100) return cap
-            directJniBlockedBySelinux = true
+            if (cap in 0..100) {
+                GameSpaceNative.recordDirectJniSuccess()
+                return cap
+            }
+            GameSpaceNative.recordDirectJniFailure()
         }
         return RustEngineBridge.execStatusJson()?.optInt("batteryPct", -1) ?: -1
     }
 
     companion object {
-        @Volatile
-        private var directJniBlockedBySelinux = false
-
         internal fun sanitizeMaxBatteryTempC(maxBatteryTempC: Float): Float {
             return if (maxBatteryTempC.isFinite()) maxBatteryTempC.coerceIn(45.0f, 55.0f) else 48.0f
+        }
+
+        internal fun shouldTripFromStatusJson(
+            status: JSONObject?,
+            floor: Int,
+            maxBatteryTempC: Float
+        ): Boolean {
+            if (status == null) return true
+            val cap = status.optInt("batteryPct", -1)
+            val batTempC = status.optDouble("batTempC", -1.0).toFloat()
+            val stopActive = status.optBoolean("chargeStop", false)
+            return shouldTripChargeStopFailClosed(stopActive, cap, batTempC, floor, maxBatteryTempC)
         }
 
         internal fun shouldTripChargeStopFailClosed(

@@ -362,6 +362,14 @@ object AppIcons {
             lineToRelative(12.02f, 12.02f)
             lineToRelative(-6.36f, 6.36f)
             close()
+            moveTo(7.52f, 21.48f)
+            curveToRelative(-3.27f, -1.55f, -5.61f, -4.72f, -5.97f, -8.48f)
+            horizontalLineToRelative(-1.5f)
+            curveTo(0.56f, 19.16f, 5.71f, 24f, 12f, 24f)
+            lineToRelative(0.66f, -0.03f)
+            lineToRelative(-3.81f, -3.81f)
+            lineToRelative(-1.33f, 1.32f)
+            close()
         }
     }
 
@@ -618,6 +626,30 @@ object AppIcons {
             horizontalLineTo(22f)
             verticalLineTo(9f)
             horizontalLineToRelative(-5.5f)
+            close()
+        }
+    }
+
+    val ChevronLeft: ImageVector by lazy {
+        icon("ChevronLeft", autoMirror = true) {
+            moveTo(15.41f, 7.41f)
+            lineTo(14f, 6f)
+            lineToRelative(-6f, 6f)
+            lineToRelative(6f, 6f)
+            lineToRelative(1.41f, -1.41f)
+            lineTo(10.83f, 12f)
+            close()
+        }
+    }
+
+    val ChevronRight: ImageVector by lazy {
+        icon("ChevronRight", autoMirror = true) {
+            moveTo(10f, 6f)
+            lineTo(8.59f, 7.41f)
+            lineTo(13.17f, 12f)
+            lineToRelative(-4.58f, 4.59f)
+            lineTo(10f, 18f)
+            lineToRelative(6f, -6f)
             close()
         }
     }

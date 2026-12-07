@@ -2,8 +2,12 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
-use crate::error::{GameSpaceError, Result};
+use crate::error::Result;
+use crate::kernel::display::{
+    EXTREME_RR_BASELINE_NAME, MIN_RR_BASELINE_NAME, PEAK_RR_BASELINE_NAME, USER_RR_BASELINE_NAME,
+};
 use crate::kernel::fpsgo::{
     FBT_DOWN_THROTTLE, FBT_THRM_ACTIVATE_FPS, FBT_THRM_LIMIT_CPU, FBT_ULTRA_RESCUE, FPSGO_ENABLE,
     FPSGO_FORCE_ONOFF, FPSGO_GPU_BLOCK_BOOST, FSTB_MARGIN_MODE, FSTB_MARGIN_MODE_GPU, GBE_ENABLE1,
@@ -12,7 +16,8 @@ use crate::kernel::fpsgo::{
     STOCK_FSTB_MARGIN_MODE_GPU, STOCK_GBE_ENABLE, STOCK_GPU_BLOCK_BOOST,
 };
 use crate::kernel::io::{
-    node_exists, read_node, set_mode_and_owner, write_atomic_secure, write_if_exists,
+    ensure_secure_dir as io_ensure_secure_dir, node_exists, read_node, set_mode_and_owner,
+    write_atomic_secure, write_if_exists,
 };
 use crate::kernel::power::INPUT_SUSPEND_NODE;
 use crate::kernel::ppm::{
@@ -20,8 +25,9 @@ use crate::kernel::ppm::{
     PPM_POLICY_STATUS,
 };
 use crate::kernel::thermal::{
-    CLABCCT, CLABCCT_LCMOFF, CLBCCT, PPM_THERMAL_LIMIT, SSPM_THERMAL_THROTTLE, STOCK_CLABCCT,
-    STOCK_CLABCCT_LCMOFF, STOCK_CLBCCT, STOCK_PPM_THERMAL_LIMIT, STOCK_SSPM_THERMAL_THROTTLE,
+    sanitize_sspm_value, CLABCCT, CLABCCT_LCMOFF, CLBCCT, PPM_THERMAL_LIMIT,
+    SSPM_THERMAL_THROTTLE, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF, STOCK_CLBCCT,
+    STOCK_PPM_THERMAL_LIMIT, STOCK_SSPM_THERMAL_THROTTLE,
 };
 use crate::kernel::uclamp::{
     UclampManager, STOCK_FG_MIN, STOCK_LATENCY_SENSITIVE, STOCK_TOP_APP_MIN,
@@ -29,6 +35,13 @@ use crate::kernel::uclamp::{
 
 pub const DEFAULT_AGATE_DIR: &str = "/data/adb/agate";
 pub const BOOT_ID_PATH: &str = "/proc/sys/kernel/random/boot_id";
+
+const INPUT_SUSPEND_MODE: u32 = 0o660;
+const SYSTEM_UID: u32 = 1000;
+const SYSTEM_GID: u32 = 1000;
+const LEGACY_UNKNOWN_BOOT_ID: &str = "unknown-boot";
+
+static FALLBACK_BOOT_ID: OnceLock<String> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NodeEntry {
@@ -50,7 +63,7 @@ pub struct KernelSnapshot {
     pub scalar_nodes: BTreeMap<String, NodeEntry>,
 }
 
-const SCALAR_STOCK_DEFAULTS: [(&str, &str); 14] = [
+const SCALAR_STOCK_DEFAULTS: [(&str, &str); 17] = [
     ("/dev/cpuctl/top-app/cpu.uclamp.min", STOCK_TOP_APP_MIN),
     (
         "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive",
@@ -61,7 +74,9 @@ const SCALAR_STOCK_DEFAULTS: [(&str, &str); 14] = [
         "/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive",
         STOCK_LATENCY_SENSITIVE,
     ),
+    (FPSGO_FORCE_ONOFF, STOCK_FPSGO_FORCE_ONOFF),
     (FPSGO_ENABLE, STOCK_FPSGO_ENABLE),
+    (FPSGO_GPU_BLOCK_BOOST, STOCK_GPU_BLOCK_BOOST),
     (FSTB_MARGIN_MODE, STOCK_FSTB_MARGIN_MODE),
     (FSTB_MARGIN_MODE_GPU, STOCK_FSTB_MARGIN_MODE_GPU),
     (FBT_DOWN_THROTTLE, STOCK_FBT_DOWN_THROTTLE),
@@ -71,25 +86,86 @@ const SCALAR_STOCK_DEFAULTS: [(&str, &str); 14] = [
     (GBE_ENABLE1, STOCK_GBE_ENABLE),
     (GBE_ENABLE2, STOCK_GBE_ENABLE),
     (PPM_ENABLED, "1"),
+    (SSPM_THERMAL_THROTTLE, STOCK_SSPM_THERMAL_THROTTLE),
 ];
 
-impl KernelSnapshot {
+fn stock_default_for_path(path: &str) -> Option<&'static str> {
+    if path == INPUT_SUSPEND_NODE {
+        return Some("0");
+    }
+    SCALAR_STOCK_DEFAULTS
+        .iter()
+        .find(|(p, _)| *p == path)
+        .map(|(_, v)| *v)
+}
 
+fn is_strict_signed_int(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let digits = if bytes[0] == b'-' {
+        &bytes[1..]
+    } else {
+        bytes
+    };
+    !digits.is_empty() && digits.iter().all(|b| b.is_ascii_digit())
+}
+
+fn shell_single_quote(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+impl KernelSnapshot {
     pub fn read_boot_id() -> String {
-        fs::read_to_string(BOOT_ID_PATH)
+        if let Some(id) = fs::read_to_string(BOOT_ID_PATH)
             .ok()
             .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "unknown-boot".to_string())
+            .filter(|s| !s.is_empty() && s != LEGACY_UNKNOWN_BOOT_ID)
+        {
+            return id;
+        }
+        // Per-process unique fallback so unreadable boot_id never matches across reboots,
+        // while remaining consistent within the same process instance.
+        FALLBACK_BOOT_ID
+            .get_or_init(|| {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                format!("unknown-boot-{}-{}", std::process::id(), nanos)
+            })
+            .clone()
+    }
+
+    pub fn is_allowed_snapshot_path(path: &str) -> bool {
+        stock_default_for_path(path).is_some()
     }
 
     pub fn ensure_secure_dir(dir: &Path) -> Result<()> {
-        if !dir.exists() {
-            fs::create_dir_all(dir)
-                .map_err(|e| GameSpaceError::KernelIo(dir.to_string_lossy().into_owned(), e))?;
+        io_ensure_secure_dir(dir)
+    }
+
+    pub fn load_existing_for_current_boot(dir: &Path) -> Option<Self> {
+        let snapshot_path = dir.join("baseline.json");
+        let current_boot_id = Self::read_boot_id();
+        let raw = fs::read_to_string(&snapshot_path).ok()?;
+        let existing = serde_json::from_str::<KernelSnapshot>(&raw).ok()?;
+        if existing.boot_id != LEGACY_UNKNOWN_BOOT_ID && existing.boot_id == current_boot_id {
+            Some(existing)
+        } else {
+            None
         }
-        let _ = set_mode_and_owner(&dir.to_string_lossy(), Some(0o700), None, None);
-        Ok(())
     }
 
     pub fn load_or_capture(dir: &Path) -> Result<Self> {
@@ -100,7 +176,9 @@ impl KernelSnapshot {
         if snapshot_path.exists() {
             if let Ok(raw) = fs::read_to_string(&snapshot_path) {
                 if let Ok(existing) = serde_json::from_str::<KernelSnapshot>(&raw) {
-                    if existing.boot_id == current_boot_id {
+                    if existing.boot_id != LEGACY_UNKNOWN_BOOT_ID
+                        && existing.boot_id == current_boot_id
+                    {
                         return Ok(existing);
                     }
                     log::info!(
@@ -108,18 +186,24 @@ impl KernelSnapshot {
                         existing.boot_id,
                         current_boot_id
                     );
+                } else {
+                    log::warn!("Corrupt baseline.json detected; recapturing clean/stock baseline");
                 }
             }
         }
 
-        let snap = Self::capture_clean_or_stock_table(&current_boot_id);
+        let snap = Self::capture_clean_or_stock_table_in(&current_boot_id, dir);
         snap.save_to_dir(dir)?;
-        Self::write_revert_script(dir)?;
+        Self::write_revert_script_with_snapshot(dir, Some(&snap))?;
         Ok(snap)
     }
 
     pub fn capture_clean_or_stock_table(boot_id: &str) -> Self {
-        let is_clean = UclampManager::is_clean_baseline();
+        Self::capture_clean_or_stock_table_in(boot_id, Path::new(DEFAULT_AGATE_DIR))
+    }
+
+    pub fn capture_clean_or_stock_table_in(boot_id: &str, state_dir: &Path) -> Self {
+        let is_clean = UclampManager::is_clean_baseline_in(state_dir);
         let mut scalar_nodes = BTreeMap::new();
 
         for (path, stock_default) in SCALAR_STOCK_DEFAULTS {
@@ -129,19 +213,21 @@ impl KernelSnapshot {
 
         let mut input_entry = Self::probe_scalar_node(INPUT_SUSPEND_NODE, "0", is_clean);
         input_entry.value = "0".to_string();
-        if input_entry.mode == 0 {
-            input_entry.mode = 0o660;
-        }
+        input_entry.mode = INPUT_SUSPEND_MODE;
+        input_entry.uid = Some(SYSTEM_UID);
+        input_entry.gid = Some(SYSTEM_GID);
         scalar_nodes.insert(INPUT_SUSPEND_NODE.to_string(), input_entry);
 
         let top_app_uclamp_min = scalar_nodes
             .get("/dev/cpuctl/top-app/cpu.uclamp.min")
-            .map(|e| e.value.clone())
-            .unwrap_or_else(|| STOCK_TOP_APP_MIN.to_string());
+            .map(|e| UclampManager::sanitize_stock_uclamp(Some(&e.value), STOCK_TOP_APP_MIN))
+            .unwrap_or(STOCK_TOP_APP_MIN)
+            .to_string();
         let fg_uclamp_min = scalar_nodes
             .get("/dev/cpuctl/foreground/cpu.uclamp.min")
-            .map(|e| e.value.clone())
-            .unwrap_or_else(|| STOCK_FG_MIN.to_string());
+            .map(|e| UclampManager::sanitize_stock_uclamp(Some(&e.value), STOCK_FG_MIN))
+            .unwrap_or(STOCK_FG_MIN)
+            .to_string();
 
         let timestamp_epoch = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -155,6 +241,14 @@ impl KernelSnapshot {
             fg_uclamp_min,
             scalar_nodes,
         }
+    }
+
+    pub fn sspm_thermal_throttle_value(&self) -> &str {
+        let raw = self
+            .scalar_nodes
+            .get(SSPM_THERMAL_THROTTLE)
+            .map(|e| e.value.as_str());
+        sanitize_sspm_value(raw)
     }
 
     fn probe_scalar_node(path: &str, stock_default: &str, use_live_if_clean: bool) -> NodeEntry {
@@ -210,12 +304,12 @@ impl KernelSnapshot {
             if let Ok(meta) = fs::metadata(path) {
                 return (meta.mode() & 0o777, Some(meta.uid()), Some(meta.gid()));
             }
-            (0o644, None, None)
+            (0, None, None)
         }
         #[cfg(not(unix))]
         {
             let _ = path;
-            (0o644, None, None)
+            (0, None, None)
         }
     }
 
@@ -228,15 +322,63 @@ impl KernelSnapshot {
     }
 
     pub fn safe_revert_value(entry: &NodeEntry) -> &str {
+        let trimmed = entry.value.trim();
         match entry.path.as_str() {
             INPUT_SUSPEND_NODE => "0",
             "/dev/cpuctl/top-app/cpu.uclamp.min" => {
-                UclampManager::sanitize_stock_uclamp(Some(&entry.value), STOCK_TOP_APP_MIN)
+                UclampManager::sanitize_stock_uclamp(Some(trimmed), STOCK_TOP_APP_MIN)
             }
             "/dev/cpuctl/foreground/cpu.uclamp.min" => {
-                UclampManager::sanitize_stock_uclamp(Some(&entry.value), STOCK_FG_MIN)
+                UclampManager::sanitize_stock_uclamp(Some(trimmed), STOCK_FG_MIN)
             }
-            _ => entry.value.as_str(),
+            SSPM_THERMAL_THROTTLE => sanitize_sspm_value(Some(trimmed)),
+            FPSGO_FORCE_ONOFF => match trimmed {
+                "0" | "1" | "2" => trimmed,
+                _ => STOCK_FPSGO_FORCE_ONOFF,
+            },
+            "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive"
+            | "/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive"
+            | FPSGO_ENABLE
+            | FSTB_MARGIN_MODE
+            | FSTB_MARGIN_MODE_GPU
+            | FBT_DOWN_THROTTLE
+            | FBT_THRM_ACTIVATE_FPS
+            | FBT_ULTRA_RESCUE
+            | GBE_ENABLE1
+            | GBE_ENABLE2
+            | PPM_ENABLED => {
+                let fallback = stock_default_for_path(&entry.path).unwrap_or("0");
+                match trimmed {
+                    "0" | "1" => trimmed,
+                    _ => fallback,
+                }
+            }
+            FPSGO_GPU_BLOCK_BOOST | FBT_THRM_LIMIT_CPU => {
+                let fallback = stock_default_for_path(&entry.path).unwrap_or("-1");
+                if is_strict_signed_int(trimmed) && trimmed.parse::<i32>().is_ok() {
+                    trimmed
+                } else {
+                    fallback
+                }
+            }
+            _ => "",
+        }
+    }
+
+    pub fn safe_revert_mode_and_owner(
+        entry: &NodeEntry,
+    ) -> (Option<u32>, Option<u32>, Option<u32>) {
+        if entry.path == INPUT_SUSPEND_NODE {
+            return (
+                Some(INPUT_SUSPEND_MODE),
+                Some(SYSTEM_UID),
+                Some(SYSTEM_GID),
+            );
+        }
+        if entry.mode > 0 && entry.mode <= 0o777 && (entry.uid.is_some() || entry.gid.is_some()) {
+            (Some(entry.mode), entry.uid, entry.gid)
+        } else {
+            (None, None, None)
         }
     }
 
@@ -244,6 +386,13 @@ impl KernelSnapshot {
         let mut first_err = None;
         for entry in self.scalar_nodes.values() {
             if !entry.existed {
+                continue;
+            }
+            if !Self::is_allowed_snapshot_path(&entry.path) {
+                log::warn!(
+                    "Ignoring non-allowlisted path in baseline.json: {}",
+                    entry.path
+                );
                 continue;
             }
             let val = Self::safe_revert_value(entry);
@@ -254,13 +403,17 @@ impl KernelSnapshot {
                 }
                 continue;
             }
-            if entry.mode > 0 {
-                let _ = set_mode_and_owner(&entry.path, Some(entry.mode), entry.uid, entry.gid);
+            let (mode, uid, gid) = Self::safe_revert_mode_and_owner(entry);
+            if mode.is_some() || uid.is_some() || gid.is_some() {
+                let _ = set_mode_and_owner(&entry.path, mode, uid, gid);
             }
         }
 
         for entry in self.scalar_nodes.values() {
-            if entry.existed && entry.is_readable {
+            if entry.existed
+                && entry.is_readable
+                && Self::is_allowed_snapshot_path(&entry.path)
+            {
                 let val = Self::safe_revert_value(entry);
                 if let Ok(actual) = read_node(&entry.path) {
                     if actual.trim() != val {
@@ -282,52 +435,78 @@ impl KernelSnapshot {
     }
 
     pub fn write_revert_script(dir: &Path) -> Result<PathBuf> {
+        Self::write_revert_script_with_snapshot(dir, None)
+    }
+
+    pub fn write_revert_script_with_snapshot(
+        dir: &Path,
+        snap: Option<&KernelSnapshot>,
+    ) -> Result<PathBuf> {
         Self::ensure_secure_dir(dir)?;
         let script_path = dir.join("revert_emergency.sh");
+        let sspm_v = snap
+            .map(KernelSnapshot::sspm_thermal_throttle_value)
+            .unwrap_or(STOCK_SSPM_THERMAL_THROTTLE);
+        let top_min = UclampManager::sanitize_stock_uclamp(
+            snap.map(|s| s.top_app_uclamp_min.as_str()),
+            STOCK_TOP_APP_MIN,
+        );
+        let fg_min = UclampManager::sanitize_stock_uclamp(
+            snap.map(|s| s.fg_uclamp_min.as_str()),
+            STOCK_FG_MIN,
+        );
+        let state_dir_raw = dir.to_string_lossy();
+        let state_dir_quoted = shell_single_quote(&state_dir_raw);
+
         let content = format!(
             "#!/system/bin/sh\n\
-killall -CONT mi_thermald thermalloadalgod 2>/dev/null\n\
+AGATE_DIR={agate_dir_q}\n\
 [ -e \"{sspm}\" ] && printf \"{sspm_v}\\n\" > \"{sspm}\"\n\
 [ -e \"{clbcct}\" ] && printf \"{clbcct_v}\\n\" > \"{clbcct}\"\n\
 [ -e \"{clabcct}\" ] && printf \"{clabcct_v}\\n\" > \"{clabcct}\"\n\
 [ -e \"{clabcct_lcm}\" ] && printf \"{clabcct_lcm_v}\\n\" > \"{clabcct_lcm}\"\n\
 [ -e \"{ppm_therm}\" ] && printf \"{ppm_therm_v}\\n\" > \"{ppm_therm}\"\n\
-for p in 0 1 2 3 4 5 6 7 9; do\n\
-  [ -e \"{ppm_pol}\" ] && printf \"$p 1\\n\" > \"{ppm_pol}\"\n\
-done\n\
-[ -e \"{ppm_pol}\" ] && printf \"8 0\\n\" > \"{ppm_pol}\"\n\
+[ -e \"{ppm_en}\" ] && printf \"1\\n\" > \"{ppm_en}\"\n\
 for c in 0 1 2; do\n\
   [ -e \"{ppm_min}\" ] && printf \"$c -1\\n\" > \"{ppm_min}\"\n\
   [ -e \"{ppm_max}\" ] && printf \"$c -1\\n\" > \"{ppm_max}\"\n\
 done\n\
+for p in 3 4 5 6; do\n\
+  [ -e \"{ppm_pol}\" ] && printf \"$p 1\\n\" > \"{ppm_pol}\"\n\
+done\n\
 [ -e \"{fpsgo_force}\" ] && printf \"{fpsgo_force_v}\\n\" > \"{fpsgo_force}\"\n\
-[ -e \"{fpsgo_en}\" ] && printf \"1\\n\" > \"{fpsgo_en}\"\n\
+[ -e \"{fpsgo_en}\" ] && printf \"{fpsgo_en_v}\\n\" > \"{fpsgo_en}\"\n\
 [ -e \"{gpu_boost}\" ] && printf \"{gpu_boost_v}\\n\" > \"{gpu_boost}\"\n\
+[ -e \"{margin_mode}\" ] && printf \"{margin_mode_v}\\n\" > \"{margin_mode}\"\n\
+[ -e \"{margin_mode_gpu}\" ] && printf \"{margin_mode_gpu_v}\\n\" > \"{margin_mode_gpu}\"\n\
 [ -e \"{thrm_lim}\" ] && printf \"{thrm_lim_v}\\n\" > \"{thrm_lim}\"\n\
-[ -e \"{thrm_fps}\" ] && printf \"1\\n\" > \"{thrm_fps}\"\n\
-[ -e \"{down_thr}\" ] && printf \"1\\n\" > \"{down_thr}\"\n\
-[ -e \"{ultra}\" ] && printf \"0\\n\" > \"{ultra}\"\n\
-[ -e \"{gbe1}\" ] && printf \"0\\n\" > \"{gbe1}\"\n\
-[ -e \"{gbe2}\" ] && printf \"0\\n\" > \"{gbe2}\"\n\
+[ -e \"{thrm_fps}\" ] && printf \"{thrm_fps_v}\\n\" > \"{thrm_fps}\"\n\
+[ -e \"{down_thr}\" ] && printf \"{down_thr_v}\\n\" > \"{down_thr}\"\n\
+[ -e \"{ultra}\" ] && printf \"{ultra_v}\\n\" > \"{ultra}\"\n\
+[ -e \"{gbe1}\" ] && printf \"{gbe_v}\\n\" > \"{gbe1}\"\n\
+[ -e \"{gbe2}\" ] && printf \"{gbe_v}\\n\" > \"{gbe2}\"\n\
 [ -e \"/dev/cpuctl/top-app/cpu.uclamp.min\" ] && printf \"{top_min}\\n\" > \"/dev/cpuctl/top-app/cpu.uclamp.min\"\n\
-[ -e \"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive\" ] && printf \"1\\n\" > \"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive\"\n\
+[ -e \"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive\" ] && printf \"{lat_sens}\\n\" > \"/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive\"\n\
 [ -e \"/dev/cpuctl/foreground/cpu.uclamp.min\" ] && printf \"{fg_min}\\n\" > \"/dev/cpuctl/foreground/cpu.uclamp.min\"\n\
+[ -e \"/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive\" ] && printf \"{lat_sens}\\n\" > \"/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive\"\n\
 [ -e \"{input_susp}\" ] && printf \"0\\n\" > \"{input_susp}\" && chmod 660 \"{input_susp}\" && chown 1000:1000 \"{input_susp}\"\n\
-settings delete system min_refresh_rate 2>/dev/null\n\
-for pair in \"display_peak_rr.baseline:peak_refresh_rate\" \"display_user_rr.baseline:user_refresh_rate\" \"display_extreme_rr.baseline:extreme_refresh_rate\"; do\n\
-  f=\"{agate_dir}/${{pair%%:*}}\"\n\
+killall -CONT mi_thermald thermalloadalgod 2>/dev/null\n\
+for pair in \"{min_rr_f}:min_refresh_rate\" \"{peak_rr_f}:peak_refresh_rate\" \"{user_rr_f}:user_refresh_rate\" \"{extreme_rr_f}:extreme_refresh_rate\"; do\n\
+  f=\"$AGATE_DIR/${{pair%%:*}}\"\n\
   k=\"${{pair#*:}}\"\n\
   if [ -f \"$f\" ]; then\n\
     v=\"$(cat \"$f\" 2>/dev/null)\"\n\
     if [ \"$v\" = \"__UNSET__\" ]; then\n\
-      settings delete system \"$k\" 2>/dev/null && rm -f \"$f\"\n\
+      settings delete system \"$k\" >/dev/null 2>&1 && rm -f \"$f\"\n\
     elif [ -n \"$v\" ]; then\n\
-      settings put system \"$k\" \"$v\" 2>/dev/null && rm -f \"$f\"\n\
+      settings put system \"$k\" \"$v\" >/dev/null 2>&1 && rm -f \"$f\"\n\
     fi\n\
   fi\n\
-done\n",
+done\n\
+rm -f \"$AGATE_DIR/tuning.active\" \"$AGATE_DIR/thermal_bypass.active\" 2>/dev/null\n",
+            agate_dir_q = state_dir_quoted,
             sspm = SSPM_THERMAL_THROTTLE,
-            sspm_v = STOCK_SSPM_THERMAL_THROTTLE,
+            sspm_v = sspm_v,
             clbcct = CLBCCT,
             clbcct_v = STOCK_CLBCCT,
             clabcct = CLABCCT,
@@ -336,25 +515,39 @@ done\n",
             clabcct_lcm_v = STOCK_CLABCCT_LCMOFF,
             ppm_therm = PPM_THERMAL_LIMIT,
             ppm_therm_v = STOCK_PPM_THERMAL_LIMIT,
+            ppm_en = PPM_ENABLED,
             ppm_pol = PPM_POLICY_STATUS,
             ppm_min = PPM_HARD_USERLIMIT_MIN_CPU_FREQ,
             ppm_max = PPM_HARD_USERLIMIT_MAX_CPU_FREQ,
             fpsgo_force = FPSGO_FORCE_ONOFF,
             fpsgo_force_v = STOCK_FPSGO_FORCE_ONOFF,
             fpsgo_en = FPSGO_ENABLE,
+            fpsgo_en_v = STOCK_FPSGO_ENABLE,
             gpu_boost = FPSGO_GPU_BLOCK_BOOST,
             gpu_boost_v = STOCK_GPU_BLOCK_BOOST,
+            margin_mode = FSTB_MARGIN_MODE,
+            margin_mode_v = STOCK_FSTB_MARGIN_MODE,
+            margin_mode_gpu = FSTB_MARGIN_MODE_GPU,
+            margin_mode_gpu_v = STOCK_FSTB_MARGIN_MODE_GPU,
             thrm_lim = FBT_THRM_LIMIT_CPU,
             thrm_lim_v = STOCK_FBT_THRM_LIMIT_CPU,
             thrm_fps = FBT_THRM_ACTIVATE_FPS,
+            thrm_fps_v = STOCK_FBT_THRM_ACTIVATE_FPS,
             down_thr = FBT_DOWN_THROTTLE,
+            down_thr_v = STOCK_FBT_DOWN_THROTTLE,
             ultra = FBT_ULTRA_RESCUE,
+            ultra_v = STOCK_FBT_ULTRA_RESCUE,
             gbe1 = GBE_ENABLE1,
             gbe2 = GBE_ENABLE2,
-            top_min = STOCK_TOP_APP_MIN,
-            fg_min = STOCK_FG_MIN,
+            gbe_v = STOCK_GBE_ENABLE,
+            top_min = top_min,
+            fg_min = fg_min,
+            lat_sens = STOCK_LATENCY_SENSITIVE,
             input_susp = INPUT_SUSPEND_NODE,
-            agate_dir = DEFAULT_AGATE_DIR,
+            min_rr_f = MIN_RR_BASELINE_NAME,
+            peak_rr_f = PEAK_RR_BASELINE_NAME,
+            user_rr_f = USER_RR_BASELINE_NAME,
+            extreme_rr_f = EXTREME_RR_BASELINE_NAME,
         );
 
         write_atomic_secure(&script_path, &content, 0o700)?;

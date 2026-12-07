@@ -99,4 +99,68 @@ class GyroRateEstimatorTest {
         assertFalse(requests.manualLockRequested)
         assertFalse(requests.shouldBeActive)
     }
+
+    @Test
+    fun setGameSessionFalseClearsManualLockRequested() {
+        val requests = GyroLockRequests()
+        assertTrue(requests.setManual(true) { true })
+        assertTrue(requests.startGameSession { true })
+        assertTrue(requests.manualLockRequested)
+        assertTrue(requests.gameSessionLockRequested)
+
+        var syncCalls = 0
+        assertFalse(requests.setGameSession(false) {
+            syncCalls++
+            false
+        })
+        assertEquals(1, syncCalls)
+        assertFalse(requests.gameSessionLockRequested)
+        assertFalse(requests.manualLockRequested)
+        assertFalse(requests.shouldBeActive)
+    }
+
+    @Test
+    fun screenOffPausesRegistrationAndResumesOnScreenOn() {
+        val requests = GyroLockRequests()
+        var registered = false
+
+        assertTrue(requests.startGameSession {
+            registered = true
+            true
+        })
+        assertTrue(registered)
+
+        requests.setScreenInteractive(
+            interactive = false,
+            syncActive = { registered = true; true },
+            unregister = { registered = false }
+        )
+        assertFalse(registered)
+        assertTrue(requests.screenPaused)
+        assertTrue(requests.gameSessionLockRequested)
+
+        // Requesting manual lock while screen is off defers hardware registration without rolling back
+        assertFalse(requests.setManual(true) {
+            registered = true
+            true
+        })
+        assertFalse(registered)
+        assertTrue(requests.manualLockRequested)
+
+        requests.setScreenInteractive(
+            interactive = true,
+            syncActive = { registered = true; true },
+            unregister = { registered = false }
+        )
+        assertTrue(registered)
+        assertFalse(requests.screenPaused)
+        assertTrue(requests.shouldBeActive)
+
+        // Failed resume rolls back flags cleanly
+        requests.setScreenInteractive(false, { false }, { registered = false })
+        requests.setScreenInteractive(true, { false }, { registered = false })
+        assertFalse(requests.shouldBeActive)
+        assertFalse(requests.manualLockRequested)
+        assertFalse(requests.gameSessionLockRequested)
+    }
 }

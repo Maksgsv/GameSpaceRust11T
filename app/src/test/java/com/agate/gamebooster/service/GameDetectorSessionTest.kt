@@ -3,6 +3,8 @@ package com.agate.gamebooster.service
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -147,5 +149,41 @@ class GameDetectorSessionTest {
         assertFalse(GameDetectorService.isThermalThresholdExceeded(47.9f, 48.0f))
         assertTrue(GameDetectorService.isThermalThresholdExceeded(48.0f, 48.0f))
         assertTrue(GameDetectorService.isThermalThresholdExceeded(86.2f, 85.0f))
+    }
+
+    @Test
+    fun latestWinsSerialRunnerCoalescesIntermediateUpdatesInStrictOrder() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val runner = LatestWinsSerialRunner<String>(dispatcher = dispatcher)
+        val executed = Collections.synchronizedList(mutableListOf<String>())
+        val firstEntered = CompletableDeferred<Unit>()
+        val releaseFirst = CompletableDeferred<Unit>()
+
+        runner.submit(this, "extreme") { value ->
+            executed.add("start:$value")
+            firstEntered.complete(Unit)
+            releaseFirst.await()
+            executed.add("end:$value")
+        }
+        runCurrent()
+        firstEntered.await()
+
+        // Rapid toggles while "extreme" is blocked inside root shell must coalesce to "powersave".
+        runner.submit(this, "balanced") { value ->
+            executed.add("start:$value")
+            executed.add("end:$value")
+        }
+        runner.submit(this, "powersave") { value ->
+            executed.add("start:$value")
+            executed.add("end:$value")
+        }
+
+        releaseFirst.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf("start:extreme", "end:extreme", "start:powersave", "end:powersave"),
+            executed
+        )
     }
 }

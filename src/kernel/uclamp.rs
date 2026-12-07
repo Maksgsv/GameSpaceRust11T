@@ -1,28 +1,71 @@
 use std::path::Path;
 
 use crate::error::Result;
+use crate::kernel::display::DisplayController;
+use crate::kernel::fpsgo::{FPSGO_ENABLE, FPSGO_FORCE_ONOFF, STOCK_FPSGO_FORCE_ONOFF};
 use crate::kernel::io::{read_node, write_if_exists};
+use crate::kernel::power::INPUT_SUSPEND_NODE;
+use crate::kernel::snapshot::DEFAULT_AGATE_DIR;
+use crate::kernel::thermal::ThermalController;
 
 const TOP_APP_UCLAMP_MIN: &str = "/dev/cpuctl/top-app/cpu.uclamp.min";
 const TOP_APP_LATENCY_SENSITIVE: &str = "/dev/cpuctl/top-app/cpu.uclamp.latency_sensitive";
 const FG_UCLAMP_MIN: &str = "/dev/cpuctl/foreground/cpu.uclamp.min";
 const FG_LATENCY_SENSITIVE: &str = "/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive";
-const FPSGO_ENABLE_NODE: &str = "/sys/kernel/fpsgo/common/fpsgo_enable";
-const BATTERY_INPUT_SUSPEND_NODE: &str = "/sys/class/power_supply/battery/input_suspend";
-const TUNING_ACTIVE_FLAG_NODE: &str = "/data/adb/agate/tuning.active";
+const TUNING_ACTIVE_FILE_NAME: &str = "tuning.active";
 
 pub const STOCK_TOP_APP_MIN: &str = "10.00";
 pub const STOCK_FG_MIN: &str = "15.00";
 pub const STOCK_LATENCY_SENSITIVE: &str = "1";
 
+fn is_strict_unsigned_decimal(s: &str) -> bool {
+    if s.is_empty() {
+        return false;
+    }
+    let mut parts = s.split('.');
+    let Some(int_part) = parts.next() else {
+        return false;
+    };
+    if int_part.is_empty() || !int_part.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    match (parts.next(), parts.next()) {
+        (None, _) => true,
+        (Some(frac_part), None) => {
+            !frac_part.is_empty() && frac_part.bytes().all(|b| b.is_ascii_digit())
+        }
+        (Some(_), Some(_)) => false,
+    }
+}
+
 pub fn sanitize_stock_uclamp<'a>(raw: Option<&'a str>, fallback: &'a str) -> &'a str {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return fallback;
     };
-    match trimmed.parse::<f32>() {
+    // Reject "-0.0", "+10", "1e1", ".5", "5.", etc., which kernel uclamp rejects with -EINVAL.
+    if !is_strict_unsigned_decimal(trimmed) {
+        return fallback;
+    }
+    match trimmed.parse::<f64>() {
         Ok(v) if v.is_finite() && (0.0..=20.0).contains(&v) => trimmed,
         _ => fallback,
     }
+}
+
+fn is_uclamp_node_clean(path: &str) -> bool {
+    let Ok(val) = read_node(path) else {
+        return true;
+    };
+    let t = val.trim();
+    if t == "max" {
+        return false;
+    }
+    if let Ok(num) = t.parse::<f64>() {
+        if !num.is_finite() || num > 20.0 {
+            return false;
+        }
+    }
+    true
 }
 
 pub struct UclampManager;
@@ -33,31 +76,35 @@ impl UclampManager {
     }
 
     pub fn is_clean_baseline() -> bool {
-        if Path::new(TUNING_ACTIVE_FLAG_NODE).exists() {
+        Self::is_clean_baseline_in(Path::new(DEFAULT_AGATE_DIR))
+    }
+
+    pub fn is_clean_baseline_in(state_dir: &Path) -> bool {
+        if state_dir.join(TUNING_ACTIVE_FILE_NAME).exists() {
             return false;
         }
-        if let Ok(val) = read_node(TOP_APP_UCLAMP_MIN) {
-            let t = val.trim();
-            if t == "max" {
-                return false;
-            }
-            if let Ok(num) = t.parse::<f32>() {
-                if !num.is_finite() || num > 20.0 {
-                    return false;
-                }
-            }
+        if DisplayController::has_any_baseline(state_dir) {
+            return false;
         }
-        if let Ok(val) = read_node(FPSGO_ENABLE_NODE) {
+        if !is_uclamp_node_clean(TOP_APP_UCLAMP_MIN) || !is_uclamp_node_clean(FG_UCLAMP_MIN) {
+            return false;
+        }
+        if let Ok(val) = read_node(FPSGO_ENABLE) {
             if val.trim() != "1" {
                 return false;
             }
         }
-        if let Ok(val) = read_node(BATTERY_INPUT_SUSPEND_NODE) {
+        if let Ok(val) = read_node(FPSGO_FORCE_ONOFF) {
+            if val.trim() != STOCK_FPSGO_FORCE_ONOFF {
+                return false;
+            }
+        }
+        if let Ok(val) = read_node(INPUT_SUSPEND_NODE) {
             if val.trim() != "0" {
                 return false;
             }
         }
-        true
+        !ThermalController::is_bypass_active_live()
     }
 
     pub fn apply_gaming_mode() -> Result<()> {

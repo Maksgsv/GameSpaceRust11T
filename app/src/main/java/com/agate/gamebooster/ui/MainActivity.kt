@@ -2,7 +2,6 @@ package com.agate.gamebooster.ui
 
 import android.content.pm.ActivityInfo
 import android.content.pm.ApplicationInfo
-import android.os.Build
 import android.os.Bundle
 import android.util.Log
 import android.view.WindowManager
@@ -10,27 +9,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.agate.gamebooster.kernel.KernelTuner
 import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.ui.screens.DashboardScreen
+import com.agate.gamebooster.ui.screens.dashboard.DashboardViewModel
 import com.agate.gamebooster.ui.theme.GameBoosterTheme
 import com.agate.gamebooster.ui.theme.ThemeManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
-    private var hasReconciledStartup = false
+    private lateinit var dashboardViewModel: DashboardViewModel
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -42,22 +47,46 @@ class MainActivity : ComponentActivity() {
         RootManager.init(isDebuggable)
         ThemeManager.init(this)
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            window.attributes.layoutInDisplayCutoutMode =
-                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        dashboardViewModel = ViewModelProvider(
+            this,
+            DashboardViewModel.Factory(applicationContext)
+        )[DashboardViewModel::class.java]
+
+        if (savedInstanceState != null && savedInstanceState.containsKey(KEY_SELECTED_TAB)) {
+            dashboardViewModel.stateHolder.selectTab(savedInstanceState.getInt(KEY_SELECTED_TAB, 0))
         }
 
+        window.attributes.layoutInDisplayCutoutMode =
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+
         applyFullscreenMode()
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                RootManager.rootState.collect { granted ->
+                    if (granted == true && !dashboardViewModel.hasReconciledStartup) {
+                        onRootAvailable()
+                    }
+                }
+            }
+        }
 
         setContent {
             GameBoosterTheme {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = androidx.compose.material3.MaterialTheme.colorScheme.background
+                    color = MaterialTheme.colorScheme.background
                 ) {
-                    DashboardScreen()
+                    DashboardScreen(stateHolder = dashboardViewModel.stateHolder)
                 }
             }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::dashboardViewModel.isInitialized) {
+            outState.putInt(KEY_SELECTED_TAB, dashboardViewModel.stateHolder.uiState.value.selectedTab)
         }
     }
 
@@ -80,15 +109,27 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         applyFullscreenMode()
         val appCtx = applicationContext
-        if (RootManager.isRootGranted()) {
-            onRootAvailable()
-        } else {
-            RootManager.requestRootAsync { granted ->
-                if (granted) {
-                    if (!isFinishing && !isDestroyed) {
-                        onRootAvailable()
+        val rootState = RootManager.rootState.value
+        when {
+            rootState == true -> {
+                if (!dashboardViewModel.hasReconciledStartup) {
+                    onRootAvailable()
+                }
+            }
+            rootState == null && !dashboardViewModel.hasRequestedInitialRoot -> {
+                dashboardViewModel.hasRequestedInitialRoot = true
+                RootManager.requestRootAsync { granted ->
+                    if (granted) {
+                        if (!isFinishing && !isDestroyed) {
+                            onRootAvailable()
+                        }
+                    } else if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+                        GameDetectorService.startMonitoring(appCtx)
                     }
-                } else if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+                }
+            }
+            rootState == false -> {
+                if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
                     GameDetectorService.startMonitoring(appCtx)
                 }
             }
@@ -97,8 +138,8 @@ class MainActivity : ComponentActivity() {
 
     private fun onRootAvailable() {
         val appCtx = applicationContext
-        val shouldReconcile = !hasReconciledStartup
-        hasReconciledStartup = true
+        val shouldReconcile = !dashboardViewModel.hasReconciledStartup
+        dashboardViewModel.hasReconciledStartup = true
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = appCtx)
@@ -115,6 +156,11 @@ class MainActivity : ComponentActivity() {
                 } catch (e: Exception) {
                     Log.w(TAG, "reconcileStartupState failed: ${e.message}")
                 }
+                withContext(Dispatchers.Main) {
+                    if (!isFinishing && !isDestroyed) {
+                        dashboardViewModel.stateHolder.refreshPrefs()
+                    }
+                }
             }
         }
         if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
@@ -124,5 +170,6 @@ class MainActivity : ComponentActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        private const val KEY_SELECTED_TAB = "selected_tab"
     }
 }

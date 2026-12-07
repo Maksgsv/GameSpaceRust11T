@@ -12,19 +12,22 @@ pub mod uinput;
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use self::display::DisplayController;
 use self::fpsgo::FpsgoController;
-use self::io::{write_atomic_secure, ThermalZones};
+use self::io::{ensure_secure_dir, write_atomic_secure, ThermalZones};
 use self::power::{PowerController, PowerSafetyConfig};
 use self::ppm::PpmController;
 use self::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
 use self::thermal::ThermalController;
 use self::touch::{TouchController, TouchPreset};
 use self::uclamp::UclampManager;
-use crate::error::Result;
+use crate::error::{GameSpaceError, Result};
 
 const TUNING_ACTIVE_FILE: &str = "tuning.active";
+const THERMAL_BYPASS_ACTIVE_FILE: &str = "thermal_bypass.active";
+const ZONES_REPROBE_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PerformanceLevel {
@@ -69,7 +72,7 @@ pub struct KernelManager {
     pub touch: TouchController,
     pub power: PowerController,
     pub zones: ThermalZones,
-    zones_probed: bool,
+    last_zones_probe: Option<Instant>,
     pub current_level: PerformanceLevel,
     state_dir: PathBuf,
 }
@@ -91,28 +94,69 @@ impl KernelManager {
             touch: TouchController::with_state_dir(state_dir),
             power: PowerController::with_state_dir(PowerSafetyConfig::default(), state_dir),
             zones: ThermalZones::default(),
-            zones_probed: false,
+            last_zones_probe: None,
             current_level: PerformanceLevel::Balanced,
             state_dir: state_dir.to_path_buf(),
         }
+    }
+
+    pub fn state_dir(&self) -> &Path {
+        &self.state_dir
     }
 
     fn tuning_active_path(&self) -> PathBuf {
         self.state_dir.join(TUNING_ACTIVE_FILE)
     }
 
+    fn thermal_bypass_active_path(&self) -> PathBuf {
+        self.state_dir.join(THERMAL_BYPASS_ACTIVE_FILE)
+    }
+
     pub fn is_tuning_active(&self) -> bool {
         self.tuning_active_path().exists()
     }
 
-    fn mark_tuning_active(&self, active: bool) {
+    pub fn mark_tuning_active(&self, active: bool) {
         let path = self.tuning_active_path();
         if active {
-            let _ = KernelSnapshot::ensure_secure_dir(&self.state_dir);
-            let _ = write_atomic_secure(&path, "1\n", 0o600);
+            if ensure_secure_dir(&self.state_dir).is_ok() {
+                let _ = write_atomic_secure(&path, "1\n", 0o600);
+            }
         } else if path.exists() {
             let _ = fs::remove_file(&path);
         }
+    }
+
+    pub fn mark_thermal_bypass_active(&self, active: bool) {
+        let path = self.thermal_bypass_active_path();
+        if active {
+            if ensure_secure_dir(&self.state_dir).is_ok() {
+                let boot_id = KernelSnapshot::read_boot_id();
+                let _ = write_atomic_secure(&path, &format!("{}\n", boot_id), 0o600);
+            }
+        } else if path.exists() {
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    pub fn is_thermal_bypass_active(&self) -> bool {
+        if ThermalController::is_bypass_active_live() {
+            return true;
+        }
+        let path = self.thermal_bypass_active_path();
+        if let Ok(raw) = fs::read_to_string(&path) {
+            let saved_boot = raw.trim();
+            if !saved_boot.is_empty() && saved_boot == KernelSnapshot::read_boot_id() {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn snapshot_sspm_stock(&self) -> Option<String> {
+        self.snapshot
+            .as_ref()
+            .map(|s| s.sspm_thermal_throttle_value().to_string())
     }
 
     pub fn ensure_snapshot(&mut self) -> Result<()> {
@@ -133,7 +177,9 @@ impl KernelManager {
         }
 
         let needs_revert = self.is_tuning_active()
-            || !UclampManager::is_clean_baseline()
+            || self.is_thermal_bypass_active()
+            || DisplayController::has_any_baseline(&self.state_dir)
+            || !UclampManager::is_clean_baseline_in(&self.state_dir)
             || self.power.is_suspended()
             || self.touch.is_game_mode_active();
 
@@ -142,10 +188,25 @@ impl KernelManager {
             self.restore_default_mode()?;
             return Ok(true);
         }
+
+        // Remove any stale prior-boot thermal bypass marker if the live kernel is clean.
+        let bypass_path = self.thermal_bypass_active_path();
+        if bypass_path.exists() {
+            let _ = fs::remove_file(&bypass_path);
+        }
         Ok(false)
     }
 
     pub fn apply_profile(&mut self, opts: &TuningOptions) -> Result<()> {
+        if let Some(hz) = opts.target_refresh_rate.filter(|&hz| hz > 0) {
+            if !matches!(hz, 60 | 90 | 120) {
+                return Err(GameSpaceError::InvalidConfiguration(format!(
+                    "Unsupported refresh rate {} Hz (supported: 60, 90, 120)",
+                    hz
+                )));
+            }
+        }
+
         self.power
             .update_safety_config(opts.battery_floor_percent, opts.max_battery_temp_c);
         self.ensure_snapshot()?;
@@ -161,46 +222,96 @@ impl KernelManager {
         Ok(())
     }
 
+    fn apply_refresh_rate_option(&self, target_refresh_rate: Option<u32>) -> Result<bool> {
+        if let Some(hz) = target_refresh_rate.filter(|&hz| hz > 0) {
+            match DisplayController::apply_refresh_rate_in(hz, &self.state_dir) {
+                Ok(()) => Ok(true),
+                Err(e @ GameSpaceError::InvalidConfiguration(_)) => Err(e),
+                Err(e) => {
+                    log::warn!("Refresh rate setting skipped: {}", e);
+                    Ok(false)
+                }
+            }
+        } else {
+            if DisplayController::has_any_baseline(&self.state_dir) {
+                if let Err(e) = DisplayController::restore_default_refresh_rate_in(&self.state_dir)
+                {
+                    log::warn!("Refresh rate restore skipped when clearing target: {}", e);
+                }
+            }
+            Ok(false)
+        }
+    }
+
     fn apply_profile_inner(&mut self, opts: &TuningOptions) -> Result<()> {
+        let sspm_stock = self.snapshot_sspm_stock();
+
         match opts.level {
             PerformanceLevel::Extreme => {
                 if opts.thermal_bypass {
-                    ThermalController::disable_thermal_throttling()?;
-                } else {
-                    ThermalController::restore_thermal_defaults()?;
+                    ThermalController::disable_thermal_throttling_with_sspm(sspm_stock.as_deref())?;
+                    self.mark_thermal_bypass_active(true);
                 }
                 UclampManager::apply_gaming_mode()?;
-                PpmController::lock_max_frequencies()?;
+                PpmController::lock_max_frequencies_with_thermal_bypass(opts.thermal_bypass)?;
                 if opts.fpsgo_off {
                     FpsgoController::disable_throttling()?;
                 } else {
                     FpsgoController::apply_balanced()?;
+                }
+                if !opts.thermal_bypass {
+                    // Restore thermal procfs nodes and resume daemons AFTER PPM policies 3,4,5
+                    // and FPSGO nodes are written so resumed daemons are not clobbered.
+                    ThermalController::restore_thermal_defaults_with_sspm(sspm_stock.as_deref())?;
+                    self.mark_thermal_bypass_active(false);
                 }
             }
             PerformanceLevel::Balanced => {
                 if opts.thermal_bypass {
-                    ThermalController::disable_thermal_throttling()?;
-                } else {
-                    ThermalController::restore_thermal_defaults()?;
+                    ThermalController::disable_thermal_throttling_with_sspm(sspm_stock.as_deref())?;
+                    self.mark_thermal_bypass_active(true);
                 }
                 UclampManager::apply_balanced_mode()?;
-                PpmController::apply_balanced_frequencies()?;
+                PpmController::apply_balanced_frequencies_with_thermal_bypass(opts.thermal_bypass)?;
                 if opts.fpsgo_off {
                     FpsgoController::disable_throttling()?;
                 } else {
                     FpsgoController::apply_balanced()?;
                 }
+                if !opts.thermal_bypass {
+                    // Restore thermal procfs nodes and resume daemons AFTER PPM policies 3,4,5
+                    // and FPSGO balanced nodes are written so resumed daemons are not clobbered.
+                    ThermalController::restore_thermal_defaults_with_sspm(sspm_stock.as_deref())?;
+                    self.mark_thermal_bypass_active(false);
+                }
             }
             PerformanceLevel::BatterySaver => {
                 self.restore_default_mode()?;
-                if let Some(hz) = opts.target_refresh_rate {
-                    if hz > 0 {
-                        if let Err(e) = DisplayController::apply_refresh_rate(hz) {
-                            log::warn!("Refresh rate setting skipped in BatterySaver: {}", e);
-                        } else {
-                            self.mark_tuning_active(true);
+                let mut any_applied = false;
+                if opts.touch_boost {
+                    match self.touch.apply_preset(opts.touch_preset.clone()) {
+                        Ok(()) => any_applied = true,
+                        Err(e) => {
+                            log::warn!("Touch preset skipped in BatterySaver: {}", e);
                         }
                     }
+                }
+                if opts.charge_stop {
+                    match self.power.enable_charge_stop() {
+                        Ok(true) => any_applied = true,
+                        Ok(false) => {
+                            log::info!("Charge-stop skipped in BatterySaver due to safety floor/temp");
+                        }
+                        Err(e) => {
+                            log::warn!("Charge-stop skipped in BatterySaver: {}", e);
+                        }
+                    }
+                }
+                if self.apply_refresh_rate_option(opts.target_refresh_rate)? {
+                    any_applied = true;
+                }
+                if any_applied {
+                    self.mark_tuning_active(true);
                 }
                 return Ok(());
             }
@@ -210,8 +321,8 @@ impl KernelManager {
             if let Err(e) = self.touch.apply_preset(opts.touch_preset.clone()) {
                 log::warn!("Touch preset skipped/non-fatal: {}", e);
             }
-        } else {
-            let _ = self.touch.restore_stock();
+        } else if let Err(e) = self.touch.restore_stock() {
+            log::warn!("Touch restore skipped/non-fatal: {}", e);
         }
 
         if opts.charge_stop {
@@ -220,17 +331,11 @@ impl KernelManager {
                 Ok(false) => log::info!("Charge-stop skipped due to battery safety floor/temp"),
                 Err(e) => log::warn!("Charge-stop non-fatal error: {}", e),
             }
-        } else {
-            let _ = self.power.disable_charge_stop();
+        } else if let Err(e) = self.power.disable_charge_stop() {
+            log::warn!("Charge-stop disable non-fatal error: {}", e);
         }
 
-        if let Some(hz) = opts.target_refresh_rate {
-            if hz > 0 {
-                if let Err(e) = DisplayController::apply_refresh_rate(hz) {
-                    log::warn!("Refresh rate setting skipped: {}", e);
-                }
-            }
-        }
+        let _ = self.apply_refresh_rate_option(opts.target_refresh_rate)?;
 
         Ok(())
     }
@@ -260,12 +365,15 @@ impl KernelManager {
 
     pub fn restore_default_mode(&mut self) -> Result<()> {
         if self.snapshot.is_none() {
-            if let Ok(snap) = KernelSnapshot::load_or_capture(&self.state_dir) {
+            if let Some(existing) = KernelSnapshot::load_existing_for_current_boot(&self.state_dir)
+            {
+                self.snapshot = Some(existing);
+            } else if let Ok(snap) = KernelSnapshot::load_or_capture(&self.state_dir) {
                 self.snapshot = Some(snap);
             }
         }
 
-        let mut first_err: Option<crate::error::GameSpaceError> = None;
+        let mut first_err: Option<GameSpaceError> = None;
         let mut track = |res: Result<()>| {
             if let Err(e) = res {
                 log::warn!("Restore step reported warning: {}", e);
@@ -276,29 +384,40 @@ impl KernelManager {
         };
 
         track(PpmController::restore_default_governor());
-        track(ThermalController::restore_thermal_defaults());
         track(FpsgoController::restore_defaults());
 
-        let (top_min, fg_min) = self
+        let (top_min, fg_min, sspm_stock) = self
             .snapshot
             .as_ref()
             .map(|s| {
                 (
                     Some(s.top_app_uclamp_min.as_str()),
                     Some(s.fg_uclamp_min.as_str()),
+                    Some(s.sspm_thermal_throttle_value().to_string()),
                 )
             })
-            .unwrap_or((None, None));
+            .unwrap_or((None, None, None));
         track(UclampManager::restore_stock(top_min, fg_min));
 
-        let _ = self.touch.restore_stock();
+        track(self.touch.restore_stock());
         track(self.power.disable_charge_stop());
         self.power.reset_hysteresis();
-        let _ = DisplayController::restore_default_refresh_rate();
+        track(DisplayController::restore_default_refresh_rate_in(
+            &self.state_dir,
+        ));
 
         if let Some(snap) = &self.snapshot {
             track(snap.revert_all());
         }
+
+        // Restore thermal procfs nodes and then resume mi_thermald / thermalloadalgod LAST
+        // so daemons wake only after PPM, FPSGO, uclamp, and snapshot nodes are back to stock.
+        let thermal_res =
+            ThermalController::restore_thermal_defaults_with_sspm(sspm_stock.as_deref());
+        if thermal_res.is_ok() {
+            self.mark_thermal_bypass_active(false);
+        }
+        track(thermal_res);
 
         if first_err.is_none() {
             self.mark_tuning_active(false);
@@ -313,12 +432,16 @@ impl KernelManager {
     }
 
     pub fn read_max_soc_temp_c(&mut self) -> Option<f32> {
-        if !self.zones_probed
-            && self.zones.cpu_zone_temp_path.is_none()
-            && self.zones.ap_zone_temp_path.is_none()
-        {
-            self.zones = ThermalZones::load_cached_or_discover(&self.state_dir);
-            self.zones_probed = true;
+        let missing_zones =
+            self.zones.cpu_zone_temp_path.is_none() && self.zones.ap_zone_temp_path.is_none();
+        if missing_zones {
+            let should_probe = self
+                .last_zones_probe
+                .is_none_or(|prev| prev.elapsed() >= ZONES_REPROBE_INTERVAL);
+            if should_probe {
+                self.zones = ThermalZones::load_cached_or_discover(&self.state_dir);
+                self.last_zones_probe = Some(Instant::now());
+            }
         }
         self.zones.max_soc_temp_c()
     }
@@ -378,7 +501,6 @@ fn read_u64_sysfs(path: &str) -> Option<u64> {
 }
 
 fn read_gpu_freq_mhz() -> Option<u64> {
-
     let raw = crate::kernel::io::read_node("/sys/kernel/ged/hal/current_freqency").ok()?;
     let mut parts = raw.split_whitespace();
     let first = parts.next()?.parse::<u64>().ok()?;
@@ -408,4 +530,51 @@ fn read_gpu_load_pct() -> Option<u64> {
         }
     }
     gpu_loading.map(|v| v.min(100))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn test_thermal_zones_reprobe_after_interval_when_empty() {
+        let dir = std::env::temp_dir().join(format!(
+            "gamespace_zones_reprobe_{}_{}",
+            std::process::id(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut km = KernelManager::with_state_dir(&dir);
+        assert!(km.last_zones_probe.is_none());
+        let first = km.read_max_soc_temp_c();
+        assert!(km.last_zones_probe.is_some());
+
+        if first.is_none() {
+            // Simulate elapsed retry window and write a valid thermal_zones.cache.
+            let dummy_cpu = dir.join("cpu_temp");
+            fs::write(&dummy_cpu, "43500\n").unwrap();
+            let boot_id = KernelSnapshot::read_boot_id();
+            fs::write(
+                dir.join("thermal_zones.cache"),
+                format!("{}\n{}\n\n", boot_id, dummy_cpu.to_string_lossy()),
+            )
+            .unwrap();
+
+            // Within interval: stays rate-limited.
+            assert!(km.read_max_soc_temp_c().is_none());
+
+            // Past interval: re-probes and picks up the zone.
+            km.last_zones_probe = Instant::now().checked_sub(ZONES_REPROBE_INTERVAL);
+            if km.last_zones_probe.is_some() {
+                let temp = km.read_max_soc_temp_c().unwrap();
+                assert!((temp - 43.5).abs() < 0.01);
+            }
+        }
+
+        let _ = fs::remove_dir_all(dir);
+    }
 }

@@ -1,40 +1,62 @@
 use gamespace_agate::guard::daemon::{GuardConfig, WatchdogDaemon};
+use gamespace_agate::jni::bridge::encode_telemetry_snapshot;
 use gamespace_agate::kernel::display::{
-    parse_baseline_action, BaselineRestoreAction, DisplayController, UNSET_SENTINEL,
+    parse_baseline_action, BaselineRestoreAction, DisplayController, MIN_RR_BASELINE_NAME,
+    UNSET_SENTINEL,
 };
 use gamespace_agate::kernel::fpsgo::{
-    FPSGO_FORCE_OFF, FPSGO_FREE, STOCK_FBT_THRM_LIMIT_CPU, STOCK_GPU_BLOCK_BOOST,
+    BALANCED_WRITES, FBT_DOWN_THROTTLE, FBT_THRM_ACTIVATE_FPS, FPSGO_FORCE_OFF, FPSGO_FREE,
+    FSTB_MARGIN_MODE, FSTB_MARGIN_MODE_GPU, STOCK_FBT_DOWN_THROTTLE, STOCK_FBT_THRM_ACTIVATE_FPS,
+    STOCK_FBT_THRM_LIMIT_CPU, STOCK_GPU_BLOCK_BOOST,
 };
 use gamespace_agate::kernel::io::{
-    cmdline_matches_cli_subcommand, parse_battery_temp_c, parse_thermal_zone_temp_c,
-    write_atomic_secure,
+    cmdline_matches_cli_subcommand, compute_lowered_oom_score_adj, is_zombie_or_dead_state,
+    parse_battery_temp_c, parse_proc_stat_state_and_starttime, parse_thermal_zone_temp_c,
+    write_atomic_secure, write_if_exists, ProcessIdentity,
 };
 use gamespace_agate::kernel::power::{
     evaluate_charge_stop_safety, parse_battery_capacity, ChargeStopSafetyAction, PowerController,
     PowerSafetyConfig, INPUT_SUSPEND_NODE,
 };
+use gamespace_agate::kernel::ppm::throttle_policy_writes;
 use gamespace_agate::kernel::snapshot::{KernelSnapshot, NodeEntry};
 use gamespace_agate::kernel::thermal::{
-    BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF, BYPASS_CLBCCT, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF,
-    STOCK_CLBCCT,
+    parse_clabcct_target_mc, sanitize_sspm_value, BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF,
+    BYPASS_CLBCCT, SSPM_THERMAL_THROTTLE, STOCK_CLABCCT, STOCK_CLABCCT_LCMOFF, STOCK_CLBCCT,
 };
 use gamespace_agate::kernel::touch::{
-    TouchPreset, IOCTL_GET_CUR_VALUE, IOCTL_RESET_MODE, IOCTL_SET_CUR_VALUE,
+    fallback_reset_modes, is_valid_query_mode, plan_snapshot_restore, TouchPreset, TouchSnapshot,
+    IOCTL_GET_CUR_VALUE, IOCTL_RESET_MODE, IOCTL_SET_CUR_VALUE, MODE_ACTIVE_MODE, MODE_EDGE_FILTER,
+    MODE_GAME_MODE, MODE_PANEL_ORIENTATION, MODE_UP_THRESHOLD, SNAPSHOT_MODES,
 };
-use gamespace_agate::kernel::uclamp::{sanitize_stock_uclamp, STOCK_FG_MIN, STOCK_TOP_APP_MIN};
+use gamespace_agate::kernel::uclamp::{
+    sanitize_stock_uclamp, UclampManager, STOCK_FG_MIN, STOCK_TOP_APP_MIN,
+};
 use gamespace_agate::kernel::uinput::parse_command_line;
+use gamespace_agate::kernel::TelemetrySnapshot;
 use gamespace_agate::{KernelManager, PerformanceLevel, TuningOptions};
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
+
+static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
 
 fn temp_test_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let dir = std::env::temp_dir().join(format!("gamespace_rust_test_{}_{}", tag, nanos));
+    let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "gamespace_rust_test_{}_{}_{}_{}",
+        tag,
+        std::process::id(),
+        seq,
+        nanos
+    ));
     fs::create_dir_all(&dir).unwrap();
     dir
 }
@@ -127,20 +149,57 @@ fn test_panel_touch_ioctl_numbers_and_clamping() {
 #[test]
 fn test_snapshot_roundtrip_and_emergency_script() {
     let dir = temp_test_dir("snap");
-    let snap = KernelSnapshot::capture_clean_or_stock_table("boot-abc-123");
+    let mut snap = KernelSnapshot::capture_clean_or_stock_table_in("boot-abc-123", &dir);
     assert_eq!(snap.top_app_uclamp_min, STOCK_TOP_APP_MIN);
     assert_eq!(snap.fg_uclamp_min, STOCK_FG_MIN);
+    assert!(snap.scalar_nodes.contains_key(SSPM_THERMAL_THROTTLE));
+
+    snap.top_app_uclamp_min = "0.00".to_string();
+    snap.fg_uclamp_min = "5.00".to_string();
+    if let Some(sspm_entry) = snap.scalar_nodes.get_mut(SSPM_THERMAL_THROTTLE) {
+        sspm_entry.value = "1".to_string();
+    }
 
     snap.save_to_dir(&dir).unwrap();
-    let script = KernelSnapshot::write_revert_script(&dir).unwrap();
+    let script = KernelSnapshot::write_revert_script_with_snapshot(&dir, Some(&snap)).unwrap();
     let script_text = fs::read_to_string(script).unwrap();
 
-    assert!(script_text.contains("killall -CONT mi_thermald thermalloadalgod"));
-    assert!(script_text.contains("clbcct"));
+    let cont_pos = script_text
+        .find("killall -CONT mi_thermald thermalloadalgod")
+        .expect("script must resume thermal daemons");
+    for node_marker in [
+        "sspm_thermal_throttle",
+        "clbcct",
+        "clabcct",
+        "clabcct_lcmoff",
+        "thermal_limit",
+        "for p in 3 4 5 6; do",
+    ] {
+        let pos = script_text
+            .find(node_marker)
+            .unwrap_or_else(|| panic!("script missing '{}'", node_marker));
+        assert!(
+            pos < cont_pos,
+            "'{}' (pos {}) must be restored BEFORE killall -CONT (pos {})",
+            node_marker,
+            pos,
+            cont_pos
+        );
+    }
+
+    assert!(!script_text.contains("printf \"8 0\\n\""));
+    assert!(script_text.contains("printf \"1\\n\" > \"/proc/driver/thermal/sspm_thermal_throttle\""));
+    assert!(script_text.contains("printf \"0.00\\n\" > \"/dev/cpuctl/top-app/cpu.uclamp.min\""));
+    assert!(script_text.contains("printf \"5.00\\n\" > \"/dev/cpuctl/foreground/cpu.uclamp.min\""));
+    assert!(script_text.contains("/dev/cpuctl/foreground/cpu.uclamp.latency_sensitive"));
+    assert!(script_text.contains(FSTB_MARGIN_MODE));
+    assert!(script_text.contains(FSTB_MARGIN_MODE_GPU));
+    assert!(script_text.contains("/proc/ppm/enabled"));
+    assert!(script_text.contains(&dir.to_string_lossy().replace('\'', "'\\''")));
     assert!(script_text.contains("0 1000 500 0"));
     assert!(script_text.contains("48000 1000 3000 10000 3000 200"));
     assert!(script_text.contains("thrm_limit_cpu"));
-    assert!(script_text.contains("settings delete system min_refresh_rate"));
+    assert!(script_text.contains("display_min_rr.baseline:min_refresh_rate"));
     assert!(script_text.contains("display_peak_rr.baseline:peak_refresh_rate"));
     assert!(script_text.contains("display_user_rr.baseline:user_refresh_rate"));
     assert!(script_text.contains("display_extreme_rr.baseline:extreme_refresh_rate"));
@@ -671,4 +730,443 @@ fn test_uclamp_stock_sanitization_and_snapshot_safe_revert_never_suspends_chargi
         gid: None,
     };
     assert_eq!(KernelSnapshot::safe_revert_value(&tampered_uclamp), STOCK_TOP_APP_MIN);
+}
+
+#[test]
+fn test_thermal_zone_cold_subzero_and_sentinel_parsing() {
+    // 900 mC is +0.9C, NOT 90.0C!
+    let near_zero = parse_thermal_zone_temp_c("900").unwrap();
+    assert!((near_zero - 0.9).abs() < 0.001, "got {}", near_zero);
+
+    let zero = parse_thermal_zone_temp_c("0").unwrap();
+    assert!((zero - 0.0).abs() < 0.001);
+
+    let subzero = parse_thermal_zone_temp_c("-5000\n").unwrap();
+    assert!((subzero - (-5.0)).abs() < 0.001, "got {}", subzero);
+
+    let min_ok = parse_thermal_zone_temp_c("-40000").unwrap();
+    assert!((min_ok - (-40.0)).abs() < 0.001);
+
+    let max_ok = parse_thermal_zone_temp_c("150000").unwrap();
+    assert!((max_ok - 150.0).abs() < 0.001);
+
+    // MediaTek invalid sensor sentinel & out-of-range values must be rejected.
+    for bad in ["-127000", "-274000", "-40001", "150001", "999999"] {
+        assert!(
+            parse_thermal_zone_temp_c(bad).is_err(),
+            "expected thermal parser to reject '{}'",
+            bad
+        );
+    }
+
+    let bat_cold = parse_battery_temp_c("-50").unwrap();
+    assert!((bat_cold - (-5.0)).abs() < 0.01);
+    assert!(parse_battery_temp_c("-1270").is_err());
+    assert!(parse_battery_temp_c("1501").is_err());
+}
+
+#[test]
+fn test_ppm_and_fpsgo_policy_tables_and_thermal_helpers() {
+    assert_eq!(throttle_policy_writes(false), [(3, 1), (4, 1), (5, 1)]);
+    assert_eq!(throttle_policy_writes(true), [(3, 0), (4, 0), (5, 0)]);
+
+    assert!(BALANCED_WRITES.contains(&(FBT_DOWN_THROTTLE, STOCK_FBT_DOWN_THROTTLE)));
+    assert!(BALANCED_WRITES.contains(&(FBT_THRM_ACTIVATE_FPS, STOCK_FBT_THRM_ACTIVATE_FPS)));
+    assert!(BALANCED_WRITES.contains(&(FSTB_MARGIN_MODE, "0")));
+    assert!(BALANCED_WRITES.contains(&(FSTB_MARGIN_MODE_GPU, "0")));
+
+    assert_eq!(sanitize_sspm_value(Some("0")), "0");
+    assert_eq!(sanitize_sspm_value(Some(" 1\n")), "1");
+    assert_eq!(sanitize_sspm_value(Some("2")), "0");
+    assert_eq!(sanitize_sspm_value(None), "0");
+
+    assert_eq!(parse_clabcct_target_mc("99000 1000 3000"), Some(99000));
+    assert_eq!(parse_clabcct_target_mc("1 48000 1000"), Some(48000));
+    assert_eq!(parse_clabcct_target_mc("target 99000"), Some(99000));
+    assert_eq!(parse_clabcct_target_mc("1 500"), None);
+}
+
+#[test]
+fn test_snapshot_boot_rotation_corrupt_recovery_allowlist_and_mode_sanitization() {
+    let dir = temp_test_dir("snap_hardening");
+    let current_boot = KernelSnapshot::read_boot_id();
+
+    // Legacy "unknown-boot" or stale boot ID rotates on load_or_capture.
+    let mut old_snap = KernelSnapshot::capture_clean_or_stock_table_in("old-boot-id", &dir);
+    old_snap.top_app_uclamp_min = "3.00".to_string();
+    old_snap.save_to_dir(&dir).unwrap();
+    let rotated = KernelSnapshot::load_or_capture(&dir).unwrap();
+    assert_eq!(rotated.boot_id, current_boot);
+    assert_eq!(rotated.top_app_uclamp_min, STOCK_TOP_APP_MIN);
+
+    // Same boot ID preserves captured snapshot.
+    let mut same_boot = KernelSnapshot::capture_clean_or_stock_table_in(&current_boot, &dir);
+    same_boot.top_app_uclamp_min = "2.50".to_string();
+    same_boot.save_to_dir(&dir).unwrap();
+    let reloaded = KernelSnapshot::load_or_capture(&dir).unwrap();
+    assert_eq!(reloaded.top_app_uclamp_min, "2.50");
+
+    // Legacy "unknown-boot" literal is rejected even if stored on disk.
+    let legacy = KernelSnapshot::capture_clean_or_stock_table_in("unknown-boot", &dir);
+    legacy.save_to_dir(&dir).unwrap();
+    assert!(KernelSnapshot::load_existing_for_current_boot(&dir).is_none());
+
+    // Corrupt baseline.json recovers cleanly.
+    fs::write(dir.join("baseline.json"), "{ not valid json").unwrap();
+    let recovered = KernelSnapshot::load_or_capture(&dir).unwrap();
+    assert_eq!(recovered.boot_id, current_boot);
+
+    // revert_all() must refuse non-allowlisted arbitrary paths.
+    let victim = dir.join("victim.txt");
+    fs::write(&victim, "original").unwrap();
+    let mut tampered = KernelSnapshot::capture_clean_or_stock_table_in(&current_boot, &dir);
+    tampered.scalar_nodes.insert(
+        victim.to_string_lossy().into_owned(),
+        NodeEntry {
+            path: victim.to_string_lossy().into_owned(),
+            value: "pwned".to_string(),
+            existed: true,
+            is_readable: true,
+            mode: 0o644,
+            uid: None,
+            gid: None,
+        },
+    );
+    tampered.revert_all().unwrap();
+    assert_eq!(fs::read_to_string(&victim).unwrap(), "original");
+    assert!(!KernelSnapshot::is_allowed_snapshot_path(
+        &victim.to_string_lossy()
+    ));
+
+    // input_suspend mode/owner is always sanitized to 0660 1000:1000 even if stat failed.
+    let bad_mode_input = NodeEntry {
+        path: INPUT_SUSPEND_NODE.to_string(),
+        value: "1".to_string(),
+        existed: true,
+        is_readable: false,
+        mode: 0o644,
+        uid: None,
+        gid: None,
+    };
+    assert_eq!(
+        KernelSnapshot::safe_revert_mode_and_owner(&bad_mode_input),
+        (Some(0o660), Some(1000), Some(1000))
+    );
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_proc_stat_zombie_pid_reuse_and_oom_lowering_only() {
+    // comm containing spaces and nested parentheses
+    let stat_running = "4321 (my (game) proc) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 19 20";
+    assert_eq!(
+        parse_proc_stat_state_and_starttime(stat_running),
+        Some(('S', 987654))
+    );
+    assert!(!is_zombie_or_dead_state('S'));
+    assert!(is_zombie_or_dead_state('Z'));
+    assert!(is_zombie_or_dead_state('X'));
+
+    let id = ProcessIdentity {
+        pid: 4321,
+        starttime: Some(987654),
+        cmdline: Some(b"com.agate.gamebooster\0".to_vec()),
+    };
+    assert!(id.matches_snapshot(Some(stat_running), Some(b"com.agate.gamebooster\0")));
+
+    // Zombie process rejected
+    let stat_zombie = "4321 (my (game) proc) Z 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 987654 19 20";
+    assert!(!id.matches_snapshot(Some(stat_zombie), Some(b"com.agate.gamebooster\0")));
+
+    // Recycled PID with different starttime rejected
+    let stat_reused = "4321 (system_server) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 999999 19 20";
+    assert!(!id.matches_snapshot(Some(stat_reused), Some(b"com.agate.gamebooster\0")));
+
+    // Different cmdline rejected
+    assert!(!id.matches_snapshot(Some(stat_running), Some(b"system_server\0")));
+
+    // oom_score_adj only lowered when current > target (never weaken system/foreground procs)
+    assert_eq!(compute_lowered_oom_score_adj(-900, 50), None);
+    assert_eq!(compute_lowered_oom_score_adj(0, 50), None);
+    assert_eq!(compute_lowered_oom_score_adj(50, 50), None);
+    assert_eq!(compute_lowered_oom_score_adj(200, 50), Some(50));
+    assert_eq!(compute_lowered_oom_score_adj(0, -500), Some(-500));
+    assert_eq!(compute_lowered_oom_score_adj(-900, -500), None);
+}
+
+#[test]
+fn test_guard_config_from_args_handles_unknown_and_missing_flag_values() {
+    let args: Vec<String> = [
+        "--pid",
+        "4321",
+        "--unknown-flag",
+        "--floor",
+        "--bat-max",
+        "51.5",
+        "--soc-max",
+        "NaN",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
+    let cfg = GuardConfig::from_args(&args);
+    assert_eq!(cfg.app_pid, Some(4321), "unknown flag must not wipe --pid");
+    assert_eq!(cfg.battery_floor_percent, 20);
+    assert!((cfg.max_battery_temp_c - 51.5).abs() < 0.01);
+    assert!((cfg.max_soc_temp_c - 85.0).abs() < 0.01);
+
+    let overflow_args: Vec<String> = ["--floor", "300"].iter().map(|s| (*s).to_string()).collect();
+    let daemon = WatchdogDaemon::new(GuardConfig::from_args(&overflow_args));
+    assert_eq!(daemon.config().battery_floor_percent, 50);
+}
+
+#[test]
+fn test_display_baseline_allows_zero_and_isolates_state_dir() {
+    assert_eq!(
+        parse_baseline_action(Some("0"), None, true),
+        BaselineRestoreAction::RestoreValue("0".to_string())
+    );
+    assert_eq!(
+        parse_baseline_action(Some("0.0"), None, false),
+        BaselineRestoreAction::RestoreValue("0.0".to_string())
+    );
+    assert_eq!(
+        parse_baseline_action(Some("-60.0"), None, false),
+        BaselineRestoreAction::NoOp
+    );
+    assert_eq!(
+        parse_baseline_action(Some("+60.0"), None, false),
+        BaselineRestoreAction::NoOp
+    );
+    assert_eq!(
+        parse_baseline_action(Some("1e2"), None, false),
+        BaselineRestoreAction::NoOp
+    );
+
+    let dir = temp_test_dir("display_iso");
+    assert!(!DisplayController::has_any_baseline(&dir));
+    assert!(UclampManager::is_clean_baseline_in(&dir));
+    // With no baseline files present, restore skips /system/bin/settings and returns Ok.
+    DisplayController::restore_default_refresh_rate_in(&dir).unwrap();
+
+    fs::write(dir.join(MIN_RR_BASELINE_NAME), "0.0").unwrap();
+    assert!(DisplayController::has_any_baseline(&dir));
+    assert!(!UclampManager::is_clean_baseline_in(&dir));
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_touch_snapshot_plan_allowlist_order_fallback_and_partial_serde() {
+    let partial: TouchPreset = serde_json::from_str("{}").unwrap();
+    let def = TouchPreset::default();
+    assert_eq!(partial.name, def.name);
+    assert_eq!(partial.game_mode, def.game_mode);
+    assert_eq!(partial.tap_sensitivity, def.tap_sensitivity);
+    assert_eq!(partial.follow_response, def.follow_response);
+    assert_eq!(partial.aim_sensitivity, def.aim_sensitivity);
+    assert_eq!(partial.tap_stability, def.tap_stability);
+    assert_eq!(partial.edge_filter, def.edge_filter);
+    assert_eq!(partial.panel_orientation, def.panel_orientation);
+
+    assert!(is_valid_query_mode(MODE_GAME_MODE));
+    assert!(is_valid_query_mode(MODE_ACTIVE_MODE));
+    assert!(is_valid_query_mode(MODE_PANEL_ORIENTATION));
+    assert!(!is_valid_query_mode(-1));
+    assert!(!is_valid_query_mode(6));
+    assert!(!is_valid_query_mode(99));
+
+    let mut modes = BTreeMap::new();
+    modes.insert(MODE_GAME_MODE, 1); // tampered active game mode must still write 0 last
+    modes.insert(MODE_ACTIVE_MODE, 1); // disallowed in snapshot restore
+    modes.insert(99, 7); // arbitrary key disallowed
+    modes.insert(-5, 3); // negative key disallowed
+    modes.insert(MODE_UP_THRESHOLD, 2);
+    modes.insert(MODE_EDGE_FILTER, 2);
+
+    let snap = TouchSnapshot {
+        boot_id: "boot-xyz".to_string(),
+        modes,
+    };
+    assert!(plan_snapshot_restore(&snap, "other-boot").is_empty());
+    let legacy = TouchSnapshot {
+        boot_id: "unknown-boot".to_string(),
+        modes: snap.modes.clone(),
+    };
+    assert!(plan_snapshot_restore(&legacy, "unknown-boot").is_empty());
+
+    let plan = plan_snapshot_restore(&snap, "boot-xyz");
+    assert_eq!(
+        plan,
+        vec![
+            (MODE_UP_THRESHOLD, 2),
+            (MODE_EDGE_FILTER, 2),
+            (MODE_GAME_MODE, 0),
+        ]
+    );
+
+    let fb = fallback_reset_modes();
+    assert_eq!(fb.len(), SNAPSHOT_MODES.len());
+    assert_eq!(*fb.last().unwrap(), MODE_GAME_MODE);
+    for m in SNAPSHOT_MODES {
+        assert!(fb.contains(&m));
+    }
+}
+
+#[test]
+fn test_uclamp_strict_decimal_rejection() {
+    for bad in ["-0.0", "+10", "+0", "1e1", "1E1", ".5", "5.", "1.2.3", "20.01"] {
+        assert_eq!(
+            sanitize_stock_uclamp(Some(bad), STOCK_TOP_APP_MIN),
+            STOCK_TOP_APP_MIN,
+            "expected '{}' to be rejected",
+            bad
+        );
+    }
+    for ok in ["0", "0.0", "0.00", "10.00", "20", "20.00"] {
+        assert_eq!(sanitize_stock_uclamp(Some(ok), STOCK_TOP_APP_MIN), ok);
+    }
+}
+
+#[test]
+fn test_jni_telemetry_snapshot_12_slot_encoding() {
+    let empty = encode_telemetry_snapshot(&TelemetrySnapshot::default());
+    assert_eq!(empty[0..8], [-1; 8]);
+    assert_eq!(empty[8], i64::MIN);
+    assert_eq!(empty[9..12], [-1; 3]);
+
+    let full = TelemetrySnapshot {
+        cpu_little_mhz: Some(2000),
+        cpu_big_mhz: Some(2600),
+        cpu_prime_mhz: Some(3000),
+        gpu_mhz: Some(886),
+        gpu_load_pct: Some(72),
+        soc_temp_c: Some(45.678),
+        bat_temp_c: Some(34.5),
+        voltage_now_uv: Some(u64::MAX), // overflows i64 -> must map to -1, not wrap!
+        current_now_ua: Some(-450_000),
+        battery_pct: Some(84),
+        charge_stop: Some(true),
+        display_fps: Some(120),
+    };
+    let encoded = encode_telemetry_snapshot(&full);
+    assert_eq!(encoded[0], 2000);
+    assert_eq!(encoded[1], 2600);
+    assert_eq!(encoded[2], 3000);
+    assert_eq!(encoded[3], 886);
+    assert_eq!(encoded[4], 72);
+    assert_eq!(encoded[5], 45678);
+    assert_eq!(encoded[6], 345);
+    assert_eq!(encoded[7], -1);
+    assert_eq!(encoded[8], -450_000);
+    assert_eq!(encoded[9], 84);
+    assert_eq!(encoded[10], 1);
+    assert_eq!(encoded[11], 120);
+
+    let nan_temps = TelemetrySnapshot {
+        soc_temp_c: Some(f32::NAN),
+        bat_temp_c: Some(f32::INFINITY),
+        charge_stop: Some(false),
+        ..Default::default()
+    };
+    let nan_enc = encode_telemetry_snapshot(&nan_temps);
+    assert_eq!(nan_enc[5], -1);
+    assert_eq!(nan_enc[6], -1);
+    assert_eq!(nan_enc[10], 0);
+}
+
+#[test]
+fn test_power_hysteresis_marker_persistence_and_reset() {
+    let dir = temp_test_dir("power_hyst");
+    let mut p1 = PowerController::with_state_dir(PowerSafetyConfig::default(), &dir);
+    assert!(!p1.is_tripped());
+
+    fs::write(p1.tripped_marker_path(), "1\n").unwrap();
+    assert!(p1.is_tripped());
+
+    let p2 = PowerController::with_state_dir(PowerSafetyConfig::default(), &dir);
+    assert!(p2.is_tripped());
+
+    p1.reset_hysteresis();
+    assert!(!p1.is_tripped());
+    assert!(!p2.is_tripped());
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_kernel_manager_thermal_bypass_marker_invalid_hz_and_write_if_exists() {
+    let dir = temp_test_dir("km_flags");
+    let mut km = KernelManager::with_state_dir(&dir);
+
+    let bad_opts = TuningOptions {
+        target_refresh_rate: Some(75),
+        ..Default::default()
+    };
+    assert!(km.apply_profile(&bad_opts).is_err());
+    assert!(!km.is_tuning_active());
+
+    km.apply_extreme_mode().unwrap();
+    assert!(km.is_tuning_active());
+    assert!(km.is_thermal_bypass_active());
+
+    km.apply_balanced_mode().unwrap();
+    assert!(km.is_tuning_active());
+    assert!(!km.is_thermal_bypass_active());
+
+    km.restore_default_mode().unwrap();
+    assert!(!km.is_tuning_active());
+    assert!(!km.is_thermal_bypass_active());
+
+    // Stale thermal_bypass.active from a prior boot does not falsely report active or trigger revert.
+    fs::write(dir.join("thermal_bypass.active"), "previous-boot-id\n").unwrap();
+    assert!(!km.is_thermal_bypass_active());
+    assert!(!km.reconcile_startup_state(false).unwrap());
+    assert!(!dir.join("thermal_bypass.active").exists());
+
+    // write_if_exists skips missing files without creating them and truncates shorter writes.
+    let missing = dir.join("does_not_exist");
+    assert!(!write_if_exists(&missing.to_string_lossy(), "1\n").unwrap());
+    assert!(!missing.exists());
+
+    let existing = dir.join("node.txt");
+    fs::write(&existing, "123456\n").unwrap();
+    assert!(write_if_exists(&existing.to_string_lossy(), "0\n").unwrap());
+    assert_eq!(fs::read_to_string(&existing).unwrap(), "0\n");
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_revert_emergency_script_resumes_thermal_daemons_after_kernel_nodes() {
+    let dir = temp_test_dir("revert_script_order");
+    let snap = KernelSnapshot::capture_clean_or_stock_table_in("boot-order", &dir);
+    let script_path = KernelSnapshot::write_revert_script_with_snapshot(&dir, Some(&snap)).unwrap();
+    let script = fs::read_to_string(&script_path).unwrap();
+
+    let sigcont_idx = script
+        .find("killall -CONT mi_thermald thermalloadalgod")
+        .expect("revert script must resume thermal daemons");
+    for marker in [
+        "/proc/driver/thermal/clabcct",
+        "/proc/ppm/policy_status",
+        "/sys/kernel/fpsgo/fbt/thrm_limit_cpu",
+        "/sys/kernel/fpsgo/fbt/down_throttle_enable",
+        "/dev/cpuctl/top-app/cpu.uclamp.min",
+        "/sys/class/power_supply/battery/input_suspend",
+    ] {
+        let marker_idx = script
+            .rfind(marker)
+            .unwrap_or_else(|| panic!("revert script missing {}", marker));
+        assert!(
+            sigcont_idx > marker_idx,
+            "killall -CONT (at {}) must appear AFTER restoring {} (at {})",
+            sigcont_idx,
+            marker,
+            marker_idx
+        );
+    }
+
+    let _ = fs::remove_dir_all(dir);
 }

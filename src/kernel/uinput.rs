@@ -23,12 +23,13 @@ fn install_uinput_signal_handlers() {
         act.sa_flags = 0;
         libc::sigaction(libc::SIGTERM, &act, std::ptr::null_mut());
         libc::sigaction(libc::SIGINT, &act, std::ptr::null_mut());
+        libc::sigaction(libc::SIGHUP, &act, std::ptr::null_mut());
         libc::prctl(
             libc::PR_SET_PDEATHSIG,
             libc::SIGTERM as libc::c_ulong,
-            0,
-            0,
-            0,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
+            0 as libc::c_ulong,
         );
     }
 }
@@ -133,7 +134,7 @@ struct UinputSetup {
 
 #[allow(dead_code)]
 #[repr(C)]
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 struct InputAbsInfo {
     value: i32,
     minimum: i32,
@@ -141,6 +142,138 @@ struct InputAbsInfo {
     fuzz: i32,
     flat: i32,
     resolution: i32,
+}
+
+#[cfg(any(unix, test))]
+fn default_abs_info(min: i32, max: i32) -> InputAbsInfo {
+    InputAbsInfo {
+        value: 0,
+        minimum: min,
+        maximum: max,
+        fuzz: 0,
+        flat: 0,
+        resolution: 0,
+    }
+}
+
+#[cfg(any(unix, test))]
+fn normalize_cloned_abs_axes(
+    axes: &[(u16, InputAbsInfo)],
+    max_x: i32,
+    max_y: i32,
+) -> Vec<(u16, InputAbsInfo)> {
+    let min_slot_max = (MAX_SLOTS - 1) as i32;
+    let mut out = Vec::with_capacity(axes.len() + 5);
+    let mut seen_slot = false;
+    let mut seen_x = false;
+    let mut seen_y = false;
+    let mut seen_tid = false;
+    let mut seen_major = false;
+
+    for &(code, mut info) in axes {
+        match code {
+            ABS_MT_SLOT => {
+                info.minimum = 0;
+                info.maximum = info.maximum.max(min_slot_max);
+                seen_slot = true;
+            }
+            ABS_MT_POSITION_X => {
+                info.maximum = info.maximum.max(max_x);
+                seen_x = true;
+            }
+            ABS_MT_POSITION_Y => {
+                info.maximum = info.maximum.max(max_y);
+                seen_y = true;
+            }
+            ABS_MT_TRACKING_ID => {
+                info.minimum = 0;
+                info.maximum = info.maximum.max(65535);
+                seen_tid = true;
+            }
+            ABS_MT_TOUCH_MAJOR => {
+                seen_major = true;
+            }
+            _ => {}
+        }
+        out.push((code, info));
+    }
+
+    if !seen_slot {
+        out.push((ABS_MT_SLOT, default_abs_info(0, min_slot_max)));
+    }
+    if !seen_major {
+        out.push((ABS_MT_TOUCH_MAJOR, default_abs_info(0, 127)));
+    }
+    if !seen_x {
+        out.push((ABS_MT_POSITION_X, default_abs_info(0, max_x)));
+    }
+    if !seen_y {
+        out.push((ABS_MT_POSITION_Y, default_abs_info(0, max_y)));
+    }
+    if !seen_tid {
+        out.push((ABS_MT_TRACKING_ID, default_abs_info(0, 65535)));
+    }
+    out
+}
+
+#[cfg(any(unix, test))]
+struct StdinLineFramer {
+    buf: Vec<u8>,
+    discarding_until_newline: bool,
+    max_line_bytes: usize,
+}
+
+#[cfg(any(unix, test))]
+impl StdinLineFramer {
+    fn new(max_line_bytes: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(512),
+            discarding_until_newline: false,
+            max_line_bytes,
+        }
+    }
+
+    fn push_bytes(&mut self, mut rem: &[u8], out_lines: &mut Vec<Vec<u8>>) {
+        while !rem.is_empty() {
+            if self.discarding_until_newline {
+                if let Some(nl_pos) = rem.iter().position(|&b| b == b'\n') {
+                    self.discarding_until_newline = false;
+                    rem = &rem[nl_pos + 1..];
+                } else {
+                    break;
+                }
+                continue;
+            }
+
+            if let Some(nl_pos) = rem.iter().position(|&b| b == b'\n') {
+                let total_len = self.buf.len().saturating_add(nl_pos);
+                if total_len <= self.max_line_bytes {
+                    self.buf.extend_from_slice(&rem[..nl_pos]);
+                    out_lines.push(std::mem::take(&mut self.buf));
+                } else {
+                    log::warn!(
+                        "uinput stdin line exceeded {} bytes; discarding line",
+                        self.max_line_bytes
+                    );
+                    self.buf.clear();
+                }
+                rem = &rem[nl_pos + 1..];
+            } else {
+                let total_len = self.buf.len().saturating_add(rem.len());
+                if total_len > self.max_line_bytes {
+                    log::warn!(
+                        "uinput stdin exceeded {} bytes without newline; discarding until newline",
+                        self.max_line_bytes
+                    );
+                    self.buf.clear();
+                    self.discarding_until_newline = true;
+                } else {
+                    self.buf.extend_from_slice(rem);
+                }
+                break;
+            }
+        }
+    }
 }
 
 #[allow(dead_code)]
@@ -263,6 +396,15 @@ enum SlotOwner {
     },
 }
 
+pub fn command_contains_quit(cmd: &UinputCommand) -> bool {
+    match cmd {
+        UinputCommand::Quit => true,
+        UinputCommand::Batch(subs) => subs.iter().any(command_contains_quit),
+        _ => false,
+    }
+}
+
+#[derive(Clone)]
 pub struct SlotMultiplexer {
     max_x: i32,
     max_y: i32,
@@ -270,6 +412,7 @@ pub struct SlotMultiplexer {
     slots: [SlotOwner; MAX_SLOTS],
     phys_to_unified: [Option<usize>; MAX_SLOTS],
     virt_to_unified: [Option<usize>; MAX_SLOTS],
+    last_phys_pos: [(Option<i32>, Option<i32>); MAX_SLOTS],
     phys_current_slot: usize,
     phys_slot_valid: bool,
     next_tracking_id: i32,
@@ -284,12 +427,13 @@ impl SlotMultiplexer {
 
     pub fn new_with_pressure(max_x: i32, max_y: i32, emit_pressure: bool) -> Self {
         Self {
-            max_x: max_x.max(100),
-            max_y: max_y.max(100),
+            max_x: max_x.max(99),
+            max_y: max_y.max(99),
             emit_pressure,
             slots: [SlotOwner::Free; MAX_SLOTS],
             phys_to_unified: [None; MAX_SLOTS],
             virt_to_unified: [None; MAX_SLOTS],
+            last_phys_pos: [(None, None); MAX_SLOTS],
             phys_current_slot: 0,
             phys_slot_valid: true,
             next_tracking_id: 1,
@@ -314,14 +458,34 @@ impl SlotMultiplexer {
             .count()
     }
 
+    fn is_tracking_id_in_use(&self, candidate: i32) -> bool {
+        self.slots.iter().any(|owner| match *owner {
+            SlotOwner::Physical { tracking_id, .. } | SlotOwner::Virtual { tracking_id, .. } => {
+                tracking_id == candidate
+            }
+            SlotOwner::Free => false,
+        })
+    }
+
     fn alloc_tracking_id(&mut self) -> i32 {
-        let id = self.next_tracking_id;
+        for _ in 0..=MAX_SLOTS {
+            let id = self.next_tracking_id;
+            self.next_tracking_id = if self.next_tracking_id >= 65500 {
+                1
+            } else {
+                self.next_tracking_id + 1
+            };
+            if !self.is_tracking_id_in_use(id) {
+                return id;
+            }
+        }
+        let fallback = self.next_tracking_id;
         self.next_tracking_id = if self.next_tracking_id >= 65500 {
             1
         } else {
             self.next_tracking_id + 1
         };
-        id
+        fallback
     }
 
     fn select_unified_slot(&mut self, owner: SlotOwner, prefer_top: bool) -> Option<(usize, i32)> {
@@ -537,6 +701,28 @@ impl SlotMultiplexer {
         }
         let mut out = Vec::with_capacity(frame.len() + 6);
         let mut released_in_frame = [false; MAX_SLOTS];
+        let mut frame_has_x = [false; MAX_SLOTS];
+        let mut frame_has_y = [false; MAX_SLOTS];
+        let mut scan_slot = self.phys_current_slot;
+        let mut scan_valid = self.phys_slot_valid;
+        for &ev in frame {
+            if ev.type_ == EV_ABS {
+                if ev.code == ABS_MT_SLOT {
+                    if ev.value >= 0 && (ev.value as usize) < MAX_SLOTS {
+                        scan_slot = ev.value as usize;
+                        scan_valid = true;
+                    } else {
+                        scan_valid = false;
+                    }
+                } else if scan_valid {
+                    if ev.code == ABS_MT_POSITION_X {
+                        frame_has_x[scan_slot] = true;
+                    } else if ev.code == ABS_MT_POSITION_Y {
+                        frame_has_y[scan_slot] = true;
+                    }
+                }
+            }
+        }
         for &ev in frame {
             match (ev.type_, ev.code) {
                 (EV_SYN, _) => {}
@@ -588,6 +774,7 @@ impl SlotMultiplexer {
                         });
                     } else {
                         released_in_frame[p_slot] = true;
+                        self.last_phys_pos[p_slot] = (None, None);
                         if let Some(u_slot) = self.phys_to_unified[p_slot].take() {
                             self.slots[u_slot] = SlotOwner::Free;
                             self.emit_slot_select(u_slot, &mut out);
@@ -604,10 +791,14 @@ impl SlotMultiplexer {
                         continue;
                     }
                     let p_slot = self.phys_current_slot;
+                    if code == ABS_MT_POSITION_X {
+                        self.last_phys_pos[p_slot].0 = Some(ev.value);
+                    } else if code == ABS_MT_POSITION_Y {
+                        self.last_phys_pos[p_slot].1 = Some(ev.value);
+                    }
                     let u_slot = match self.phys_to_unified[p_slot] {
                         Some(u) => u,
                         None => {
-
                             if released_in_frame[p_slot]
                                 || (code != ABS_MT_POSITION_X && code != ABS_MT_POSITION_Y)
                             {
@@ -629,6 +820,25 @@ impl SlotMultiplexer {
                                         code: ABS_MT_TRACKING_ID,
                                         value: tid,
                                     });
+                                    // If resuming a held finger after SYN_DROPPED with only one
+                                    // axis updated, replay the last known orthogonal coordinate.
+                                    if code == ABS_MT_POSITION_X && !frame_has_y[p_slot] {
+                                        if let Some(prev_y) = self.last_phys_pos[p_slot].1 {
+                                            out.push(RawEvent {
+                                                type_: EV_ABS,
+                                                code: ABS_MT_POSITION_Y,
+                                                value: prev_y,
+                                            });
+                                        }
+                                    } else if code == ABS_MT_POSITION_Y && !frame_has_x[p_slot] {
+                                        if let Some(prev_x) = self.last_phys_pos[p_slot].0 {
+                                            out.push(RawEvent {
+                                                type_: EV_ABS,
+                                                code: ABS_MT_POSITION_X,
+                                                value: prev_x,
+                                            });
+                                        }
+                                    }
                                     u
                                 }
                                 None => continue,
@@ -639,7 +849,7 @@ impl SlotMultiplexer {
                     out.push(ev);
                 }
                 _ => {
-                    out.push(ev);
+                    // Drop unregistered event types (e.g. EV_MSC) so we do not emit empty SYN_REPORTs.
                 }
             }
         }
@@ -682,6 +892,7 @@ impl SlotMultiplexer {
         let mut out = Vec::new();
         self.phys_to_unified.fill(None);
         self.virt_to_unified.fill(None);
+        self.last_phys_pos.fill((None, None));
         for u in 0..MAX_SLOTS {
             if !matches!(self.slots[u], SlotOwner::Free) {
                 self.slots[u] = SlotOwner::Free;
@@ -706,6 +917,9 @@ impl SlotMultiplexer {
 }
 
 #[cfg(unix)]
+const MAX_GRAB_BACKOFF_RETRIES: u32 = 6;
+
+#[cfg(unix)]
 struct PhysicalTouchSource {
     fd: i32,
     path: String,
@@ -715,6 +929,9 @@ struct PhysicalTouchSource {
     has_pressure: bool,
     abs_axes: Vec<(u16, InputAbsInfo)>,
     grabbed: bool,
+    grab_permanently_failed: bool,
+    grab_retry_failures: u32,
+    next_grab_retry_at: Option<std::time::Instant>,
 }
 
 #[cfg(unix)]
@@ -739,7 +956,12 @@ impl PhysicalTouchSource {
                 Ok(c) => c,
                 Err(_) => continue,
             };
-            let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_NONBLOCK) };
+            let fd = unsafe {
+                libc::open(
+                    c_path.as_ptr(),
+                    libc::O_RDONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+                )
+            };
             if fd < 0 {
                 continue;
             }
@@ -808,6 +1030,9 @@ impl PhysicalTouchSource {
                     has_pressure,
                     abs_axes,
                     grabbed: false,
+                    grab_permanently_failed: false,
+                    grab_retry_failures: 0,
+                    next_grab_retry_at: None,
                 });
             }
             unsafe { libc::close(fd) };
@@ -855,32 +1080,107 @@ impl PhysicalTouchSource {
         if self.grabbed {
             return true;
         }
+        if self.grab_permanently_failed {
+            return false;
+        }
+        if let Some(retry_at) = self.next_grab_retry_at {
+            if std::time::Instant::now() < retry_at {
+                return false;
+            }
+        }
         if self.has_any_active_finger() {
             return false;
         }
-        let grab_val: libc::c_int = 1;
+        let grab_val: libc::c_ulong = 1;
         let rc = unsafe { libc::ioctl(self.fd, EVIOCGRAB as libc::Ioctl, grab_val) };
-        self.grabbed = rc >= 0;
-        if self.grabbed {
-            let mut trash = [0u8; 24 * 32];
-            for _ in 0..64 {
-                let n = unsafe {
-                    libc::read(
-                        self.fd,
-                        trash.as_mut_ptr() as *mut libc::c_void,
-                        trash.len(),
-                    )
-                };
-                if n <= 0 {
-                    break;
+        if rc < 0 {
+            let err = std::io::Error::last_os_error();
+            let errno = err.raw_os_error().unwrap_or(0);
+            match errno {
+                libc::EPERM | libc::EACCES | libc::ENODEV | libc::ENOTTY | libc::EINVAL => {
+                    log::warn!(
+                        "EVIOCGRAB permanently unavailable on {} ({}); stopping grab retries",
+                        self.path,
+                        err
+                    );
+                    self.grab_permanently_failed = true;
+                }
+                libc::EINTR | libc::EAGAIN => {
+                    self.next_grab_retry_at = None;
+                }
+                _ => {
+                    self.grab_retry_failures = self.grab_retry_failures.saturating_add(1);
+                    if self.grab_retry_failures >= MAX_GRAB_BACKOFF_RETRIES {
+                        log::warn!(
+                            "EVIOCGRAB failed {} times on {} ({}); stopping grab retries",
+                            self.grab_retry_failures,
+                            self.path,
+                            err
+                        );
+                        self.grab_permanently_failed = true;
+                    } else {
+                        let shift = (self.grab_retry_failures - 1).min(4);
+                        let backoff_ms = 100u64 << shift;
+                        self.next_grab_retry_at = Some(
+                            std::time::Instant::now() + std::time::Duration::from_millis(backoff_ms),
+                        );
+                        log::debug!(
+                            "EVIOCGRAB attempt {} failed on {} ({}); backing off {}ms",
+                            self.grab_retry_failures,
+                            self.path,
+                            err,
+                            backoff_ms
+                        );
+                    }
                 }
             }
+            return false;
         }
-        self.grabbed
+
+        self.grabbed = true;
+        self.grab_retry_failures = 0;
+        self.next_grab_retry_at = None;
+        let mut trash = [0u8; 24 * 32];
+        for _ in 0..64 {
+            let n = unsafe {
+                libc::read(
+                    self.fd,
+                    trash.as_mut_ptr() as *mut libc::c_void,
+                    trash.len(),
+                )
+            };
+            if n <= 0 {
+                break;
+            }
+        }
+        // Re-check after grab + drain to close the TOCTOU window where a finger went down
+        // right before EVIOCGRAB (DOWN delivered to InputReader while UP would be grabbed).
+        if self.has_any_active_finger() {
+            log::debug!(
+                "Physical finger touched down during EVIOCGRAB race on {}; ungrabbing to retry",
+                self.path
+            );
+            self.ungrab();
+            return false;
+        }
+        true
+    }
+
+    fn deferred_grab_poll_timeout_ms(&self) -> i32 {
+        if let Some(retry_at) = self.next_grab_retry_at {
+            let now = std::time::Instant::now();
+            if retry_at > now {
+                let rem = (retry_at - now).as_millis();
+                return rem.clamp(40, 200) as i32;
+            }
+        }
+        40
     }
 
     fn has_any_active_finger(&self) -> bool {
-        let mut slots_req = [0i32; 1 + MAX_SLOTS];
+        // Initialize to -1 so unused trailing slots on < MAX_SLOTS panels are not
+        // treated as active tracking ID 0 when EVIOCGMTSLOTS writes fewer slots.
+        let mut slots_req = [-1i32; 1 + MAX_SLOTS];
         slots_req[0] = ABS_MT_TRACKING_ID as i32;
         let rc = unsafe {
             libc::ioctl(
@@ -897,7 +1197,7 @@ impl PhysicalTouchSource {
 
     fn ungrab(&mut self) {
         if self.grabbed {
-            let ungrab_val: libc::c_int = 0;
+            let ungrab_val: libc::c_ulong = 0;
             unsafe {
                 libc::ioctl(self.fd, EVIOCGRAB as libc::Ioctl, ungrab_val);
             }
@@ -940,7 +1240,12 @@ impl VirtualTouchDevice {
 
         let c_path = std::ffi::CString::new(UINPUT_DEV_PATH)
             .map_err(|_| GameSpaceError::InvalidConfiguration("Invalid uinput path".into()))?;
-        let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_WRONLY | libc::O_NONBLOCK) };
+        let fd = unsafe {
+            libc::open(
+                c_path.as_ptr(),
+                libc::O_WRONLY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+            )
+        };
         if fd < 0 {
             let err = std::io::Error::last_os_error();
             return match err.kind() {
@@ -963,7 +1268,8 @@ impl VirtualTouchDevice {
             Self::ioctl_int(fd, UI_SET_KEYBIT, BTN_TOOL_FINGER as i32)?;
 
             if let Some(ref p) = phys {
-                for &(code, info) in &p.abs_axes {
+                let normalized = normalize_cloned_abs_axes(&p.abs_axes, max_x, max_y);
+                for (code, info) in normalized {
                     Self::ioctl_int(fd, UI_SET_ABSBIT, code as i32)?;
                     Self::setup_abs_info(fd, code, info)?;
                 }
@@ -1065,7 +1371,7 @@ impl VirtualTouchDevice {
     }
 
     fn ioctl_int(fd: i32, request: u32, val: i32) -> Result<()> {
-        let rc = unsafe { libc::ioctl(fd, request as libc::Ioctl, val) };
+        let rc = unsafe { libc::ioctl(fd, request as libc::Ioctl, val as libc::c_ulong) };
         if rc < 0 {
             let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
             return Err(GameSpaceError::IoctlFailed(UINPUT_DEV_PATH.into(), errno));
@@ -1109,7 +1415,10 @@ impl VirtualTouchDevice {
         Ok(())
     }
 
-    fn write_input_events_slice(&self, events: &[InputEvent]) -> Result<()> {
+    fn write_input_events_slice_tracked(
+        &self,
+        events: &[InputEvent],
+    ) -> std::result::Result<(), (GameSpaceError, bool)> {
         let byte_ptr = events.as_ptr() as *const u8;
         let byte_len = std::mem::size_of_val(events);
         let mut offset = 0usize;
@@ -1126,9 +1435,15 @@ impl VirtualTouchDevice {
                 offset += written as usize;
                 would_block_retries = 0;
             } else if written == 0 {
-                return Err(GameSpaceError::KernelIo(
-                    UINPUT_DEV_PATH.into(),
-                    std::io::Error::new(std::io::ErrorKind::WriteZero, "uinput write returned 0"),
+                return Err((
+                    GameSpaceError::KernelIo(
+                        UINPUT_DEV_PATH.into(),
+                        std::io::Error::new(
+                            std::io::ErrorKind::WriteZero,
+                            "uinput write returned 0",
+                        ),
+                    ),
+                    offset > 0,
                 ));
             } else {
                 let err = std::io::Error::last_os_error();
@@ -1138,14 +1453,22 @@ impl VirtualTouchDevice {
                         would_block_retries += 1;
                         std::thread::sleep(std::time::Duration::from_micros(200));
                     }
-                    _ => return Err(GameSpaceError::KernelIo(UINPUT_DEV_PATH.into(), err)),
+                    _ => {
+                        return Err((
+                            GameSpaceError::KernelIo(UINPUT_DEV_PATH.into(), err),
+                            offset > 0,
+                        ));
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    fn write_raw_events(&self, raw: &[RawEvent]) -> Result<()> {
+    fn write_raw_events_tracked(
+        &self,
+        raw: &[RawEvent],
+    ) -> std::result::Result<(), (GameSpaceError, bool)> {
         if raw.is_empty() {
             return Ok(());
         }
@@ -1168,7 +1491,7 @@ impl VirtualTouchDevice {
                 dst.code = r.code;
                 dst.value = r.value;
             }
-            return self.write_input_events_slice(&stack_buf[..raw.len()]);
+            return self.write_input_events_slice_tracked(&stack_buf[..raw.len()]);
         }
         let events: Vec<InputEvent> = raw
             .iter()
@@ -1179,23 +1502,40 @@ impl VirtualTouchDevice {
                 value: r.value,
             })
             .collect();
-        self.write_input_events_slice(&events)
+        self.write_input_events_slice_tracked(&events)
+    }
+
+    fn write_raw_events(&self, raw: &[RawEvent]) -> Result<()> {
+        self.write_raw_events_tracked(raw).map_err(|(e, _)| e)
     }
 
     pub fn execute(&mut self, cmd: &UinputCommand) -> Result<bool> {
-        if matches!(cmd, UinputCommand::Quit) {
+        if command_contains_quit(cmd) {
             let rel = self.mux.release_all_every_owner();
             self.write_raw_events(&rel)?;
             return Ok(false);
         }
+        let prev = self.mux.clone();
         let raw = self.mux.process_virtual_command(cmd);
-        self.write_raw_events(&raw)?;
+        if let Err((e, wrote_any)) = self.write_raw_events_tracked(&raw) {
+            if !wrote_any {
+                self.mux = prev;
+            }
+            return Err(e);
+        }
         Ok(true)
     }
 
     pub fn forward_physical_frame(&mut self, frame: &[RawEvent]) -> Result<()> {
+        let prev = self.mux.clone();
         let raw = self.mux.process_physical_frame(frame);
-        self.write_raw_events(&raw)
+        if let Err((e, wrote_any)) = self.write_raw_events_tracked(&raw) {
+            if !wrote_any {
+                self.mux = prev;
+            }
+            return Err(e);
+        }
+        Ok(())
     }
 
     pub fn grabbed_physical_fd(&self) -> Option<i32> {
@@ -1203,7 +1543,18 @@ impl VirtualTouchDevice {
     }
 
     pub fn has_pending_deferred_grab(&self) -> bool {
-        self.phys.as_ref().is_some_and(|p| !p.grabbed)
+        self.phys
+            .as_ref()
+            .is_some_and(|p| !p.grabbed && !p.grab_permanently_failed)
+    }
+
+    pub fn deferred_grab_timeout_ms(&self) -> i32 {
+        match self.phys.as_ref() {
+            Some(p) if !p.grabbed && !p.grab_permanently_failed => {
+                p.deferred_grab_poll_timeout_ms()
+            }
+            _ => 200,
+        }
     }
 
     pub fn try_deferred_grab(&mut self) -> bool {
@@ -1275,7 +1626,9 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
         }
 
         const MAX_STDIN_LINE_BYTES: usize = 8192;
-        let mut stdin_buf = Vec::<u8>::with_capacity(512);
+        const MAX_STDIN_BYTES_PER_POLL: usize = 8192;
+        let mut stdin_framer = StdinLineFramer::new(MAX_STDIN_LINE_BYTES);
+        let mut pending_lines = Vec::<Vec<u8>>::with_capacity(16);
         let mut phys_frame = Vec::<RawEvent>::with_capacity(32);
         let mut dropping_until_sync = false;
         let ev_size = std::mem::size_of::<InputEvent>();
@@ -1298,11 +1651,7 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
                 },
             ];
             let nfds: libc::nfds_t = if phys_fd_opt.is_some() { 2 } else { 1 };
-            let timeout_ms = if dev.has_pending_deferred_grab() {
-                40
-            } else {
-                200
-            };
+            let timeout_ms = dev.deferred_grab_timeout_ms();
             let rc = unsafe { libc::poll(fds.as_mut_ptr(), nfds, timeout_ms) };
             if rc < 0 {
                 let err = std::io::Error::last_os_error();
@@ -1414,24 +1763,22 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
 
             if (fds[0].revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR)) != 0 {
                 let mut chunk = [0u8; 512];
+                let mut bytes_this_poll = 0usize;
                 let mut eof = false;
-                loop {
+                pending_lines.clear();
+                while bytes_this_poll < MAX_STDIN_BYTES_PER_POLL {
+                    let to_read = chunk.len().min(MAX_STDIN_BYTES_PER_POLL - bytes_this_poll);
                     let n = unsafe {
                         libc::read(
                             stdin_fd,
                             chunk.as_mut_ptr() as *mut libc::c_void,
-                            chunk.len(),
+                            to_read,
                         )
                     };
                     if n > 0 {
-                        stdin_buf.extend_from_slice(&chunk[..n as usize]);
-                        if stdin_buf.len() > MAX_STDIN_LINE_BYTES && !stdin_buf.contains(&b'\n') {
-                            log::warn!(
-                                "uinput stdin exceeded {} bytes without newline; discarding buffer",
-                                MAX_STDIN_LINE_BYTES
-                            );
-                            stdin_buf.clear();
-                        }
+                        let count = n as usize;
+                        bytes_this_poll += count;
+                        stdin_framer.push_bytes(&chunk[..count], &mut pending_lines);
                     } else if n == 0 {
                         eof = true;
                         break;
@@ -1449,8 +1796,7 @@ pub fn run_uinput_daemon(panel_width: i32, panel_height: i32) -> Result<()> {
                 }
 
                 let mut quit = false;
-                while let Some(nl_pos) = stdin_buf.iter().position(|&b| b == b'\n') {
-                    let line_bytes: Vec<u8> = stdin_buf.drain(..=nl_pos).collect();
+                for line_bytes in pending_lines.drain(..) {
                     let line = String::from_utf8_lossy(&line_bytes);
                     match parse_command_line(&line) {
                         Ok(Some(cmd)) => match dev.execute(&cmd) {
@@ -1870,5 +2216,254 @@ mod tests {
             value: 0,
         }]);
         assert!(out.is_empty());
+    }
+
+    #[test]
+    fn test_unhandled_ev_msc_does_not_emit_empty_syn_report() {
+        let mut mux = SlotMultiplexer::new(10799, 23999);
+        let out = mux.process_physical_frame(&[
+            RawEvent {
+                type_: 0x04, // EV_MSC
+                code: 0x05,  // MSC_TIMESTAMP
+                value: 12345,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+        ]);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn test_ten_slot_saturation_drops_eleventh_finger_cleanly() {
+        let mut mux = SlotMultiplexer::new(10799, 23999);
+        for slot in 0..MAX_SLOTS {
+            let out = mux.process_virtual_command(&UinputCommand::Down {
+                slot,
+                x: (slot as i32) * 100,
+                y: 500,
+            });
+            assert!(!out.is_empty());
+        }
+        assert_eq!(mux.active_count(), MAX_SLOTS);
+
+        // 11th simultaneous finger (physical slot 0) cannot evict any active virtual slot.
+        let eleventh = mux.process_physical_frame(&[
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_SLOT,
+                value: 0,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_TRACKING_ID,
+                value: 99,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_X,
+                value: 10,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_Y,
+                value: 20,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+        ]);
+        assert!(eleventh.is_empty());
+        assert_eq!(mux.active_count(), MAX_SLOTS);
+    }
+
+    #[test]
+    fn test_tracking_id_wraparound_skips_active_ids() {
+        let mut mux = SlotMultiplexer::new(10799, 23999);
+        let first = mux.process_virtual_command(&UinputCommand::Down {
+            slot: 0,
+            x: 100,
+            y: 200,
+        });
+        let active_tid = first
+            .iter()
+            .find(|e| e.type_ == EV_ABS && e.code == ABS_MT_TRACKING_ID)
+            .unwrap()
+            .value;
+        assert_eq!(active_tid, 1);
+
+        // Force wraparound right at 65500 -> next allocation would be 1, which is held by slot 0.
+        mux.next_tracking_id = 65500;
+        let second = mux.process_virtual_command(&UinputCommand::Down {
+            slot: 1,
+            x: 300,
+            y: 400,
+        });
+        let tid_65500 = second
+            .iter()
+            .find(|e| e.type_ == EV_ABS && e.code == ABS_MT_TRACKING_ID)
+            .unwrap()
+            .value;
+        assert_eq!(tid_65500, 65500);
+
+        let third = mux.process_virtual_command(&UinputCommand::Down {
+            slot: 2,
+            x: 500,
+            y: 600,
+        });
+        let wrapped_tid = third
+            .iter()
+            .find(|e| e.type_ == EV_ABS && e.code == ABS_MT_TRACKING_ID)
+            .unwrap()
+            .value;
+        assert_ne!(wrapped_tid, active_tid, "must not reuse active tracking ID");
+        assert_eq!(wrapped_tid, 2);
+    }
+
+    #[test]
+    fn test_batch_commands_and_quit_detection() {
+        let batch_quit = parse_command_line("B R;Q").unwrap().unwrap();
+        assert!(command_contains_quit(&batch_quit));
+        assert!(command_contains_quit(&UinputCommand::Quit));
+
+        let batch_ops = parse_command_line("B D:0:100:200;M:0:150:250;U:0;R")
+            .unwrap()
+            .unwrap();
+        assert!(!command_contains_quit(&batch_ops));
+        let mut mux = SlotMultiplexer::new(1000, 2000);
+        let out = mux.process_virtual_command(&batch_ops);
+        assert!(out
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_X && e.value == 150));
+        assert!(out
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_TRACKING_ID && e.value == -1));
+        assert_eq!(mux.active_count(), 0);
+    }
+
+    #[test]
+    fn test_coord_clamping_and_min_max_99_boundary() {
+        let mut mux = SlotMultiplexer::new(99, 99);
+        let neg = mux.process_virtual_command(&UinputCommand::Down {
+            slot: 0,
+            x: -50,
+            y: -1,
+        });
+        assert!(neg
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_X && e.value == 0));
+        assert!(neg
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_Y && e.value == 0));
+
+        let over = mux.process_virtual_command(&UinputCommand::Move {
+            slot: 0,
+            x: 100,
+            y: 5000,
+        });
+        assert!(over
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_X && e.value == 99));
+        assert!(over
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_Y && e.value == 99));
+    }
+
+    #[test]
+    fn test_normalize_cloned_abs_axes_expands_small_slot_panels_and_adds_required_axes() {
+        let small_panel = vec![
+            (ABS_MT_SLOT, default_abs_info(0, 4)),
+            (ABS_MT_POSITION_X, default_abs_info(0, 1079)),
+        ];
+        let normalized = normalize_cloned_abs_axes(&small_panel, 1079, 2399);
+        let slot_axis = normalized.iter().find(|(c, _)| *c == ABS_MT_SLOT).unwrap().1;
+        assert_eq!(slot_axis.minimum, 0);
+        assert_eq!(slot_axis.maximum, (MAX_SLOTS - 1) as i32);
+        assert!(normalized.iter().any(|(c, _)| *c == ABS_MT_POSITION_X));
+        assert!(normalized.iter().any(|(c, _)| *c == ABS_MT_POSITION_Y));
+        assert!(normalized.iter().any(|(c, _)| *c == ABS_MT_TRACKING_ID));
+        assert!(normalized.iter().any(|(c, _)| *c == ABS_MT_TOUCH_MAJOR));
+    }
+
+    #[test]
+    fn test_stdin_line_framer_discards_oversized_line_tail_until_newline() {
+        let mut framer = StdinLineFramer::new(16);
+        let mut lines = Vec::new();
+
+        // Feed an oversized line split across two chunks whose tail looks like a valid command.
+        framer.push_bytes(b"XXXXXXXXXXXXXXXXXXXX", &mut lines);
+        assert!(lines.is_empty());
+        assert!(framer.discarding_until_newline);
+
+        framer.push_bytes(b"D 0 100 200\nU 0\n", &mut lines);
+        assert!(!framer.discarding_until_newline);
+        assert_eq!(lines, vec![b"U 0".to_vec()]);
+
+        // Also reject a single chunk containing an oversized line with embedded newline.
+        lines.clear();
+        framer.push_bytes(b"01234567890123456789\nR\n", &mut lines);
+        assert_eq!(lines, vec![b"R".to_vec()]);
+    }
+
+    #[test]
+    fn test_post_syn_dropped_x_only_replays_cached_y() {
+        let mut mux = SlotMultiplexer::new(10799, 23999);
+        let _ = mux.process_physical_frame(&[
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_SLOT,
+                value: 0,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_TRACKING_ID,
+                value: 5,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_X,
+                value: 1000,
+            },
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_Y,
+                value: 7777,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+        ]);
+        let _ = mux.process_physical_frame(&[RawEvent {
+            type_: EV_SYN,
+            code: SYN_DROPPED,
+            value: 0,
+        }]);
+        assert_eq!(mux.active_count(), 0);
+
+        let x_only = mux.process_physical_frame(&[
+            RawEvent {
+                type_: EV_ABS,
+                code: ABS_MT_POSITION_X,
+                value: 1050,
+            },
+            RawEvent {
+                type_: EV_SYN,
+                code: SYN_REPORT,
+                value: 0,
+            },
+        ]);
+        assert_eq!(mux.active_count(), 1);
+        assert!(x_only
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_Y && e.value == 7777));
+        assert!(x_only
+            .iter()
+            .any(|e| e.type_ == EV_ABS && e.code == ABS_MT_POSITION_X && e.value == 1050));
     }
 }

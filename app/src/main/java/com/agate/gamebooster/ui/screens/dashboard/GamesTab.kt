@@ -15,11 +15,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,6 +31,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalTextStyle
@@ -49,6 +53,10 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,9 +76,11 @@ internal fun GamesTab(
     selectedPackageName: String?,
     onSelectGame: (String) -> Unit,
     isRootGranted: Boolean?,
+    onRetryRoot: () -> Unit,
     socTempC: Int?,
     batTempC: Int?,
     autoGameDetection: Boolean,
+    isLaunching: Boolean,
     onToggleAutoDetection: (Boolean) -> Unit,
     onAddGameClick: () -> Unit,
     onMenuClick: (AppEntry) -> Unit,
@@ -83,20 +93,23 @@ internal fun GamesTab(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(36.dp),
+                .heightIn(min = 40.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.weight(1f, fill = false)
             ) {
                 Text(
                     text = "Game Space",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.2).sp,
-                    color = colorScheme.onSurface
+                    color = colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "·",
@@ -112,18 +125,23 @@ internal fun GamesTab(
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Medium,
                     color = colorScheme.onSurfaceVariant,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1
                 )
             }
 
             Row(
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
-                    .clickable {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleAutoDetection(!autoGameDetection)
-                    }
-                    .padding(start = 6.dp, end = 0.dp, top = 4.dp, bottom = 4.dp),
+                    .toggleable(
+                        value = autoGameDetection,
+                        role = Role.Switch,
+                        onValueChange = { next ->
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onToggleAutoDetection(next)
+                        }
+                    )
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -135,11 +153,7 @@ internal fun GamesTab(
                 )
                 Switch(
                     checked = autoGameDetection,
-                    onCheckedChange = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleAutoDetection(it)
-                    },
-                    modifier = Modifier.height(24.dp),
+                    onCheckedChange = null,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = colorScheme.onPrimary,
                         checkedTrackColor = colorScheme.primary,
@@ -150,7 +164,7 @@ internal fun GamesTab(
             }
         }
 
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
         BoxWithConstraints(
             modifier = Modifier
@@ -172,6 +186,7 @@ internal fun GamesTab(
                             app = app,
                             cardWidth = cardWidth,
                             isSelected = app.packageName == activePackage,
+                            isLaunching = isLaunching,
                             onSelect = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onSelectGame(app.packageName)
@@ -211,6 +226,7 @@ internal fun GamesTab(
 
         DeviceStatusStrip(
             isRootGranted = isRootGranted,
+            onRetryRoot = onRetryRoot,
             socTempC = socTempC,
             batTempC = batTempC
         )
@@ -237,6 +253,7 @@ private fun GameProfileSliderCard(
     app: AppEntry,
     cardWidth: Dp,
     isSelected: Boolean,
+    isLaunching: Boolean,
     onSelect: () -> Unit,
     onCustomizeClick: () -> Unit,
     onPlayClick: () -> Unit
@@ -252,7 +269,8 @@ private fun GameProfileSliderCard(
         onClick = onSelect,
         modifier = Modifier
             .width(cardWidth)
-            .fillMaxHeight(),
+            .fillMaxHeight()
+            .semantics { selected = isSelected },
         shape = RoundedCornerShape(16.dp),
         color = colorScheme.surfaceContainer,
         border = BorderStroke(
@@ -261,7 +279,7 @@ private fun GameProfileSliderCard(
         )
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -271,23 +289,24 @@ private fun GameProfileSliderCard(
                     ),
                 contentAlignment = Alignment.Center
             ) {
+                val iconSize = (maxHeight - 16.dp).coerceIn(32.dp, 64.dp)
+                val iconCorner = (iconSize / 4f).coerceIn(8.dp, 16.dp)
                 AppIconView(
-                    drawable = app.icon,
                     packageName = app.packageName,
                     modifier = Modifier
-                        .size(64.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .size(iconSize)
+                        .clip(RoundedCornerShape(iconCorner))
                         .border(
                             1.dp,
                             colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            RoundedCornerShape(16.dp)
+                            RoundedCornerShape(iconCorner)
                         )
                 )
                 if (isSelected) {
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
-                            .padding(top = 12.dp, end = 12.dp),
+                            .padding(top = 10.dp, end = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
@@ -359,6 +378,7 @@ private fun GameProfileSliderCard(
                 ) {
                     Button(
                         onClick = onPlayClick,
+                        enabled = !isLaunching,
                         modifier = Modifier
                             .weight(1f)
                             .height(48.dp),
@@ -369,17 +389,32 @@ private fun GameProfileSliderCard(
                         ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Play",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        if (isLaunching) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = if (isSelected) colorScheme.onPrimary else colorScheme.onSecondaryContainer
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Starting...",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PlayArrow,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Play",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                     Surface(
                         onClick = onCustomizeClick,
@@ -432,7 +467,7 @@ private fun AddGameSliderCard(
                     )
                 )
             }
-            .clickable(onClick = onClick),
+            .clickable(role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -473,6 +508,7 @@ private fun AddGameSliderCard(
 @Composable
 private fun DeviceStatusStrip(
     isRootGranted: Boolean?,
+    onRetryRoot: () -> Unit,
     socTempC: Int?,
     batTempC: Int?
 ) {
@@ -492,7 +528,21 @@ private fun DeviceStatusStrip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .then(
+                        if (isRootGranted == false) {
+                            Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.Button, onClick = onRetryRoot)
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Root status: No Root. Tap to retry root check."
+                                }
+                        } else {
+                            Modifier.semantics(mergeDescendants = true) {}
+                        }
+                    ),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -520,12 +570,14 @@ private fun DeviceStatusStrip(
                     Text(
                         text = when (isRootGranted) {
                             true -> "OK"
-                            false -> "No Root"
+                            false -> "No Root · Retry"
                             null -> "Checking"
                         },
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = colorScheme.onSurface
+                        color = if (isRootGranted == false) colorScheme.error else colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -538,7 +590,9 @@ private fun DeviceStatusStrip(
             )
 
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {},
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -564,7 +618,9 @@ private fun DeviceStatusStrip(
             )
 
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {},
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -592,7 +648,8 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
 
     Surface(
         modifier = Modifier
-            .width(420.dp)
+            .fillMaxWidth(0.92f)
+            .widthIn(max = 420.dp)
             .padding(8.dp),
         shape = RoundedCornerShape(20.dp),
         color = colorScheme.surfaceContainer,
@@ -633,7 +690,7 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
                     containerColor = colorScheme.primary,
                     contentColor = colorScheme.onPrimary
                 ),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp)
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Add,

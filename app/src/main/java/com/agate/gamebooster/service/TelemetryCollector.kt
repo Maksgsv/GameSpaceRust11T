@@ -35,6 +35,18 @@ class TelemetryCollector(
         customSampler = sampleOverride
     }
 
+    internal data class LatencyParseResult(
+        val fps: Int,
+        val markUnsupported: Boolean
+    )
+
+    internal data class FrameDumpResult(
+        val fps: Int,
+        val nextLastFrameCount: Long,
+        val nextLastSampleTimeMs: Long,
+        val nextCurrentFps: Int
+    )
+
     companion object {
         private const val TAG = "TelemetryCollector"
         private val LAYER_META_MARKERS = arrayOf(" parentId=", " relativeParentId=", " z=")
@@ -42,15 +54,23 @@ class TelemetryCollector(
         private val WHITESPACE_REGEX = Regex("\\s+")
         private val POSIX_ERE_META_REGEX = Regex("""([.^$*+?()\[\]{}|\\])""")
 
+        internal fun escapePosixEre(literal: String): String {
+            return POSIX_ERE_META_REGEX.replace(literal) { "\\${it.value}" }
+        }
+
         internal fun buildPosixEreSurfacePattern(pkg: String?): String {
             val trimmed = pkg?.trim()
             if (trimmed.isNullOrEmpty()) return "SurfaceView"
-            val escaped = POSIX_ERE_META_REGEX.replace(trimmed) { "\\${it.value}" }
-            return "($escaped|SurfaceView)"
+            return "(${escapePosixEre(trimmed)}|SurfaceView)"
         }
 
-        @Volatile
-        private var directJniBlockedBySelinux: Boolean = false
+        internal fun buildScopedFrameDumpPattern(cachedLayerName: String?, pkg: String?): String {
+            val layer = cachedLayerName?.trim()
+            if (!layer.isNullOrEmpty()) {
+                return escapePosixEre(layer)
+            }
+            return buildPosixEreSurfacePattern(pkg)
+        }
 
         internal fun unwrapLayerName(raw: String): String {
             val trimmed = raw.trim()
@@ -84,6 +104,105 @@ class TelemetryCollector(
 
         internal fun sanitizeFiniteDouble(value: Double, fallback: Double = 0.0): Double {
             return if (value.isFinite()) value else fallback
+        }
+
+        internal fun resolveThrottlingDisabled(
+            statusJson: JSONObject?,
+            sessionThermalBypassApplied: Boolean,
+            isThermalBypassTripped: Boolean
+        ): Boolean {
+            val bypassActive = statusJson?.optBoolean("thermalBypassActive", false)
+                ?: sessionThermalBypassApplied
+            return bypassActive && !isThermalBypassTripped
+        }
+
+        /**
+         * Parses `dumpsys SurfaceFlinger --latency <layer>` rows. Marks BLAST layers that return
+         * empty or all-zero (`latestTs == 0L`) rows as unsupported so polling backs off.
+         */
+        internal fun parseLatencyOutput(lines: List<String>, nowNs: Long): LatencyParseResult {
+            if (lines.size <= 2) {
+                return LatencyParseResult(fps = 0, markUnsupported = true)
+            }
+            val windowStart = nowNs - 1_000_000_000L
+            var countInWindow = 0
+            var latestTs = 0L
+            for (i in 1 until lines.size) {
+                val trimmed = lines[i].trim()
+                if (trimmed.isEmpty()) continue
+                val parts = trimmed.split(WHITESPACE_REGEX)
+                val actualNs = parts.getOrNull(1)?.toLongOrNull() ?: continue
+                if (actualNs <= 0L || actualNs >= Long.MAX_VALUE) continue
+                if (actualNs > latestTs) latestTs = actualNs
+                if (actualNs in windowStart..nowNs) {
+                    countInWindow++
+                }
+            }
+            if (latestTs == 0L) {
+                return LatencyParseResult(fps = 0, markUnsupported = true)
+            }
+            if ((nowNs - latestTs) <= 1_200_000_000L && countInWindow > 0) {
+                return LatencyParseResult(fps = countInWindow.coerceIn(1, 144), markUnsupported = false)
+            }
+            return LatencyParseResult(fps = 0, markUnsupported = false)
+        }
+
+        /**
+         * Computes FPS from SurfaceFlinger `frame=<n>` deltas while retaining [previousFps]
+         * when `dtMs < 400ms` instead of flashing `0`.
+         */
+        internal fun computeFrameDumpFps(
+            currentMaxFrame: Long,
+            nowMs: Long,
+            lastFrameCount: Long,
+            lastSampleTimeMs: Long,
+            previousFps: Int
+        ): FrameDumpResult {
+            if (currentMaxFrame > 0L && lastFrameCount > 0L && currentMaxFrame >= lastFrameCount) {
+                val dtMs = nowMs - lastSampleTimeMs
+                val dFrames = currentMaxFrame - lastFrameCount
+                return when {
+                    dtMs in 400L..4000L -> {
+                        val calculated = ((dFrames * 1000f) / dtMs).roundToInt().coerceIn(0, 144)
+                        FrameDumpResult(
+                            fps = calculated,
+                            nextLastFrameCount = currentMaxFrame,
+                            nextLastSampleTimeMs = nowMs,
+                            nextCurrentFps = calculated
+                        )
+                    }
+                    dtMs > 4000L -> {
+                        FrameDumpResult(
+                            fps = 0,
+                            nextLastFrameCount = currentMaxFrame,
+                            nextLastSampleTimeMs = nowMs,
+                            nextCurrentFps = 0
+                        )
+                    }
+                    else -> {
+                        FrameDumpResult(
+                            fps = previousFps,
+                            nextLastFrameCount = lastFrameCount,
+                            nextLastSampleTimeMs = lastSampleTimeMs,
+                            nextCurrentFps = previousFps
+                        )
+                    }
+                }
+            }
+            if (currentMaxFrame > 0L) {
+                return FrameDumpResult(
+                    fps = 0,
+                    nextLastFrameCount = currentMaxFrame,
+                    nextLastSampleTimeMs = nowMs,
+                    nextCurrentFps = 0
+                )
+            }
+            return FrameDumpResult(
+                fps = 0,
+                nextLastFrameCount = lastFrameCount,
+                nextLastSampleTimeMs = lastSampleTimeMs,
+                nextCurrentFps = 0
+            )
         }
     }
 
@@ -138,16 +257,15 @@ class TelemetryCollector(
     private fun readSysfsDirect(path: String): String {
         return try {
             File(path).bufferedReader().use { it.readLine()?.trim() ?: "" }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             ""
         }
     }
 
     private fun collectTelemetry(state: SamplingState): TelemetryData {
         val nativeBuf = state.nativeBuf
-        val jniOk = !directJniBlockedBySelinux &&
-            GameSpaceNative.isLoaded &&
-            GameSpaceNative.nativeReadTelemetry(nativeBuf)
+        val jniAttempted = GameSpaceNative.canUseDirectJni()
+        val jniOk = jniAttempted && GameSpaceNative.nativeReadTelemetry(nativeBuf)
 
         val cpuLittleJni = if (jniOk) nativeBuf[0].toInt() else -1
         val cpuBigJni = if (jniOk) nativeBuf[1].toInt() else -1
@@ -166,8 +284,12 @@ class TelemetryCollector(
             chargeStopJni < 0
         val needsCliFallback = coreSelinuxDenied || gpuMhzJni < 0
 
-        if (coreSelinuxDenied && GameSpaceNative.isLoaded) {
-            directJniBlockedBySelinux = true
+        if (jniAttempted) {
+            if (coreSelinuxDenied) {
+                GameSpaceNative.recordDirectJniFailure()
+            } else {
+                GameSpaceNative.recordDirectJniSuccess()
+            }
         }
 
         val statusJson: JSONObject? = if (needsCliFallback) {
@@ -228,8 +350,11 @@ class TelemetryCollector(
             0 -> false
             else -> statusJson?.optBoolean("chargeStop", false) ?: false
         }
-        val isThrottlingDisabled = statusJson?.optBoolean("tuningActive", false)
-            ?: (GameDetectorService.activeGamePackage != null)
+        val isThrottlingDisabled = resolveThrottlingDisabled(
+            statusJson = statusJson,
+            sessionThermalBypassApplied = GameDetectorService.sessionThermalBypassApplied,
+            isThermalBypassTripped = GameDetectorService.isThermalBypassTripped
+        )
 
         val pkg = GameDetectorService.activeGamePackage
         val latencyFps = sampleFpsViaLatency(pkg, state)
@@ -279,6 +404,10 @@ class TelemetryCollector(
             }
             if (resolved != state.cachedLayerName || pkg != state.cachedLayerPkg) {
                 state.unsupportedLatencyLayer = null
+                if (resolved != state.cachedLayerName) {
+                    state.lastFrameCount = -1L
+                    state.lastSampleTimeMs = 0L
+                }
             }
             state.cachedLayerName = resolved
             state.cachedLayerPkg = pkg
@@ -296,30 +425,15 @@ class TelemetryCollector(
         val lines = RootManager.executeAndGetOutput(
             "dumpsys SurfaceFlinger --latency ${RootManager.quoteShellArg(layer)} 2>/dev/null"
         )
-        if (lines.size <= 2) {
+        val parsed = parseLatencyOutput(lines, System.nanoTime())
+        if (parsed.markUnsupported) {
             state.unsupportedLatencyLayer = layer
             return 0
         }
-        val nowNs = System.nanoTime()
-        val windowStart = nowNs - 1_000_000_000L
-        var countInWindow = 0
-        var latestTs = 0L
-        for (i in 1 until lines.size) {
-            val trimmed = lines[i].trim()
-            if (trimmed.isEmpty()) continue
-            val parts = trimmed.split(WHITESPACE_REGEX)
-            val actualNs = parts.getOrNull(1)?.toLongOrNull() ?: continue
-            if (actualNs <= 0L || actualNs >= Long.MAX_VALUE) continue
-            if (actualNs > latestTs) latestTs = actualNs
-            if (actualNs in windowStart..nowNs) {
-                countInWindow++
-            }
-        }
-        if (latestTs > 0L && (nowNs - latestTs) <= 1_200_000_000L && countInWindow > 0) {
+        if (parsed.fps > 0) {
             state.unsupportedLatencyLayer = null
-            return countInWindow.coerceIn(1, 144)
         }
-        return 0
+        return parsed.fps
     }
 
     private fun sampleFpsViaFrameDump(pkg: String?, state: SamplingState): Int {
@@ -328,35 +442,29 @@ class TelemetryCollector(
         if (tick % 2 != 0 && state.lastSampleTimeMs > 0L && (now - state.lastSampleTimeMs) <= 2500L) {
             return state.currentFps
         }
-        val sfPattern = buildPosixEreSurfacePattern(pkg)
+        val sfPattern = buildScopedFrameDumpPattern(state.cachedLayerName, pkg)
         val sfCmd = "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i ${RootManager.quoteShellArg(sfPattern)} | grep -oE 'frame=[0-9]+'"
-        val frameLines = RootManager.executeAndGetOutput(sfCmd)
+        var frameLines = RootManager.executeAndGetOutput(sfCmd)
+        if (frameLines.isEmpty() && !state.cachedLayerName.isNullOrEmpty() && !pkg.isNullOrEmpty()) {
+            // Fallback to package-scoped SurfaceView pattern only if the exact layer header changed.
+            val fallbackPattern = buildPosixEreSurfacePattern(pkg)
+            val fallbackCmd = "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i ${RootManager.quoteShellArg(fallbackPattern)} | grep -oE 'frame=[0-9]+'"
+            frameLines = RootManager.executeAndGetOutput(fallbackCmd)
+        }
         val currentMaxFrame = frameLines.mapNotNull { line ->
             FRAME_REGEX.find(line)?.groupValues?.get(1)?.toLongOrNull()
         }.maxOrNull() ?: -1L
 
-        var calculatedFps = 0
-        if (currentMaxFrame > 0L && state.lastFrameCount > 0L && currentMaxFrame >= state.lastFrameCount) {
-            val dtMs = now - state.lastSampleTimeMs
-            val dFrames = currentMaxFrame - state.lastFrameCount
-            if (dtMs in 400..4000) {
-                val rawFps = ((dFrames * 1000f) / dtMs).roundToInt()
-                calculatedFps = rawFps.coerceIn(0, 144)
-                state.currentFps = calculatedFps
-                state.lastFrameCount = currentMaxFrame
-                state.lastSampleTimeMs = now
-            } else if (dtMs > 4000L) {
-                state.lastFrameCount = currentMaxFrame
-                state.lastSampleTimeMs = now
-                state.currentFps = 0
-            }
-        } else if (currentMaxFrame > 0L) {
-            state.lastFrameCount = currentMaxFrame
-            state.lastSampleTimeMs = now
-            state.currentFps = 0
-        } else {
-            state.currentFps = 0
-        }
-        return calculatedFps
+        val result = computeFrameDumpFps(
+            currentMaxFrame = currentMaxFrame,
+            nowMs = now,
+            lastFrameCount = state.lastFrameCount,
+            lastSampleTimeMs = state.lastSampleTimeMs,
+            previousFps = state.currentFps
+        )
+        state.lastFrameCount = result.nextLastFrameCount
+        state.lastSampleTimeMs = result.nextLastSampleTimeMs
+        state.currentFps = result.nextCurrentFps
+        return result.fps
     }
 }

@@ -4,7 +4,7 @@ import android.content.Context
 
 class ThermalController {
 
-    fun restoreThermalDefaults(context: Context? = null) {
-        RustEngineBridge.execCliArgs("thermal", "off", context = context)
+    fun restoreThermalDefaults(context: Context? = null): Boolean {
+        return RustEngineBridge.execCliArgs("thermal", "off", context = context)
     }
 }

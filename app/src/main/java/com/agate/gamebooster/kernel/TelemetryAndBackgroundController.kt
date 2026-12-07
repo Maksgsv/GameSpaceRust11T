@@ -1,5 +1,7 @@
 package com.agate.gamebooster.kernel
 
+import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import com.agate.gamebooster.root.RootManager
 import java.io.File
@@ -8,9 +10,14 @@ class TelemetryAndBackgroundController {
 
     companion object {
         private const val TAG = "TelemetryController"
+        private const val BACKUP_PREF_NAME = "agate_telemetry_settings_backup"
+        private const val KEY_BACKUP_CAPTURED = "backup_captured"
+        private const val UNSET_SENTINEL = "__UNSET__"
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val inMemoryBackup = LinkedHashMap<String, String>()
+        private val backupLock = Any()
 
-        private val DIAGNOSTIC_OPT_OUT_KEYS = listOf(
+        internal val DIAGNOSTIC_OPT_OUT_KEYS = listOf(
             "global" to "usage_and_diagnostics_enabled",
             "global" to "checkin_usage_logging_enabled",
             "global" to "send_action_app_error",
@@ -27,6 +34,14 @@ class TelemetryAndBackgroundController {
             }
             return 0L
         }
+
+        internal fun buildRestoreSettingCommand(namespace: String, key: String, backedUpValue: String?): String {
+            return if (backedUpValue == null || backedUpValue == UNSET_SENTINEL || backedUpValue == "null" || backedUpValue.isBlank()) {
+                "settings delete $namespace $key 2>/dev/null"
+            } else {
+                "settings put $namespace $key ${RootManager.quoteShellArg(backedUpValue)} 2>/dev/null"
+            }
+        }
     }
 
     data class VerificationItem(
@@ -42,12 +57,81 @@ class TelemetryAndBackgroundController {
         val items: List<VerificationItem>
     )
 
-    fun disableAllTelemetry() {
+    private fun backupPrefs(context: Context?): SharedPreferences? {
+        val ctx = (context ?: KernelTuner.getAppContextOrNull())?.applicationContext ?: return null
+        return ctx.getSharedPreferences(BACKUP_PREF_NAME, Context.MODE_PRIVATE)
+    }
+
+    private fun backupKey(namespace: String, key: String): String = "${namespace}_${key}"
+
+    private fun captureBackupIfAbsent(context: Context?) {
+        synchronized(backupLock) {
+            val sp = backupPrefs(context)
+            val alreadyCaptured = try {
+                sp?.getBoolean(KEY_BACKUP_CAPTURED, false) ?: inMemoryBackup.isNotEmpty()
+            } catch (_: ClassCastException) {
+                false
+            }
+            if (alreadyCaptured) return
+
+            val captured = LinkedHashMap<String, String>()
+            for ((ns, key) in DIAGNOSTIC_OPT_OUT_KEYS) {
+                val cur = RootManager.readCommand("settings get $ns $key 2>/dev/null").trim()
+                val stored = if (cur.isEmpty() || cur == "null") UNSET_SENTINEL else cur
+                captured[backupKey(ns, key)] = stored
+            }
+            inMemoryBackup.clear()
+            inMemoryBackup.putAll(captured)
+            sp?.edit()?.apply {
+                for ((k, v) in captured) {
+                    putString(k, v)
+                }
+                putBoolean(KEY_BACKUP_CAPTURED, true)
+                apply()
+            }
+        }
+    }
+
+    private fun readBackup(context: Context?): Map<String, String> {
+        synchronized(backupLock) {
+            val sp = backupPrefs(context)
+            val hasSpBackup = try {
+                sp != null && sp.getBoolean(KEY_BACKUP_CAPTURED, false)
+            } catch (_: ClassCastException) {
+                false
+            }
+            if (sp != null && hasSpBackup) {
+                val map = LinkedHashMap<String, String>()
+                for ((ns, key) in DIAGNOSTIC_OPT_OUT_KEYS) {
+                    val bk = backupKey(ns, key)
+                    val value = try {
+                        sp.getString(bk, UNSET_SENTINEL)
+                    } catch (_: ClassCastException) {
+                        UNSET_SENTINEL
+                    } ?: UNSET_SENTINEL
+                    map[bk] = value
+                }
+                return map
+            }
+            return inMemoryBackup.toMap()
+        }
+    }
+
+    private fun clearBackup(context: Context?) {
+        synchronized(backupLock) {
+            inMemoryBackup.clear()
+            backupPrefs(context)?.edit()?.clear()?.apply()
+        }
+    }
+
+    fun disableAllTelemetry(context: Context? = null): Boolean {
+        if (!RootManager.isRootGranted()) return false
         Log.i(TAG, "Applying standard Android diagnostic opt-out settings")
-        val cmds = DIAGNOSTIC_OPT_OUT_KEYS.joinToString("\n") { (ns, key) ->
+        captureBackupIfAbsent(context)
+        val cmds = DIAGNOSTIC_OPT_OUT_KEYS.joinToString(" && ") { (ns, key) ->
             "settings put $ns $key 0 2>/dev/null"
         }
-        RootManager.execute(cmds)
+        return RootManager.execute(cmds)
     }
 
     fun runLiveVerification(): TelemetryVerificationReport {
@@ -79,12 +163,20 @@ class TelemetryAndBackgroundController {
         return TelemetryVerificationReport(items.size, totalBlocked, items)
     }
 
-    fun restoreTelemetry() {
-        Log.i(TAG, "Restoring default diagnostic settings")
+    fun restoreTelemetry(context: Context? = null): Boolean {
+        if (!RootManager.isRootGranted()) return false
+        Log.i(TAG, "Restoring prior diagnostic settings")
+        val backup = readBackup(context)
         val cmds = DIAGNOSTIC_OPT_OUT_KEYS.joinToString("\n") { (ns, key) ->
-            "settings delete $ns $key 2>/dev/null"
+            val prev = backup[backupKey(ns, key)]
+            "${buildRestoreSettingCommand(ns, key, prev)} || ALL_OK=1"
         }
-        RootManager.execute(cmds)
+        val script = "ALL_OK=0\n$cmds\n[ \"\$ALL_OK\" -eq 0 ]"
+        val ok = RootManager.execute(script)
+        if (ok) {
+            clearBackup(context)
+        }
+        return ok
     }
 
     data class CleanResult(
@@ -95,16 +187,31 @@ class TelemetryAndBackgroundController {
 
     fun clearBackgroundProcesses(): CleanResult {
         val initialFree = getAvailableRamMb()
+        val beforeCount = readRunningProcessCount()
         val cmds = """
             am kill-all 2>/dev/null
             [ -w /sys/block/zram0/compact ] && echo 1 > /sys/block/zram0/compact 2>/dev/null || true
         """.trimIndent()
         RootManager.execute(cmds)
 
+        val afterCount = readRunningProcessCount()
+        val stoppedCount = if (beforeCount > 0 && afterCount >= 0) {
+            maxOf(0, beforeCount - afterCount)
+        } else {
+            0
+        }
         val finalFree = getAvailableRamMb()
         val reclaimed = maxOf(0L, finalFree - initialFree)
-        Log.i(TAG, "Trimmed cached background processes, reclaimed $reclaimed MB (Free now: $finalFree MB)")
-        return CleanResult(reclaimed, 0, finalFree)
+        Log.i(
+            TAG,
+            "Trimmed cached background processes (stopped~$stoppedCount), reclaimed $reclaimed MB (Free now: $finalFree MB)"
+        )
+        return CleanResult(reclaimed, stoppedCount, finalFree)
+    }
+
+    private fun readRunningProcessCount(): Int {
+        val raw = RootManager.readCommand("ps -A -o PID= 2>/dev/null | wc -l")
+        return raw.trim().toIntOrNull() ?: -1
     }
 
     fun getAvailableRamMb(): Long {
@@ -119,15 +226,34 @@ class TelemetryAndBackgroundController {
         }
     }
 
-    fun repairLegacyTelemetryChanges(): List<String> {
+    private fun repairLegacyTelemetryInternal(context: Context? = null): Pair<Boolean, List<String>> {
+        if (!RootManager.isRootGranted()) return false to emptyList()
+        val backup = readBackup(context)
         val restoredActions = mutableListOf<String>()
-        val cmds = StringBuilder()
+        val cmds = StringBuilder("ALL_OK=0\n")
         for ((ns, key) in DIAGNOSTIC_OPT_OUT_KEYS) {
-            cmds.append("settings delete $ns $key 2>/dev/null\n")
-            restoredActions.add("Deleted $ns setting: $key (reverted to ROM default)")
+            val prev = backup[backupKey(ns, key)]
+            cmds.append(buildRestoreSettingCommand(ns, key, prev)).append(" || ALL_OK=1\n")
+            if (prev == null || prev == UNSET_SENTINEL || prev == "null" || prev.isBlank()) {
+                restoredActions.add("Deleted $ns setting: $key (reverted to ROM default)")
+            } else {
+                restoredActions.add("Restored $ns setting: $key=$prev")
+            }
         }
-        RootManager.execute(cmds.toString())
-        Log.i(TAG, "Restored diagnostic settings (${restoredActions.size} actions)")
-        return restoredActions
+        cmds.append("[ \"\$ALL_OK\" -eq 0 ]")
+        val ok = RootManager.execute(cmds.toString())
+        if (ok) {
+            clearBackup(context)
+        }
+        Log.i(TAG, "Restored diagnostic settings (${restoredActions.size} actions, ok=$ok)")
+        return ok to restoredActions
+    }
+
+    fun repairLegacyTelemetry(context: Context? = null): Boolean {
+        return repairLegacyTelemetryInternal(context).first
+    }
+
+    fun repairLegacyTelemetryChanges(context: Context? = null): List<String> {
+        return repairLegacyTelemetryInternal(context).second
     }
 }

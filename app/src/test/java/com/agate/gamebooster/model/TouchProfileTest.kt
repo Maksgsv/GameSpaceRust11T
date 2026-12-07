@@ -46,4 +46,11 @@ class TouchProfileTest {
         assertEquals(3, eff.edgeFilter)
         assertEquals("Custom · 5/1/1/5 · Edge 3", raw.summaryText())
     }
+
+    @Test
+    fun customModeNormalizesGameModeAndTelemetryDefaultsThrottlingDisabledFalse() {
+        assertEquals(0, TouchProfile(isCustom = true, gameMode = 0).effective().gameMode)
+        assertEquals(1, TouchProfile(isCustom = true, gameMode = 7).effective().gameMode)
+        assertFalse(TelemetryData().isThrottlingDisabled)
+    }
 }

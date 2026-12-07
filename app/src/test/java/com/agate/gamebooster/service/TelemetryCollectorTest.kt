@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -93,5 +94,128 @@ class TelemetryCollectorTest {
 
         val tricky = TelemetryCollector.buildPosixEreSurfacePattern("com.a\$b+c[0](x)")
         assertEquals("""(com\.a\${'$'}b\+c\[0\]\(x\)|SurfaceView)""", tricky)
+    }
+
+    @Test
+    fun scopedFrameDumpPatternPrefersExactEscapedLayerName() {
+        val layer = "SurfaceView[com.miHoYo.GenshinImpact/Activity]#0"
+        assertEquals(
+            """SurfaceView\[com\.miHoYo\.GenshinImpact/Activity\]#0""",
+            TelemetryCollector.buildScopedFrameDumpPattern(layer, "com.miHoYo.GenshinImpact")
+        )
+        assertEquals(
+            """(com\.miHoYo\.GenshinImpact|SurfaceView)""",
+            TelemetryCollector.buildScopedFrameDumpPattern(null, "com.miHoYo.GenshinImpact")
+        )
+    }
+
+    @Test
+    fun parseLatencyOutputMarksAllZeroBlastRowsUnsupportedAndCountsValidFrames() {
+        val nowNs = 10_000_000_000L
+        val emptyResult = TelemetryCollector.parseLatencyOutput(listOf("8333333"), nowNs)
+        assertEquals(0, emptyResult.fps)
+        assertTrue(emptyResult.markUnsupported)
+
+        // Android 12-14 BLAST layer emitting 128 lines of 0\t0\t0 must trigger backoff.
+        val allZeroRows = listOf("8333333") + List(128) { "0\t0\t0" }
+        val blastResult = TelemetryCollector.parseLatencyOutput(allZeroRows, nowNs)
+        assertEquals(0, blastResult.fps)
+        assertTrue(blastResult.markUnsupported)
+
+        // 60 frames inside the trailing 1-second window.
+        val validRows = listOf("16666666") + (1..60).map { i ->
+            val ts = nowNs - i * 16_000_000L
+            "${ts - 1_000_000L}\t$ts\t${ts + 1_000_000L}"
+        }
+        val validResult = TelemetryCollector.parseLatencyOutput(validRows, nowNs)
+        assertEquals(60, validResult.fps)
+        assertFalse(validResult.markUnsupported)
+
+        // Valid but idle/stale frame older than 1.2s does NOT mark layer unsupported.
+        val staleTs = nowNs - 2_000_000_000L
+        val staleRows = listOf("16666666", "$staleTs\t$staleTs\t$staleTs", "0\t0\t0")
+        val staleResult = TelemetryCollector.parseLatencyOutput(staleRows, nowNs)
+        assertEquals(0, staleResult.fps)
+        assertFalse(staleResult.markUnsupported)
+    }
+
+    @Test
+    fun computeFrameDumpFpsRetainsPreviousFpsUnder400MsAndClampsValidDelta() {
+        // dtMs < 400ms must retain previousFps instead of flashing 0.
+        val shortDt = TelemetryCollector.computeFrameDumpFps(
+            currentMaxFrame = 120L,
+            nowMs = 1_250L,
+            lastFrameCount = 100L,
+            lastSampleTimeMs = 1_000L,
+            previousFps = 90
+        )
+        assertEquals(90, shortDt.fps)
+        assertEquals(90, shortDt.nextCurrentFps)
+        assertEquals(100L, shortDt.nextLastFrameCount)
+        assertEquals(1_000L, shortDt.nextLastSampleTimeMs)
+
+        // Normal 1000ms delta with 60 frames -> 60 FPS.
+        val normalDt = TelemetryCollector.computeFrameDumpFps(
+            currentMaxFrame = 160L,
+            nowMs = 2_000L,
+            lastFrameCount = 100L,
+            lastSampleTimeMs = 1_000L,
+            previousFps = 90
+        )
+        assertEquals(60, normalDt.fps)
+        assertEquals(60, normalDt.nextCurrentFps)
+        assertEquals(160L, normalDt.nextLastFrameCount)
+
+        // Stale > 4000ms resets baseline and returns 0.
+        val staleDt = TelemetryCollector.computeFrameDumpFps(
+            currentMaxFrame = 500L,
+            nowMs = 8_000L,
+            lastFrameCount = 160L,
+            lastSampleTimeMs = 2_000L,
+            previousFps = 60
+        )
+        assertEquals(0, staleDt.fps)
+        assertEquals(500L, staleDt.nextLastFrameCount)
+    }
+
+    @Test
+    fun resolveThrottlingDisabledUsesThermalBypassActiveAndRespectsTripFlag() {
+        val tuningOnlyJson = JSONObject("""{"tuningActive":true,"thermalBypassActive":false}""")
+        assertFalse(
+            TelemetryCollector.resolveThrottlingDisabled(
+                statusJson = tuningOnlyJson,
+                sessionThermalBypassApplied = true,
+                isThermalBypassTripped = false
+            )
+        )
+        val bypassJson = JSONObject("""{"tuningActive":true,"thermalBypassActive":true}""")
+        assertTrue(
+            TelemetryCollector.resolveThrottlingDisabled(
+                statusJson = bypassJson,
+                sessionThermalBypassApplied = false,
+                isThermalBypassTripped = false
+            )
+        )
+        assertFalse(
+            TelemetryCollector.resolveThrottlingDisabled(
+                statusJson = bypassJson,
+                sessionThermalBypassApplied = true,
+                isThermalBypassTripped = true
+            )
+        )
+        assertTrue(
+            TelemetryCollector.resolveThrottlingDisabled(
+                statusJson = null,
+                sessionThermalBypassApplied = true,
+                isThermalBypassTripped = false
+            )
+        )
+        assertFalse(
+            TelemetryCollector.resolveThrottlingDisabled(
+                statusJson = null,
+                sessionThermalBypassApplied = true,
+                isThermalBypassTripped = true
+            )
+        )
     }
 }

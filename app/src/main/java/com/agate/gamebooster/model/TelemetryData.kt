@@ -1,5 +1,8 @@
 package com.agate.gamebooster.model
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class TelemetryData(
     val fps: Int = 0,
     val frameTimeMs: Float = 0f,
@@ -13,5 +16,5 @@ data class TelemetryData(
     val tempBattery: Float = 0f,
     val powerWatt: Float = 0f,
     val isBypassCharging: Boolean = false,
-    val isThrottlingDisabled: Boolean = true
+    val isThrottlingDisabled: Boolean = false
 )

@@ -1,6 +1,7 @@
 package com.agate.gamebooster.ui.components
 
 import android.content.Context
+import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
@@ -13,9 +14,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
@@ -25,8 +28,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.agate.gamebooster.ui.theme.AppIcons
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 
 internal fun clearAppIconBitmapCache() {
     AppIconBitmapCache.clear()
@@ -53,6 +59,9 @@ internal fun computeCappedIconDimensions(
 private object AppIconBitmapCache {
     private const val MAX_ICON_PX = 128
     private val cache = LruCache<String, ImageBitmap>(64)
+    private val inFlightLock = Any()
+    private val inFlight = HashMap<String, Deferred<ImageBitmap?>>()
+    private val iconLoadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun clear() {
         cache.evictAll()
@@ -63,25 +72,42 @@ private object AppIconBitmapCache {
     suspend fun loadOrGet(
         context: Context,
         packageName: String
-    ): ImageBitmap? = withContext(Dispatchers.IO) {
-        cache.get(packageName)?.let { return@withContext it }
-        try {
-            val drawable = context.applicationContext.packageManager.getApplicationIcon(packageName)
-            val bm = rasterizeCapped(drawable)?.asImageBitmap()
-            if (bm != null) {
-                cache.put(packageName, bm)
+    ): ImageBitmap? {
+        cache.get(packageName)?.let { return it }
+        val appCtx = context.applicationContext
+        val deferred = synchronized(inFlightLock) {
+            cache.get(packageName)?.let { return it }
+            inFlight.getOrPut(packageName) {
+                iconLoadScope.async {
+                    try {
+                        val drawable = appCtx.packageManager.getApplicationIcon(packageName)
+                        val bm = rasterizeCapped(drawable, appCtx.resources)?.asImageBitmap()
+                        if (bm != null) {
+                            cache.put(packageName, bm)
+                        }
+                        bm
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Exception) {
+                        null
+                    } catch (_: OutOfMemoryError) {
+                        null
+                    }
+                }.also { task ->
+                    task.invokeOnCompletion {
+                        synchronized(inFlightLock) {
+                            if (inFlight[packageName] === task) {
+                                inFlight.remove(packageName)
+                            }
+                        }
+                    }
+                }
             }
-            bm
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (_: Exception) {
-            null
-        } catch (_: OutOfMemoryError) {
-            null
         }
+        return deferred.await()
     }
 
-    fun rasterizeCapped(drawable: Drawable): Bitmap? {
+    fun rasterizeCapped(drawable: Drawable, resources: Resources? = null): Bitmap? {
         return try {
             if (drawable is BitmapDrawable) {
                 val src: Bitmap = drawable.bitmap ?: return null
@@ -94,20 +120,26 @@ private object AppIconBitmapCache {
                 }
                 return Bitmap.createScaledBitmap(src, w, h, true)
             }
+            // Clone via constantState when available so we never mutate bounds of a shared Drawable on a worker thread.
+            val isolated = try {
+                val state = drawable.constantState
+                when {
+                    state != null && resources != null -> state.newDrawable(resources).mutate()
+                    state != null -> state.newDrawable().mutate()
+                    else -> drawable.mutate()
+                }
+            } catch (_: Exception) {
+                drawable
+            }
             val (w, h) = computeCappedIconDimensions(
-                drawable.intrinsicWidth,
-                drawable.intrinsicHeight,
+                isolated.intrinsicWidth,
+                isolated.intrinsicHeight,
                 MAX_ICON_PX
             )
             val bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(bm)
-            val prevBounds = drawable.copyBounds()
-            try {
-                drawable.setBounds(0, 0, canvas.width, canvas.height)
-                drawable.draw(canvas)
-            } finally {
-                drawable.bounds = prevBounds
-            }
+            isolated.setBounds(0, 0, canvas.width, canvas.height)
+            isolated.draw(canvas)
             bm
         } catch (_: Exception) {
             null
@@ -119,31 +151,28 @@ private object AppIconBitmapCache {
 
 @Composable
 fun AppIconView(
-    drawable: Drawable?,
-    modifier: Modifier = Modifier,
-    packageName: String? = null
+    packageName: String?,
+    modifier: Modifier = Modifier
 ) {
-    val appContext = LocalContext.current.applicationContext
-    val initialBitmap = remember(packageName, drawable) {
-        if (drawable == null) packageName?.let { AppIconBitmapCache.getCached(it) } else null
-    }
-    val bitmap by produceState(initialValue = initialBitmap, key1 = packageName, key2 = drawable) {
-        val cached = if (drawable == null) packageName?.let { AppIconBitmapCache.getCached(it) } else null
-        value = cached
-        if (cached == null) {
-            value = when {
-                drawable != null -> withContext(Dispatchers.Default) {
-                    AppIconBitmapCache.rasterizeCapped(drawable)?.asImageBitmap()
-                }
-                packageName != null -> AppIconBitmapCache.loadOrGet(appContext, packageName)
-                else -> null
-            }
-        }
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
+    var bitmap by remember(packageName) {
+        mutableStateOf(packageName?.let { AppIconBitmapCache.getCached(it) })
     }
 
-    if (bitmap != null) {
+    LaunchedEffect(packageName, appContext) {
+        if (packageName == null) {
+            bitmap = null
+            return@LaunchedEffect
+        }
+        val cached = AppIconBitmapCache.getCached(packageName)
+        bitmap = cached ?: AppIconBitmapCache.loadOrGet(appContext, packageName)
+    }
+
+    val resolved = bitmap
+    if (resolved != null) {
         Image(
-            bitmap = bitmap!!,
+            bitmap = resolved,
             contentDescription = null,
             modifier = modifier,
             contentScale = ContentScale.Crop

@@ -1,10 +1,20 @@
 package com.agate.gamebooster.mapping
 
+import org.json.JSONException
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 
 class JsonProfileSerializationTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun roundTripsStoreWithProfilesAndNodes() {
@@ -42,7 +52,7 @@ class JsonProfileSerializationTest {
         )
 
         val json = JsonProfileManager.serializeStore(store)
-        val restored = JsonProfileManager.deserializeStore(json, "fallback")
+        val restored = JsonProfileManager.deserializeStore(json, "com.example.game")
 
         assertEquals("com.example.game", restored.packageName)
         assertEquals("p1", restored.activeProfileId)
@@ -56,10 +66,25 @@ class JsonProfileSerializationTest {
     }
 
     @Test
-    fun migratesLegacyV1StoreFormat() {
+    fun bindsFallbackPackageIgnoringCrossPackageJsonHijack() {
+        val hijackedJson = """
+            {
+              "packageName": "com.victim.othergame",
+              "activeProfileId": "p1",
+              "profiles": [{"id": "p1", "name": "Default", "nodes": []}]
+            }
+        """.trimIndent()
+        val restored = JsonProfileManager.deserializeStore(hijackedJson, "com.actual.game")
+        assertEquals("com.actual.game", restored.packageName)
+    }
+
+    @Test
+    fun migratesLegacyV1StoreFormatPreservingBaseDimensions() {
         val legacyJson = """
             {
               "packageName": "com.example.legacy",
+              "baseWidthPx": 1920,
+              "baseHeightPx": 1080,
               "nodes": [
                 {
                   "id": "old1",
@@ -72,11 +97,148 @@ class JsonProfileSerializationTest {
               ]
             }
         """.trimIndent()
-        val migrated = JsonProfileManager.deserializeStore(legacyJson, "fallback")
+        val migrated = JsonProfileManager.deserializeStore(legacyJson, "com.example.legacy")
         assertEquals("com.example.legacy", migrated.packageName)
         assertEquals(1, migrated.profiles.size)
+        assertEquals(1920, migrated.activeProfile().baseWidthPx)
+        assertEquals(1080, migrated.activeProfile().baseHeightPx)
         assertEquals(1, migrated.activeProfile().nodes.size)
         assertEquals("L1", migrated.activeProfile().nodes.first().label)
+    }
+
+    @Test
+    fun handlesExplicitJsonNullWithoutLiteralNullStrings() {
+        val nullFieldsJson = """
+            {
+              "packageName": null,
+              "activeProfileId": null,
+              "profiles": [{
+                "id": null,
+                "name": null,
+                "baseWidthPx": null,
+                "baseHeightPx": null,
+                "nodes": [{
+                  "id": null,
+                  "label": null,
+                  "mode": null,
+                  "triggerX": null,
+                  "triggerY": null,
+                  "triggerSizeDp": null,
+                  "triggerOpacity": null,
+                  "rapidFireIntervalMs": null,
+                  "swipeDurationMs": null,
+                  "macroScript": null,
+                  "targets": [{"id": null, "x": null, "y": null}]
+                }]
+              }]
+            }
+        """.trimIndent()
+        val parsed = JsonProfileManager.deserializeStore(nullFieldsJson, "com.example.nulls")
+        assertEquals("com.example.nulls", parsed.packageName)
+        val prof = parsed.activeProfile()
+        assertNotEquals("null", prof.id)
+        assertEquals("Profile 1", prof.name)
+        assertEquals(2400, prof.baseWidthPx)
+        assertEquals(1080, prof.baseHeightPx)
+        val node = prof.nodes.single()
+        assertEquals("n0", node.id)
+        assertEquals("K1", node.label)
+        assertEquals(ActionMode.TOUCH_REMAP, node.mode)
+        assertEquals(MappingNodeConfig.DEFAULT_MACRO_SCRIPT, node.macroScript)
+        assertEquals("t0", node.targets.single().id)
+    }
+
+    @Test
+    fun rejectsMalformedJsonAndFallsBackUnknownModeAndClampsRanges() {
+        try {
+            JsonProfileManager.deserializeStore("{broken json", "com.example.bad")
+            fail("Expected JSONException for malformed JSON")
+        } catch (_: JSONException) {
+        }
+
+        val outOfRangeNode = MappingNodeConfig(
+            id = "n1",
+            label = "K1",
+            mode = ActionMode.MULTIPLY,
+            triggerX = -2f,
+            triggerY = 5f,
+            triggerSizeDp = 5f,
+            triggerOpacity = 0.01f,
+            rapidFireIntervalMs = 1L,
+            swipeDurationMs = 999_999L
+        )
+        val store = GameMappingStore(
+            packageName = "com.example.clamp",
+            activeProfileId = "p1",
+            profiles = listOf(
+                NamedMappingProfile(
+                    id = "p1",
+                    name = "P1",
+                    baseWidthPx = 999_999,
+                    baseHeightPx = 10,
+                    nodes = listOf(outOfRangeNode)
+                )
+            )
+        )
+        val serialized = JsonProfileManager.serializeStore(store)
+        val restored = JsonProfileManager.deserializeStore(serialized, "com.example.clamp")
+        assertEquals(JsonProfileManager.MAX_BASE_DIM_PX, restored.activeProfile().baseWidthPx)
+        assertEquals(JsonProfileManager.MIN_BASE_DIM_PX, restored.activeProfile().baseHeightPx)
+        val n = restored.activeProfile().nodes.single()
+        assertEquals(0f, n.triggerX, 0.001f)
+        assertEquals(1f, n.triggerY, 0.001f)
+        assertEquals(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, n.triggerSizeDp, 0.001f)
+        assertEquals(MappingNodeConfig.MIN_TRIGGER_OPACITY, n.triggerOpacity, 0.001f)
+        assertEquals(MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS, n.rapidFireIntervalMs)
+        assertEquals(MappingNodeConfig.MAX_SWIPE_DURATION_MS, n.swipeDurationMs)
+
+        val unknownModeJson = """
+            {
+              "profiles": [{
+                "id": "p1",
+                "name": "P1",
+                "nodes": [{"id": "n1", "mode": "FUTURE_UNKNOWN_MODE"}]
+              }]
+            }
+        """.trimIndent()
+        val unknownParsed = JsonProfileManager.deserializeStore(unknownModeJson, "com.example.mode")
+        assertEquals(ActionMode.TOUCH_REMAP, unknownParsed.activeProfile().nodes.single().mode)
+    }
+
+    @Test
+    fun deduplicatesProfileNodeAndTargetIdsAndCapsCounts() {
+        val dupJson = """
+            {
+              "activeProfileId": "dupP",
+              "profiles": [
+                {
+                  "id": "dupP",
+                  "name": "First",
+                  "nodes": [
+                    {
+                      "id": "dupN",
+                      "targets": [
+                        {"id": "dupT", "x": 0.2, "y": 0.2},
+                        {"id": "dupT", "x": 0.4, "y": 0.4}
+                      ]
+                    },
+                    {"id": "dupN", "targets": []}
+                  ]
+                },
+                {"id": "dupP", "name": "Second", "nodes": []}
+              ]
+            }
+        """.trimIndent()
+        val parsed = JsonProfileManager.deserializeStore(dupJson, "com.example.dup")
+        assertEquals(2, parsed.profiles.map { it.id }.toSet().size)
+        assertEquals("dupP", parsed.activeProfileId)
+        val nodes = parsed.profiles.first().nodes
+        assertEquals(2, nodes.map { it.id }.toSet().size)
+        assertEquals(2, nodes.first().targets.map { it.id }.toSet().size)
+
+        val manyProfiles = (1..40).joinToString(",") { """{"id":"p$it","name":"P$it","nodes":[]}""" }
+        val capped = JsonProfileManager.deserializeStore("""{"profiles":[$manyProfiles]}""", "com.example.cap")
+        assertEquals(JsonProfileManager.MAX_PROFILES_PER_GAME, capped.profiles.size)
     }
 
     @Test
@@ -98,7 +260,7 @@ class JsonProfileSerializationTest {
         )
 
         val json = JsonProfileManager.serializeStore(store)
-        val restored = JsonProfileManager.deserializeStore(json, "fallback")
+        val restored = JsonProfileManager.deserializeStore(json, "com.example.corrupt")
         val node = restored.activeProfile().nodes.first()
         assertEquals(0.2f, node.triggerX, 0.001f)
         assertEquals(0.35f, node.triggerY, 0.001f)
@@ -125,7 +287,7 @@ class JsonProfileSerializationTest {
               }]
             }
         """.trimIndent()
-        val parsedNan = JsonProfileManager.deserializeStore(nanJson, "fallback")
+        val parsedNan = JsonProfileManager.deserializeStore(nanJson, "com.example.nan")
         val parsedNode = parsedNan.activeProfile().nodes.first()
         assertEquals(0.2f, parsedNode.triggerX, 0.001f)
         assertEquals(0.35f, parsedNode.triggerY, 0.001f)
@@ -136,13 +298,41 @@ class JsonProfileSerializationTest {
     }
 
     @Test
-    fun handlesEmptyProfilesAndBlankIdsSafely() {
+    fun handlesEmptyProfilesAndBlankIdsAndStaleActiveProfileSafely() {
         val emptyStore = GameMappingStore(
             packageName = "com.example.empty",
             activeProfileId = "missing",
             profiles = emptyList()
         )
         assertEquals("Profile 1", emptyStore.activeProfile().name)
+
+        // updateProfileNodesInStore must not drop nodes when profiles is empty or activeProfileId is stale.
+        val sampleNode = MappingNodeConfig(id = "x1", label = "K1")
+        val fromEmpty = JsonProfileManager.updateProfileNodesInStore(
+            current = emptyStore,
+            profileId = "customP",
+            nodes = listOf(sampleNode),
+            baseW = 2400,
+            baseH = 1080
+        )
+        assertEquals(1, fromEmpty.profiles.size)
+        assertEquals("customP", fromEmpty.activeProfileId)
+        assertEquals(listOf(sampleNode), fromEmpty.activeProfile().nodes)
+
+        val staleActive = GameMappingStore(
+            packageName = "com.example.stale",
+            activeProfileId = "deleted_active",
+            profiles = listOf(NamedMappingProfile(id = "p1", name = "First", nodes = emptyList()))
+        )
+        val updatedStale = JsonProfileManager.updateProfileNodesInStore(
+            current = staleActive,
+            profileId = "also_missing",
+            nodes = listOf(sampleNode),
+            baseW = 1920,
+            baseH = 1080
+        )
+        assertEquals("p1", updatedStale.activeProfileId)
+        assertEquals(listOf(sampleNode), updatedStale.profiles.single().nodes)
 
         val blankIdJson = """
             {
@@ -158,7 +348,7 @@ class JsonProfileSerializationTest {
               }]
             }
         """.trimIndent()
-        val parsed = JsonProfileManager.deserializeStore(blankIdJson, "fallback")
+        val parsed = JsonProfileManager.deserializeStore(blankIdJson, "com.example.blankid")
         val prof = parsed.activeProfile()
         assertTrue(prof.id.isNotBlank())
         assertEquals("Profile 1", prof.name)
@@ -222,5 +412,88 @@ class JsonProfileSerializationTest {
             activateProfile = false
         )
         assertEquals(listOf(nodeB), blankFallback.profiles.first { it.id == "pA" }.nodes)
+    }
+
+    @Test
+    fun fileIoMutatorsBackupCorruptFilesAndGuardBlankPackageAndLongNames() {
+        val dir = File(tempFolder.root, "touch_mappings")
+        assertFalse(dir.exists())
+        // hasSavedStore must NOT create the mappings directory.
+        assertFalse(JsonProfileManager.hasSavedStoreInDir(dir, "com.example.game"))
+        assertFalse(dir.exists())
+
+        // Blank package mutators must not write global.json.
+        assertFalse(JsonProfileManager.saveNodesToProfileStatusInDir(dir, "   ", "p1", emptyList(), 2400, 1080))
+        JsonProfileManager.createProfileInDir(dir, "", "Bad")
+        JsonProfileManager.renameProfileInDir(dir, " ", "p1", "Bad")
+        JsonProfileManager.selectActiveProfileInDir(dir, "", "p1")
+        JsonProfileManager.deleteProfileInDir(dir, "", "p1")
+        assertFalse(File(dir, "global.json").exists())
+
+        // Create profile with custom base dimensions, rename, select, save targeted profile, delete.
+        val pkg = "com.example.fps"
+        val created = JsonProfileManager.createProfileInDir(dir, pkg, "Portrait", baseWidthPx = 1080, baseHeightPx = 2400)
+        assertTrue(JsonProfileManager.hasSavedStoreInDir(dir, pkg))
+        assertEquals(2, created.profiles.size)
+        val defaultId = created.profiles[0].id
+        val portraitId = created.profiles[1].id
+        assertEquals(portraitId, created.activeProfileId)
+        assertEquals(1080, created.activeProfile().baseWidthPx)
+        assertEquals(2400, created.activeProfile().baseHeightPx)
+
+        val nodeA = MappingNodeConfig(id = "nA", label = "K1")
+        val savedOk = JsonProfileManager.saveNodesToProfileStatusInDir(dir, pkg, defaultId, listOf(nodeA), 2400, 1080)
+        assertTrue(savedOk)
+        val afterSave = JsonProfileManager.loadStoreFromDir(dir, pkg)
+        assertEquals(portraitId, afterSave.activeProfileId)
+        assertEquals(listOf(nodeA), afterSave.profiles.first { it.id == defaultId }.nodes)
+        assertTrue(afterSave.profiles.first { it.id == portraitId }.nodes.isEmpty())
+        assertTrue(dir.listFiles()?.none { it.name.endsWith(".tmp") } == true)
+
+        val renamed = JsonProfileManager.renameProfileInDir(dir, pkg, portraitId, "  Sniper  ")
+        assertEquals("Sniper", renamed.profiles.first { it.id == portraitId }.name)
+
+        val selected = JsonProfileManager.selectActiveProfileInDir(dir, pkg, defaultId)
+        assertEquals(defaultId, selected.activeProfileId)
+
+        val deleted = JsonProfileManager.deleteProfileInDir(dir, pkg, defaultId)
+        assertEquals(1, deleted.profiles.size)
+        assertEquals(portraitId, deleted.activeProfileId)
+
+        // Cannot delete the last remaining profile.
+        val stillOne = JsonProfileManager.deleteProfileInDir(dir, pkg, portraitId)
+        assertEquals(1, stillOne.profiles.size)
+
+        // Corrupt file is backed up to .corrupt.<ts> instead of silently wiped.
+        val file = JsonProfileManager.profileFileInDir(dir, pkg, createDir = false)
+        file.writeText("{not valid json!!!")
+        val recovered = JsonProfileManager.loadStoreFromDir(dir, pkg)
+        assertEquals(pkg, recovered.packageName)
+        assertEquals(1, recovered.profiles.size)
+        assertFalse(file.exists())
+        val backups = dir.listFiles { f -> f.name.startsWith("${file.name}.corrupt.") }
+        assertTrue("Expected corrupt backup file", backups != null && backups.isNotEmpty())
+
+        // Oversized (> 2 MB) file is also backed up and rejected cleanly.
+        val bigPkg = "com.example.oversized"
+        val bigFile = JsonProfileManager.profileFileInDir(dir, bigPkg, createDir = true)
+        bigFile.writeBytes(ByteArray(JsonProfileManager.MAX_STORE_BYTES + 16) { ' '.code.toByte() })
+        val bigRecovered = JsonProfileManager.loadStoreFromDir(dir, bigPkg)
+        assertEquals(bigPkg, bigRecovered.packageName)
+        assertFalse(bigFile.exists())
+        val bigBackups = dir.listFiles { f -> f.name.startsWith("${bigFile.name}.corrupt.") }
+        assertTrue("Expected oversized corrupt backup", bigBackups != null && bigBackups.isNotEmpty())
+
+        // Filename sanitization blocks path traversal and hashes > NAME_MAX stems without collisions.
+        val traversalFile = JsonProfileManager.profileFileInDir(dir, "../../etc/passwd", createDir = true)
+        assertEquals(dir.canonicalFile, traversalFile.canonicalFile.parentFile)
+        assertFalse(traversalFile.name.contains(".."))
+
+        val prefix = "com.example." + "a".repeat(220)
+        val stem1 = JsonProfileManager.sanitizePackageFilename("${prefix}_one")
+        val stem2 = JsonProfileManager.sanitizePackageFilename("${prefix}_two")
+        assertTrue(stem1.length <= JsonProfileManager.MAX_FILENAME_STEM_LENGTH)
+        assertTrue(stem2.length <= JsonProfileManager.MAX_FILENAME_STEM_LENGTH)
+        assertNotEquals(stem1, stem2)
     }
 }

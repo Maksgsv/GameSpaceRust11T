@@ -1,7 +1,6 @@
 package com.agate.gamebooster.ui.screens.dashboard
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,10 +11,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -38,9 +41,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -49,11 +56,15 @@ import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.service.FloatingOverlayService
 import com.agate.gamebooster.ui.theme.AppIcons
 import com.agate.gamebooster.ui.theme.ColorPaletteMode
+import com.agate.gamebooster.ui.theme.M3StatusAmber
 import com.agate.gamebooster.ui.theme.ThemeManager
 import java.util.Locale
 
+private val SIDEBAR_EDGE_OPTIONS = listOf("left" to "Left Edge", "right" to "Right Edge")
+
 @Composable
 internal fun SettingsTab(
+    isRootGranted: Boolean?,
     isGlobalCpuLockEnabled: Boolean,
     onToggleGlobalCpuLock: (Boolean) -> Unit,
     isGlobalBypassEnabled: Boolean,
@@ -71,6 +82,7 @@ internal fun SettingsTab(
     onRepairLegacyTelemetry: () -> Unit,
     availableRamMb: Long,
     lastReclaimedMb: Long,
+    hasCleanedRam: Boolean,
     isCleaning: Boolean,
     onCleanBackgroundApps: () -> Unit,
     isAuditing: Boolean,
@@ -78,6 +90,45 @@ internal fun SettingsTab(
 ) {
     val context = LocalContext.current
     val colorScheme = MaterialTheme.colorScheme
+    val dynamicSupported = remember { ThemeManager.isDynamicColorSupported() }
+    val rootAvailable = isRootGranted != false
+    var showThermalBypassConfirm by remember { mutableStateOf(false) }
+
+    if (showThermalBypassConfirm) {
+        AlertDialog(
+            onDismissRequest = { showThermalBypassConfirm = false },
+            containerColor = colorScheme.surfaceContainerHigh,
+            title = {
+                Text(
+                    "Enable Thermal Throttling Bypass?",
+                    color = colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "Pauses userspace thermal daemons during active game sessions to sustain peak clocks. " +
+                        "This increases SoC and battery heat. Configure safe cutoffs in the Tuning tab — " +
+                        "the hardware watchdog still reverts tuning if cutoffs are exceeded.",
+                    color = colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showThermalBypassConfirm = false
+                    onToggleThermalBypass(true)
+                }) {
+                    Text("Enable Bypass", color = M3StatusAmber, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showThermalBypassConfirm = false }) {
+                    Text("Cancel", color = colorScheme.onSurfaceVariant)
+                }
+            }
+        )
+    }
 
     Row(
         modifier = Modifier
@@ -113,36 +164,57 @@ internal fun SettingsTab(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "System dynamic color or Material 3 preset theme",
+                        text = if (dynamicSupported) {
+                            "System dynamic color or Material 3 preset theme"
+                        } else {
+                            "Material 3 dark preset theme"
+                        },
                         color = colorScheme.onSurfaceVariant,
                         fontSize = 11.sp
                     )
                     Spacer(modifier = Modifier.height(8.dp))
 
-                    val modes = remember {
-                        listOf(
-                            ColorPaletteMode.SYSTEM to "System",
-                            ColorPaletteMode.EMERALD to "Emerald",
-                            ColorPaletteMode.CYAN to "Cyan",
-                            ColorPaletteMode.CRIMSON to "Crimson",
-                            ColorPaletteMode.AMETHYST to "Violet",
-                            ColorPaletteMode.AMBER to "Amber"
-                        )
+                    val modes = remember(dynamicSupported) {
+                        buildList {
+                            if (dynamicSupported) add(ColorPaletteMode.SYSTEM to "System")
+                            add(ColorPaletteMode.EMERALD to "Emerald")
+                            add(ColorPaletteMode.CYAN to "Cyan")
+                            add(ColorPaletteMode.CRIMSON to "Crimson")
+                            add(ColorPaletteMode.AMETHYST to "Violet")
+                            add(ColorPaletteMode.AMBER to "Amber")
+                        }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val activeMode = remember(ThemeManager.currentColorMode, dynamicSupported) {
+                        if (ThemeManager.currentColorMode == ColorPaletteMode.SYSTEM && !dynamicSupported) {
+                            ColorPaletteMode.EMERALD
+                        } else {
+                            ThemeManager.currentColorMode
+                        }
+                    }
+                    Column(
+                        modifier = Modifier.selectableGroup(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         modes.chunked(3).forEach { rowModes ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 rowModes.forEach { (mode, name) ->
-                                    val isSelected = ThemeManager.currentColorMode == mode
+                                    val isSelected = activeMode == mode
                                     Surface(
-                                        onClick = {
-                                            ThemeManager.setColorMode(context, mode)
-                                            FloatingOverlayService.refreshTheme()
-                                        },
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 38.dp)
+                                            .clip(MaterialTheme.shapes.small)
+                                            .selectable(
+                                                selected = isSelected,
+                                                role = Role.RadioButton,
+                                                onClick = {
+                                                    ThemeManager.setColorMode(context, mode)
+                                                    FloatingOverlayService.refreshTheme()
+                                                }
+                                            ),
                                         shape = MaterialTheme.shapes.small,
                                         color = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh,
                                         border = BorderStroke(
@@ -175,6 +247,9 @@ internal fun SettingsTab(
                                         }
                                     }
                                 }
+                                repeat(3 - rowModes.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -202,14 +277,23 @@ internal fun SettingsTab(
                         fontSize = 11.sp
                     )
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectableGroup(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        listOf("left" to "Left Edge", "right" to "Right Edge").forEach { (side, label) ->
+                        SIDEBAR_EDGE_OPTIONS.forEach { (side, label) ->
                             val isSelected = sidebarEdgeSide == side
                             Surface(
-                                onClick = { onSelectSidebarEdge(side) },
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 38.dp)
+                                    .clip(MaterialTheme.shapes.small)
+                                    .selectable(
+                                        selected = isSelected,
+                                        role = Role.RadioButton,
+                                        onClick = { onSelectSidebarEdge(side) }
+                                    ),
                                 shape = MaterialTheme.shapes.small,
                                 color = if (isSelected) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh,
                                 border = BorderStroke(
@@ -218,7 +302,7 @@ internal fun SettingsTab(
                                 )
                             ) {
                                 Box(
-                                    modifier = Modifier.padding(vertical = 7.dp),
+                                    modifier = Modifier.padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
@@ -235,7 +319,7 @@ internal fun SettingsTab(
                         onClick = onCustomizeSidebarShortcuts,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp),
+                            .height(42.dp),
                         shape = MaterialTheme.shapes.medium,
                         border = BorderStroke(1.dp, colorScheme.outline),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
@@ -266,11 +350,28 @@ internal fun SettingsTab(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = "Kernel & system bypasses",
+                text = "Kernel & system defaults",
                 color = colorScheme.onSurface,
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
+
+            if (isRootGranted == false) {
+                Surface(
+                    shape = MaterialTheme.shapes.medium,
+                    color = colorScheme.errorContainer.copy(alpha = 0.7f),
+                    border = BorderStroke(0.8.dp, colorScheme.error.copy(alpha = 0.65f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Root access unavailable — kernel bypasses, RAM cleaner, and OS diagnostic controls are disabled.",
+                        color = colorScheme.onErrorContainer,
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
 
             Surface(
                 shape = MaterialTheme.shapes.large,
@@ -279,37 +380,53 @@ internal fun SettingsTab(
             ) {
                 Column {
                     GroupedSettingRow(
-                        title = "Global 3.0GHz Clockspeed Lock",
-                        subtitle = "Lock Prime CPU core to static 3.0GHz peak clock",
+                        title = "Default 3.0GHz Clockspeed Lock",
+                        subtitle = "Fallback for games without a saved profile (locks Prime CPU core to 3.0GHz)",
                         isChecked = isGlobalCpuLockEnabled,
+                        enabled = rootAvailable,
                         onCheckedChange = onToggleGlobalCpuLock
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp, end = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
                     GroupedSettingRow(
-                        title = "Charge-Stop Thermal Protection",
-                        subtitle = "Stops charging to eliminate battery heat (runs on battery with floor)",
+                        title = "Default Charge-Stop Protection",
+                        subtitle = "Fallback for games without a saved profile (stops charging above battery floor)",
                         isChecked = isGlobalBypassEnabled,
+                        enabled = rootAvailable,
                         onCheckedChange = onToggleGlobalBypass
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp, end = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
                     GroupedSettingRow(
                         title = "Thermal Throttling Bypass",
-                        subtitle = "Temporarily pauses userspace thermal daemons during game sessions",
+                        subtitle = if (isThermalBypassEnabled) {
+                            "Caution: pauses thermal daemons during games (bounded by Tuning cutoffs)"
+                        } else {
+                            "Temporarily pauses userspace thermal daemons during game sessions"
+                        },
+                        subtitleColor = if (isThermalBypassEnabled && rootAvailable) M3StatusAmber else null,
                         isChecked = isThermalBypassEnabled,
-                        onCheckedChange = onToggleThermalBypass
+                        enabled = rootAvailable,
+                        onCheckedChange = { enable ->
+                            if (enable) {
+                                showThermalBypassConfirm = true
+                            } else {
+                                onToggleThermalBypass(false)
+                            }
+                        }
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp, end = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
                     GroupedSettingRow(
                         title = "In-Game Floating Sidebar",
                         subtitle = "Dual-panel sidebar with live FPS, hardware controls & tools",
                         isChecked = isGlobalHudEnabled,
+                        enabled = true,
                         onCheckedChange = onToggleGlobalHud
                     )
-                    HorizontalDivider(modifier = Modifier.padding(start = 16.dp, end = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
+                    HorizontalDivider(modifier = Modifier.padding(horizontal = 16.dp), color = colorScheme.outlineVariant, thickness = 0.5.dp)
                     GroupedSettingRow(
                         title = "Diagnostics Opt-Out",
                         subtitle = "Turns off non-essential OS usage & crash diagnostic reporting",
                         isChecked = isTelemetryShieldEnabled,
+                        enabled = isRootGranted == true,
                         onCheckedChange = onToggleTelemetryShield
                     )
                 }
@@ -320,6 +437,12 @@ internal fun SettingsTab(
                 color = colorScheme.surfaceContainer,
                 border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f))
             ) {
+                val ramLabel = if (availableRamMb > 0L) "${availableRamMb}MB" else "--"
+                val ramStatus = when {
+                    lastReclaimedMb > 0L -> "Reclaimed ${lastReclaimedMb}MB · Available $ramLabel"
+                    hasCleanedRam -> "Already optimal (0MB reclaimed) · Available $ramLabel"
+                    else -> "Available RAM: $ramLabel"
+                }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -335,22 +458,28 @@ internal fun SettingsTab(
                             color = colorScheme.onSurface
                         )
                         Text(
-                            text = if (lastReclaimedMb > 0) "Reclaimed ${lastReclaimedMb}MB · Available ${availableRamMb}MB" else "Available RAM: ${availableRamMb}MB",
+                            text = ramStatus,
                             fontSize = 11.sp,
                             color = colorScheme.primary
                         )
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
                     Button(
                         onClick = onCleanBackgroundApps,
-                        enabled = !isCleaning,
+                        enabled = !isCleaning && isRootGranted == true,
                         shape = MaterialTheme.shapes.medium,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colorScheme.primary,
                             contentColor = colorScheme.onPrimary
                         ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 40.dp)
                     ) {
-                        Text(if (isCleaning) "Cleaning..." else "Clean RAM", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            if (isCleaning) "Cleaning..." else "Clean RAM",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                 }
             }
@@ -390,7 +519,7 @@ internal fun SettingsTab(
             ) {
                 OutlinedButton(
                     onClick = onAuditTelemetry,
-                    enabled = !isAuditing,
+                    enabled = !isAuditing && isRootGranted == true,
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
@@ -413,6 +542,7 @@ internal fun SettingsTab(
 
                 OutlinedButton(
                     onClick = { showLegacyRepairDialog = true },
+                    enabled = isRootGranted == true,
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
@@ -442,6 +572,8 @@ private fun GroupedSettingRow(
     title: String,
     subtitle: String,
     isChecked: Boolean,
+    enabled: Boolean = true,
+    subtitleColor: Color? = null,
     onCheckedChange: (Boolean) -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
@@ -450,26 +582,35 @@ private fun GroupedSettingRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onCheckedChange(!isChecked)
-            }
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .heightIn(min = 52.dp)
+            .alpha(if (enabled) 1f else 0.52f)
+            .toggleable(
+                value = isChecked,
+                enabled = enabled,
+                role = Role.Switch,
+                onValueChange = { next ->
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onCheckedChange(next)
+                }
+            )
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(text = title, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = colorScheme.onSurface)
-            Text(text = subtitle, fontSize = 10.5.sp, color = colorScheme.onSurfaceVariant, lineHeight = 14.sp)
+            Text(
+                text = subtitle,
+                fontSize = 10.5.sp,
+                color = subtitleColor ?: colorScheme.onSurfaceVariant,
+                lineHeight = 14.sp
+            )
         }
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         Switch(
             checked = isChecked,
-            onCheckedChange = {
-                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                onCheckedChange(it)
-            },
-            modifier = Modifier.height(24.dp),
+            enabled = enabled,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = colorScheme.onPrimary,
                 checkedTrackColor = colorScheme.primary,

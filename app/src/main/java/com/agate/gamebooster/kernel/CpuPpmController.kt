@@ -4,18 +4,10 @@ import android.content.Context
 
 class CpuPpmController {
 
-    fun lockMaxFrequencies() {
-        RustEngineBridge.execCliArgs("uclamp", "extreme")
-        RustEngineBridge.execCliArgs("ppm", "extreme")
-    }
-
-    fun restoreDynamicScaling() {
-        RustEngineBridge.execCliArgs("uclamp", "balanced")
-        RustEngineBridge.execCliArgs("ppm", "balanced")
-    }
-
-    fun restoreDefaultGovernor(context: Context? = null) {
-        RustEngineBridge.execCliArgs("uclamp", "restore", context = context)
-        RustEngineBridge.execCliArgs("ppm", "restore", context = context)
+    fun restoreDefaultGovernor(context: Context? = null): Boolean {
+        // Attempt both restores unconditionally so a uclamp failure never skips PPM restoration.
+        val uclampOk = RustEngineBridge.execCliArgs("uclamp", "restore", context = context)
+        val ppmOk = RustEngineBridge.execCliArgs("ppm", "restore", context = context)
+        return uclampOk && ppmOk
     }
 }

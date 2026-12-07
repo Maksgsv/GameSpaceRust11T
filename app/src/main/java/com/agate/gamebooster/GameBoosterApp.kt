@@ -39,7 +39,7 @@ class GameBoosterApp : Application() {
                     }
                 }
             }
-            if (GameConfigManager.isAutoDetectEnabled(this@GameBoosterApp)) {
+            if (GameConfigManager.isAutoDetectEnabled(this@GameBoosterApp) && !GameDetectorService.isRunning) {
                 GameDetectorService.startMonitoring(this@GameBoosterApp)
             }
         }
@@ -59,11 +59,5 @@ class GameBoosterApp : Application() {
 
     companion object {
         const val TAG = "AgateBooster"
-        lateinit var instance: GameBoosterApp
-            private set
-    }
-
-    init {
-        instance = this
     }
 }

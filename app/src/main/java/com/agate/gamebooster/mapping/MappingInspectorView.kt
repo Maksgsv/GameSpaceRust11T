@@ -21,9 +21,54 @@ import android.widget.TextView
 import java.util.Locale
 import kotlin.math.roundToInt
 
+@SuppressLint("SetTextI18n")
 object MappingEditorUi {
 
+    private class MaxHeightScrollView(
+        context: Context,
+        private val maxHeightPx: Int
+    ) : ScrollView(context) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val cappedHeightSpec = if (maxHeightPx > 0) {
+                MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
+            } else {
+                heightMeasureSpec
+            }
+            super.onMeasure(widthMeasureSpec, cappedHeightSpec)
+        }
+    }
+
     private fun safeFinite(v: Float, fallback: Float): Float = if (v.isFinite()) v else fallback
+
+    internal fun sanitizeLoopCount(raw: String?): Int {
+        val parsed = raw?.trim()?.toIntOrNull() ?: return -1
+        return when {
+            parsed < -2 -> -2
+            parsed == 0 -> 1
+            parsed > MacroScriptParser.MAX_LOOP_COUNT -> MacroScriptParser.MAX_LOOP_COUNT
+            else -> parsed
+        }
+    }
+
+    internal fun clampCoordPx(value: Int, boundPx: Int): Int =
+        value.coerceIn(0, (boundPx - 1).coerceAtLeast(0))
+
+    internal fun offsetCoordPx(base: Int, delta: Int, boundPx: Int): Int =
+        (base.toLong() + delta.toLong())
+            .coerceIn(0L, (boundPx - 1).coerceAtLeast(0).toLong())
+            .toInt()
+
+    private fun EditText.setTextIfChanged(value: String) {
+        if (text?.toString() != value) {
+            setText(value)
+        }
+    }
+
+    private fun TextView.setLabelIfChanged(value: String) {
+        if (text?.toString() != value) {
+            text = value
+        }
+    }
 
     private fun dp(context: Context, value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
@@ -65,7 +110,8 @@ object MappingEditorUi {
         context: Context,
         initialValue: Int,
         hintText: String,
-        widthDp: Float = 46f
+        widthDp: Float = 46f,
+        allowSigned: Boolean = false
     ): EditText {
         return EditText(context).apply {
             setText(initialValue.toString())
@@ -74,7 +120,11 @@ object MappingEditorUi {
             setTextColor(Color.parseColor("#FFF0F7F3"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             typeface = Typeface.MONOSPACE
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            inputType = if (allowSigned) {
+                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+            } else {
+                InputType.TYPE_CLASS_NUMBER
+            }
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
             gravity = Gravity.CENTER
             isSingleLine = true
@@ -248,16 +298,21 @@ object MappingEditorUi {
         node: MappingNodeConfig,
         screenW: Int,
         screenH: Int,
+        profileW: Int = screenW,
+        profileH: Int = screenH,
         pickCoordPx: Pair<Int, Int>,
         liveMacroTextOverride: String?,
-        onMacroScriptEdited: (nodeId: String, nextScript: String) -> Unit,
-        onUpdateNode: (MappingNodeConfig) -> Unit,
+        onMacroScriptEdited: (nodeId: String, nextScript: String, parsed: ParsedMacroProgram) -> Unit,
+        onUpdateNode: (nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) -> Unit,
         onDeleteNode: (String) -> Unit,
         onDonePanel: () -> Unit,
         onPanelDragged: (leftMarginPx: Int, topMarginPx: Int) -> Unit,
-        onPickCoordUpdaterReady: (((Int, Int) -> Unit) -> Unit)? = null
+        onPickCoordUpdaterReady: (((Int, Int) -> Unit) -> Unit)? = null,
+        onNodeCoordsUpdaterReady: (((MappingNodeConfig) -> Unit) -> Unit)? = null
     ): View {
         val isMacro = node.mode == ActionMode.MULTI_TOUCH_MACRO
+        val safeProfileW = profileW.coerceAtLeast(1)
+        val safeProfileH = profileH.coerceAtLeast(1)
         val panelWidthDp = if (isMacro) 338f else 284f
         val panelWidthPx = dp(context, panelWidthDp).coerceAtMost((screenW - dp(context, 16f)).coerceAtLeast(dp(context, 220f)))
         val maxBodyHeightPx = (screenH - dp(context, 130f)).coerceAtLeast(dp(context, 210f))
@@ -280,8 +335,10 @@ object MappingEditorUi {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 0, 0, dp(context, 8f))
         }
+        val clampedPickX = clampCoordPx(pickCoordPx.first, safeProfileW)
+        val clampedPickY = clampCoordPx(pickCoordPx.second, safeProfileH)
         val titleText = if (isMacro) {
-            String.format(Locale.US, "%s · X:%d Y:%d", node.label, pickCoordPx.first, pickCoordPx.second)
+            String.format(Locale.US, "%s · X:%d Y:%d", node.label, clampedPickX, clampedPickY)
         } else {
             "${node.label} · ${node.mode.displayName}"
         }
@@ -319,72 +376,119 @@ object MappingEditorUi {
             setPadding(0, dp(context, 8f), 0, 0)
         }
 
+        val nodeId = node.id
+        fun formatTargetCoord(t: TargetPoint?): String {
+            val txPx = clampCoordPx((safeFinite(t?.x ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW)
+            val tyPx = clampCoordPx((safeFinite(t?.y ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH)
+            return String.format(Locale.US, "Target Coordinate: X:%d Y:%d", txPx, tyPx)
+        }
+
         when (node.mode) {
             ActionMode.TOUCH_REMAP -> {
-                val target = node.targets.firstOrNull()
-                val txPx = (safeFinite(target?.x ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt()
-                val tyPx = (safeFinite(target?.y ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt()
-                bodyLayout.addView(
-                    makeInfoLine(context, String.format(Locale.US, "Target Coordinate: X:%d Y:%d", txPx, tyPx))
-                )
-                bodyLayout.addView(buildTriggerSizingBlock(context, node, onUpdateNode))
+                val targetLine = makeInfoLine(context, formatTargetCoord(node.targets.firstOrNull()))
+                bodyLayout.addView(targetLine)
+                onNodeCoordsUpdaterReady?.invoke { live ->
+                    targetLine.setLabelIfChanged(formatTargetCoord(live.targets.firstOrNull()))
+                }
             }
 
             ActionMode.MULTIPLY -> {
+                val targetLine = makeInfoLine(context, formatTargetCoord(node.targets.firstOrNull()))
+                bodyLayout.addView(targetLine)
+                onNodeCoordsUpdaterReady?.invoke { live ->
+                    targetLine.setLabelIfChanged(formatTargetCoord(live.targets.firstOrNull()))
+                }
                 bodyLayout.addView(
                     buildTimingStepperRow(
                         context = context,
                         label = String.format(Locale.US, "Repeat Interval: %d ms", node.rapidFireIntervalMs),
                         stepMinus = {
-                            onUpdateNode(node.copy(rapidFireIntervalMs = (node.rapidFireIntervalMs - 20L).coerceIn(25L, 2000L)))
+                            onUpdateNode(nodeId) { cur ->
+                                cur.copy(
+                                    rapidFireIntervalMs = (cur.rapidFireIntervalMs - 20L).coerceIn(
+                                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
+                                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
+                                    )
+                                )
+                            }
                         },
                         stepPlus = {
-                            onUpdateNode(node.copy(rapidFireIntervalMs = (node.rapidFireIntervalMs + 20L).coerceIn(25L, 2000L)))
+                            onUpdateNode(nodeId) { cur ->
+                                cur.copy(
+                                    rapidFireIntervalMs = (cur.rapidFireIntervalMs + 20L).coerceIn(
+                                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
+                                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
+                                    )
+                                )
+                            }
                         },
                         presets = listOf(40L, 80L, 140L, 250L),
                         currentValue = node.rapidFireIntervalMs,
-                        onPreset = { ms -> onUpdateNode(node.copy(rapidFireIntervalMs = ms)) }
+                        onPreset = { ms ->
+                            onUpdateNode(nodeId) { cur -> cur.copy(rapidFireIntervalMs = ms) }
+                        }
                     )
                 )
             }
 
             ActionMode.SWIPE -> {
-                val start = node.targets.getOrNull(0)
-                val end = node.targets.getOrNull(1)
-                if (start != null && end != null) {
-                    bodyLayout.addView(
-                        makeInfoLine(
-                            context,
-                            String.format(
-                                Locale.US,
-                                "Path: (%d, %d) -> (%d, %d)",
-                                (safeFinite(start.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(),
-                                (safeFinite(start.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(),
-                                (safeFinite(end.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(),
-                                (safeFinite(end.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt()
-                            )
-                        )
+                fun formatSwipePath(n: MappingNodeConfig): String? {
+                    val start = n.targets.getOrNull(0) ?: return null
+                    val end = n.targets.getOrNull(1) ?: return null
+                    return String.format(
+                        Locale.US,
+                        "Path: (%d, %d) -> (%d, %d)",
+                        clampCoordPx((safeFinite(start.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW),
+                        clampCoordPx((safeFinite(start.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH),
+                        clampCoordPx((safeFinite(end.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW),
+                        clampCoordPx((safeFinite(end.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH)
                     )
+                }
+                val initialPath = formatSwipePath(node)
+                val pathLine = initialPath?.let { makeInfoLine(context, it) }
+                if (pathLine != null) {
+                    bodyLayout.addView(pathLine)
+                    onNodeCoordsUpdaterReady?.invoke { live ->
+                        formatSwipePath(live)?.let { pathLine.setLabelIfChanged(it) }
+                    }
                 }
                 bodyLayout.addView(
                     buildTimingStepperRow(
                         context = context,
                         label = String.format(Locale.US, "Swipe Duration: %d ms", node.swipeDurationMs),
                         stepMinus = {
-                            onUpdateNode(node.copy(swipeDurationMs = (node.swipeDurationMs - 30L).coerceIn(40L, 2500L)))
+                            onUpdateNode(nodeId) { cur ->
+                                cur.copy(
+                                    swipeDurationMs = (cur.swipeDurationMs - 30L).coerceIn(
+                                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
+                                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
+                                    )
+                                )
+                            }
                         },
                         stepPlus = {
-                            onUpdateNode(node.copy(swipeDurationMs = (node.swipeDurationMs + 30L).coerceIn(40L, 2500L)))
+                            onUpdateNode(nodeId) { cur ->
+                                cur.copy(
+                                    swipeDurationMs = (cur.swipeDurationMs + 30L).coerceIn(
+                                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
+                                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
+                                    )
+                                )
+                            }
                         },
                         presets = listOf(100L, 180L, 300L, 500L),
                         currentValue = node.swipeDurationMs,
-                        onPreset = { ms -> onUpdateNode(node.copy(swipeDurationMs = ms)) }
+                        onPreset = { ms ->
+                            onUpdateNode(nodeId) { cur -> cur.copy(swipeDurationMs = ms) }
+                        }
                     )
                 )
             }
 
             ActionMode.ORDER -> {
-                bodyLayout.addView(buildOrderTargetManager(context, node, screenW, screenH, onUpdateNode))
+                val (orderCol, updateOrderCoords) = buildOrderTargetManager(context, node, screenW, screenH, onUpdateNode)
+                bodyLayout.addView(orderCol)
+                onNodeCoordsUpdaterReady?.invoke(updateOrderCoords)
             }
 
             ActionMode.MULTI_TOUCH_MACRO -> {
@@ -392,16 +496,33 @@ object MappingEditorUi {
                 val (macroSection, updateMacroPickFields) = buildMacroTextEditorSection(
                     context = context,
                     initialScript = scriptText,
-                    pickCoordPx = pickCoordPx,
-                    onScriptChanged = { next -> onMacroScriptEdited(node.id, next) }
+                    profileW = safeProfileW,
+                    profileH = safeProfileH,
+                    pickCoordPx = clampedPickX to clampedPickY,
+                    onScriptChanged = { next, parsed -> onMacroScriptEdited(nodeId, next, parsed) }
                 )
                 bodyLayout.addView(macroSection)
                 onPickCoordUpdaterReady?.invoke { nextX, nextY ->
-                    headerLabel.text = String.format(Locale.US, "%s · X:%d Y:%d", node.label, nextX, nextY)
-                    updateMacroPickFields(nextX, nextY)
+                    val cx = clampCoordPx(nextX, safeProfileW)
+                    val cy = clampCoordPx(nextY, safeProfileH)
+                    headerLabel.setLabelIfChanged(String.format(Locale.US, "%s · X:%d Y:%d", node.label, cx, cy))
+                    updateMacroPickFields(cx, cy)
                 }
             }
         }
+
+        val sizingBlock = buildTriggerSizingBlock(context, node, onUpdateNode)
+        bodyLayout.addView(
+            sizingBlock,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                if (node.mode != ActionMode.TOUCH_REMAP) {
+                    topMargin = dp(context, 8f)
+                }
+            }
+        )
 
         val footerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -417,11 +538,16 @@ object MappingEditorUi {
                 strokeColor = Color.parseColor("#66FF8A80"),
                 horizontalPadDp = 10f,
                 verticalPadDp = 4f
-            ) { onDeleteNode(node.id) }
+            ) { onDeleteNode(nodeId) }
         )
         bodyLayout.addView(footerRow)
 
-        val scroll = ScrollView(context).apply {
+        val scrollMaxHeightPx = if (isMacro) {
+            maxBodyHeightPx.coerceAtMost(dp(context, 286f))
+        } else {
+            maxBodyHeightPx
+        }
+        val scroll = MaxHeightScrollView(context, scrollMaxHeightPx).apply {
             isVerticalScrollBarEnabled = true
             addView(bodyLayout)
         }
@@ -430,12 +556,7 @@ object MappingEditorUi {
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-
-                if (isMacro) {
-                    height = maxBodyHeightPx.coerceAtMost(dp(context, 286f))
-                }
-            }
+            )
         )
 
         var downRawX = 0f
@@ -468,6 +589,7 @@ object MappingEditorUi {
                     onPanelDragged(nextLeft, nextTop)
                     true
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> true
                 else -> false
             }
         }
@@ -489,11 +611,13 @@ object MappingEditorUi {
     private fun buildTriggerSizingBlock(
         context: Context,
         node: MappingNodeConfig,
-        onUpdateNode: (MappingNodeConfig) -> Unit
+        onUpdateNode: (nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) -> Unit
     ): LinearLayout {
-        val safeSizeDp = safeFinite(node.triggerSizeDp, 52f)
+        val nodeId = node.id
+        val safeSizeDp = safeFinite(node.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP)
             .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
-        val safeOpacity = safeFinite(node.triggerOpacity, 0.58f).coerceIn(0.20f, 1.0f)
+        val safeOpacity = safeFinite(node.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
+            .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -504,28 +628,30 @@ object MappingEditorUi {
                 Locale.US,
                 "Size %ddp · Alpha %d%%",
                 safeSizeDp.toInt(),
-                (safeOpacity * 100f).toInt()
+                (safeOpacity * 100f).roundToInt()
             )
             setTextColor(Color.parseColor("#FFE4F2EA"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         }
         row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(makePillButton(context, "S-", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-            onUpdateNode(
-                node.copy(
-                    triggerSizeDp = (safeSizeDp - 6f)
+            onUpdateNode(nodeId) { cur ->
+                val curSize = safeFinite(cur.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP)
+                cur.copy(
+                    triggerSizeDp = (curSize - 6f)
                         .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
                 )
-            )
+            }
         })
         row.addView(
             makePillButton(context, "S+", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-                onUpdateNode(
-                    node.copy(
-                        triggerSizeDp = (safeSizeDp + 6f)
+                onUpdateNode(nodeId) { cur ->
+                    val curSize = safeFinite(cur.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP)
+                    cur.copy(
+                        triggerSizeDp = (curSize + 6f)
                             .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
                     )
-                )
+                }
             },
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -533,11 +659,23 @@ object MappingEditorUi {
             ).apply { setMargins(dp(context, 4f), 0, dp(context, 6f), 0) }
         )
         row.addView(makePillButton(context, "A-", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-            onUpdateNode(node.copy(triggerOpacity = (safeOpacity - 0.15f).coerceIn(0.20f, 1.0f)))
+            onUpdateNode(nodeId) { cur ->
+                val curAlpha = safeFinite(cur.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
+                cur.copy(
+                    triggerOpacity = (curAlpha - 0.15f)
+                        .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
+                )
+            }
         })
         row.addView(
             makePillButton(context, "A+", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-                onUpdateNode(node.copy(triggerOpacity = (safeOpacity + 0.15f).coerceIn(0.20f, 1.0f)))
+                onUpdateNode(nodeId) { cur ->
+                    val curAlpha = safeFinite(cur.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
+                    cur.copy(
+                        triggerOpacity = (curAlpha + 0.15f)
+                            .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
+                    )
+                }
             },
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -607,8 +745,9 @@ object MappingEditorUi {
         node: MappingNodeConfig,
         screenW: Int,
         screenH: Int,
-        onUpdateNode: (MappingNodeConfig) -> Unit
-    ): LinearLayout {
+        onUpdateNode: (nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) -> Unit
+    ): Pair<LinearLayout, (MappingNodeConfig) -> Unit> {
+        val nodeId = node.id
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -623,8 +762,8 @@ object MappingEditorUi {
         row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         row.addView(
             makePillButton(context, "- Point", Color.parseColor("#FF291D1E"), Color.parseColor("#FFFFB4AB")) {
-                if (node.targets.size > 1) {
-                    onUpdateNode(node.copy(targets = node.targets.dropLast(1)))
+                onUpdateNode(nodeId) { cur ->
+                    if (cur.targets.size > 1) cur.copy(targets = cur.targets.dropLast(1)) else cur
                 }
             },
             LinearLayout.LayoutParams(
@@ -634,38 +773,52 @@ object MappingEditorUi {
         )
         row.addView(
             makePillButton(context, "+ Point", Color.parseColor("#FF1E3529"), Color.parseColor("#FF98F5C8")) {
-                if (node.targets.size < 8) {
-                    val last = node.targets.lastOrNull()
-                    val nx = (safeFinite(last?.x ?: node.triggerX, 0.5f) + 0.08f).coerceIn(0.08f, 0.92f)
-                    val ny = (safeFinite(last?.y ?: node.triggerY, 0.5f) + 0.06f).coerceIn(0.10f, 0.90f)
-                    onUpdateNode(node.copy(targets = node.targets + TargetPoint(x = nx, y = ny)))
+                onUpdateNode(nodeId) { cur ->
+                    if (cur.targets.size < 8) {
+                        val last = cur.targets.lastOrNull()
+                        val nx = (safeFinite(last?.x ?: cur.triggerX, 0.5f) + 0.08f).coerceIn(0.08f, 0.92f)
+                        val ny = (safeFinite(last?.y ?: cur.triggerY, 0.5f) + 0.06f).coerceIn(0.10f, 0.90f)
+                        cur.copy(targets = cur.targets + TargetPoint(x = nx, y = ny))
+                    } else {
+                        cur
+                    }
                 }
             }
         )
         col.addView(row)
 
+        fun formatStepLine(idx: Int, t: TargetPoint): String = String.format(
+            Locale.US,
+            "  #%d -> (%d, %d)",
+            idx + 1,
+            clampCoordPx((safeFinite(t.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW),
+            clampCoordPx((safeFinite(t.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH)
+        )
+
+        val stepLines = mutableListOf<TextView>()
         for ((idx, t) in node.targets.withIndex()) {
-            col.addView(
-                makeInfoLine(
-                    context,
-                    String.format(
-                        Locale.US,
-                        "  #%d -> (%d, %d)",
-                        idx + 1,
-                        (safeFinite(t.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(),
-                        (safeFinite(t.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt()
-                    )
-                )
-            )
+            val tv = makeInfoLine(context, formatStepLine(idx, t))
+            stepLines.add(tv)
+            col.addView(tv)
         }
-        return col
+
+        val updater: (MappingNodeConfig) -> Unit = { live ->
+            val count = minOf(stepLines.size, live.targets.size)
+            for (idx in 0 until count) {
+                stepLines[idx].setLabelIfChanged(formatStepLine(idx, live.targets[idx]))
+            }
+        }
+        return col to updater
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun buildMacroTextEditorSection(
         context: Context,
         initialScript: String,
+        profileW: Int,
+        profileH: Int,
         pickCoordPx: Pair<Int, Int>,
-        onScriptChanged: (String) -> Unit
+        onScriptChanged: (String, ParsedMacroProgram) -> Unit
     ): Pair<LinearLayout, (Int, Int) -> Unit> {
         val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
 
@@ -680,6 +833,8 @@ object MappingEditorUi {
             minLines = 4
             maxLines = 6
             isSingleLine = false
+            isVerticalScrollBarEnabled = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
@@ -689,13 +844,22 @@ object MappingEditorUi {
                 radiusDp = 12f,
                 context = context
             )
+            setOnTouchListener { v, event ->
+                if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
+                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                false
+            }
         }
 
         val statusBadge = TextView(context).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
             setPadding(0, dp(context, 3f), 0, dp(context, 5f))
         }
-        fun refreshValidationLabel(text: String) {
+        fun refreshValidationLabel(text: String): ParsedMacroProgram {
             val parsed = MacroScriptParser.parse(text)
             if (parsed.errors.isEmpty()) {
                 val opCount = parsed.pressOps.size + parsed.releaseOps.size
@@ -705,6 +869,7 @@ object MappingEditorUi {
                 statusBadge.text = parsed.errors.first()
                 statusBadge.setTextColor(Color.parseColor("#FFFFB4AB"))
             }
+            return parsed
         }
         refreshValidationLabel(initialScript)
 
@@ -713,8 +878,8 @@ object MappingEditorUi {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 val cur = s?.toString() ?: ""
-                refreshValidationLabel(cur)
-                onScriptChanged(cur)
+                val parsed = refreshValidationLabel(cur)
+                onScriptChanged(cur, parsed)
             }
         })
 
@@ -784,44 +949,44 @@ object MappingEditorUi {
             ).apply { bottomMargin = dp(context, 6f) }
         )
 
-        var defX = pickCoordPx.first
-        var defY = pickCoordPx.second
+        var defX = clampCoordPx(pickCoordPx.first, profileW)
+        var defY = clampCoordPx(pickCoordPx.second, profileH)
 
         val clickX = makeNumericInput(context, defX, "X")
         val clickY = makeNumericInput(context, defY, "Y")
         col.addView(
             buildCommandRow(context, "click", listOf(clickX, clickY)) {
-                val x = clickX.text.toString().toIntOrNull() ?: defX
-                val y = clickY.text.toString().toIntOrNull() ?: defY
+                val x = clampCoordPx(clickX.text.toString().toIntOrNull() ?: defX, profileW)
+                val y = clampCoordPx(clickY.text.toString().toIntOrNull() ?: defY, profileH)
                 appendCommandLine(String.format(Locale.US, "click %d %d", x, y))
             }
         )
 
         val mX1 = makeNumericInput(context, defX, "X1", 40f)
         val mY1 = makeNumericInput(context, defY, "Y1", 40f)
-        val mX2 = makeNumericInput(context, defX + 160, "X2", 40f)
+        val mX2 = makeNumericInput(context, offsetCoordPx(defX, 160, profileW), "X2", 40f)
         val mY2 = makeNumericInput(context, defY, "Y2", 40f)
         col.addView(
             buildCommandRow(context, "multiclick", listOf(mX1, mY1, mX2, mY2)) {
-                val x1 = mX1.text.toString().toIntOrNull() ?: defX
-                val y1 = mY1.text.toString().toIntOrNull() ?: defY
-                val x2 = mX2.text.toString().toIntOrNull() ?: (defX + 160)
-                val y2 = mY2.text.toString().toIntOrNull() ?: defY
+                val x1 = clampCoordPx(mX1.text.toString().toIntOrNull() ?: defX, profileW)
+                val y1 = clampCoordPx(mY1.text.toString().toIntOrNull() ?: defY, profileH)
+                val x2 = clampCoordPx(mX2.text.toString().toIntOrNull() ?: offsetCoordPx(defX, 160, profileW), profileW)
+                val y2 = clampCoordPx(mY2.text.toString().toIntOrNull() ?: defY, profileH)
                 appendCommandLine(String.format(Locale.US, "multiclick %d %d %d %d", x1, y1, x2, y2))
             }
         )
 
         val sX1 = makeNumericInput(context, defX, "X1", 44f)
         val sY1 = makeNumericInput(context, defY, "Y1", 44f)
-        val sX2 = makeNumericInput(context, defX + 200, "X2", 44f)
-        val sY2 = makeNumericInput(context, (defY - 120).coerceAtLeast(20), "Y2", 44f)
+        val sX2 = makeNumericInput(context, offsetCoordPx(defX, 200, profileW), "X2", 44f)
+        val sY2 = makeNumericInput(context, offsetCoordPx(defY, -120, profileH), "Y2", 44f)
         val sMs = makeNumericInput(context, 400, "ms", 48f)
         col.addView(
             buildSlideCommandRow(context, sX1, sY1, sX2, sY2, sMs) {
-                val x1 = sX1.text.toString().toIntOrNull() ?: defX
-                val y1 = sY1.text.toString().toIntOrNull() ?: defY
-                val x2 = sX2.text.toString().toIntOrNull() ?: (defX + 200)
-                val y2 = sY2.text.toString().toIntOrNull() ?: (defY - 120).coerceAtLeast(20)
+                val x1 = clampCoordPx(sX1.text.toString().toIntOrNull() ?: defX, profileW)
+                val y1 = clampCoordPx(sY1.text.toString().toIntOrNull() ?: defY, profileH)
+                val x2 = clampCoordPx(sX2.text.toString().toIntOrNull() ?: offsetCoordPx(defX, 200, profileW), profileW)
+                val y2 = clampCoordPx(sY2.text.toString().toIntOrNull() ?: offsetCoordPx(defY, -120, profileH), profileH)
                 val ms = sMs.text.toString().toLongOrNull()?.coerceIn(20L, 5000L) ?: 400L
                 appendCommandLine(String.format(Locale.US, "slide %d %d %d %d %d", x1, y1, x2, y2, ms))
             }
@@ -835,9 +1000,10 @@ object MappingEditorUi {
             }
         )
 
-        val loopCount = makeNumericInput(context, -1, "N", 46f)
+        val loopCount = makeNumericInput(context, -1, "N", 46f, allowSigned = true)
         val loopRow = buildCommandRow(context, "loop", listOf(loopCount)) {
-            val n = loopCount.text.toString().toIntOrNull() ?: -1
+            val n = sanitizeLoopCount(loopCount.text?.toString())
+            loopCount.setTextIfChanged(n.toString())
             appendCommandLine(String.format(Locale.US, "loop %d\nclick %d %d\ndelay 80\nendloop", n, defX, defY))
         }
         col.addView(loopRow)
@@ -849,18 +1015,25 @@ object MappingEditorUi {
         )
 
         val updatePickFields: (Int, Int) -> Unit = { nextX, nextY ->
-            defX = nextX
-            defY = nextY
-            clickX.setText(nextX.toString())
-            clickY.setText(nextY.toString())
-            mX1.setText(nextX.toString())
-            mY1.setText(nextY.toString())
-            mX2.setText((nextX + 160).toString())
-            mY2.setText(nextY.toString())
-            sX1.setText(nextX.toString())
-            sY1.setText(nextY.toString())
-            sX2.setText((nextX + 200).toString())
-            sY2.setText((nextY - 120).coerceAtLeast(20).toString())
+            val cx = clampCoordPx(nextX, profileW)
+            val cy = clampCoordPx(nextY, profileH)
+            defX = cx
+            defY = cy
+            val cxStr = cx.toString()
+            val cyStr = cy.toString()
+            val mX2Str = offsetCoordPx(cx, 160, profileW).toString()
+            val sX2Str = offsetCoordPx(cx, 200, profileW).toString()
+            val sY2Str = offsetCoordPx(cy, -120, profileH).toString()
+            clickX.setTextIfChanged(cxStr)
+            clickY.setTextIfChanged(cyStr)
+            mX1.setTextIfChanged(cxStr)
+            mY1.setTextIfChanged(cyStr)
+            mX2.setTextIfChanged(mX2Str)
+            mY2.setTextIfChanged(cyStr)
+            sX1.setTextIfChanged(cxStr)
+            sY1.setTextIfChanged(cyStr)
+            sX2.setTextIfChanged(sX2Str)
+            sY2.setTextIfChanged(sY2Str)
         }
 
         return col to updatePickFields

@@ -69,4 +69,30 @@ class GamesTabFormatTest {
         )
         assertEquals("Touch Default", formatActiveFeatureSummary(balancedDefaultTouch))
     }
+
+    @Test
+    fun formatActiveFeatureSummaryHandlesUnknownAndEmptyPerfLevelFallback() {
+        val unknownLevel = AppEntry(
+            packageName = "com.game.unknown",
+            appName = "Unknown Mode",
+            perfLevel = "turbo_legacy",
+            isBypassEnabled = true,
+            isFpsgoDisabled = false,
+            isGyroLockEnabled = true,
+            isOverlayEnabled = true
+        )
+        assertEquals("Bypass · Gyro · Sidebar", formatActiveFeatureSummary(unknownLevel))
+
+        val emptyLevelAllOff = AppEntry(
+            packageName = "com.game.empty",
+            appName = "Empty Mode",
+            perfLevel = "",
+            isBypassEnabled = false,
+            isFpsgoDisabled = false,
+            isGyroLockEnabled = false,
+            isOverlayEnabled = false,
+            touchProfile = TouchProfile(isCustom = false)
+        )
+        assertEquals("Touch Default", formatActiveFeatureSummary(emptyLevelAllOff))
+    }
 }

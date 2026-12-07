@@ -28,10 +28,23 @@ pub const STOCK_FBT_THRM_LIMIT_CPU: &str = "-1";
 pub const STOCK_FBT_ULTRA_RESCUE: &str = "0";
 pub const STOCK_GBE_ENABLE: &str = "0";
 
+pub const BALANCED_WRITES: [(&str, &str); 11] = [
+    (FPSGO_FORCE_ONOFF, FPSGO_FORCE_ON),
+    (FPSGO_ENABLE, STOCK_FPSGO_ENABLE),
+    (FPSGO_GPU_BLOCK_BOOST, "0"),
+    (FSTB_MARGIN_MODE, STOCK_FSTB_MARGIN_MODE),
+    (FSTB_MARGIN_MODE_GPU, STOCK_FSTB_MARGIN_MODE_GPU),
+    (FBT_DOWN_THROTTLE, STOCK_FBT_DOWN_THROTTLE),
+    (FBT_THRM_ACTIVATE_FPS, STOCK_FBT_THRM_ACTIVATE_FPS),
+    (FBT_THRM_LIMIT_CPU, STOCK_FBT_THRM_LIMIT_CPU),
+    (FBT_ULTRA_RESCUE, "1"),
+    (GBE_ENABLE1, "1"),
+    (GBE_ENABLE2, "1"),
+];
+
 pub struct FpsgoController;
 
 impl FpsgoController {
-
     pub fn is_throttling_disabled() -> bool {
         read_node(FPSGO_ENABLE)
             .map(|v| v.trim() == "0")
@@ -55,13 +68,9 @@ impl FpsgoController {
     }
 
     pub fn apply_balanced() -> Result<()> {
-        write_if_exists(FPSGO_FORCE_ONOFF, &format!("{}\n", FPSGO_FORCE_ON))?;
-        write_if_exists(FPSGO_ENABLE, "1\n")?;
-        write_if_exists(FPSGO_GPU_BLOCK_BOOST, "0\n")?;
-        write_if_exists(FBT_THRM_LIMIT_CPU, "-1\n")?;
-        write_if_exists(FBT_ULTRA_RESCUE, "1\n")?;
-        write_if_exists(GBE_ENABLE1, "1\n")?;
-        write_if_exists(GBE_ENABLE2, "1\n")?;
+        for (path, val) in BALANCED_WRITES {
+            write_if_exists(path, &format!("{}\n", val))?;
+        }
         log::info!("Applied Balanced FPSGO profile");
         Ok(())
     }
