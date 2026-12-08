@@ -281,7 +281,8 @@ class TelemetryCollector(
         val coreSelinuxDenied = !jniOk ||
             socMilliCJni <= 0L ||
             batDeciCJni <= 0L ||
-            chargeStopJni < 0
+            chargeStopJni < 0 ||
+            (gpuMhzJni < 0 && RootManager.isRootGranted())
         val needsCliFallback = coreSelinuxDenied || gpuMhzJni < 0
 
         if (jniAttempted) {

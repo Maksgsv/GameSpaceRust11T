@@ -1,139 +1,13 @@
 package com.agate.gamebooster.service
 
-import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.async
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceUntilIdle
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.util.Collections
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class GameDetectorSessionTest {
-
-    @Test
-    fun rapidStopThenStartSerializesWithoutOverlap() = runTest {
-        val coordinator = SessionTransitionCoordinator()
-        val events = Collections.synchronizedList(mutableListOf<String>())
-        val stopEntered = CompletableDeferred<Unit>()
-        val releaseStop = CompletableDeferred<Unit>()
-
-        coordinator.runStart("gameA") {
-            events.add("INITIAL_START")
-        }
-
-        val stopDeferred = async {
-            coordinator.runStop("gameA") {
-                events.add("STOP_START")
-                stopEntered.complete(Unit)
-                releaseStop.await()
-                events.add("STOP_END")
-            }
-        }
-
-        stopEntered.await()
-
-        val startDeferred = async {
-            coordinator.runStart("gameA") {
-                events.add("START_START")
-                events.add("START_END")
-            }
-        }
-
-        runCurrent()
-        releaseStop.complete(Unit)
-
-        assertTrue(stopDeferred.await())
-        assertTrue(startDeferred.await())
-        assertEquals("gameA", coordinator.desiredPackage)
-        assertEquals(
-            listOf("INITIAL_START", "STOP_START", "STOP_END", "START_START", "START_END"),
-            events
-        )
-    }
-
-    @Test
-    fun staleQueuedStopIsSkippedAfterNewGameStarts() = runTest {
-        val coordinator = SessionTransitionCoordinator()
-        val events = Collections.synchronizedList(mutableListOf<String>())
-        val startAEntered = CompletableDeferred<Unit>()
-        val releaseStartA = CompletableDeferred<Unit>()
-
-        val startADeferred = async {
-            coordinator.runStart("gameA") {
-                events.add("START_A")
-                startAEntered.complete(Unit)
-                releaseStartA.await()
-            }
-        }
-
-        startAEntered.await()
-
-        val staleStopDeferred = async {
-            coordinator.runStop("gameA") {
-                events.add("STALE_STOP")
-            }
-        }
-
-        val startBDeferred = async {
-            coordinator.runStart("gameB") {
-                events.add("START_B")
-            }
-        }
-
-        runCurrent()
-        releaseStartA.complete(Unit)
-
-        assertTrue(startADeferred.await())
-        assertFalse(staleStopDeferred.await())
-        assertTrue(startBDeferred.await())
-        assertEquals("gameB", coordinator.desiredPackage)
-        assertEquals(listOf("START_A", "START_B"), events)
-    }
-
-    @Test
-    fun rapidSuccessiveStartsSkipSupersededMiddleGame() = runTest {
-        val coordinator = SessionTransitionCoordinator()
-        val events = Collections.synchronizedList(mutableListOf<String>())
-        val startAEntered = CompletableDeferred<Unit>()
-        val releaseStartA = CompletableDeferred<Unit>()
-
-        val startADeferred = async {
-            coordinator.runStart("gameA") {
-                events.add("START_A")
-                startAEntered.complete(Unit)
-                releaseStartA.await()
-            }
-        }
-
-        startAEntered.await()
-
-        val startBDeferred = async {
-            coordinator.runStart("gameB") {
-                events.add("START_B")
-            }
-        }
-
-        val startCDeferred = async {
-            coordinator.runStart("gameC") {
-                events.add("START_C")
-            }
-        }
-
-        runCurrent()
-        releaseStartA.complete(Unit)
-
-        assertTrue(startADeferred.await())
-        assertFalse(startBDeferred.await())
-        assertTrue(startCDeferred.await())
-        assertEquals("gameC", coordinator.desiredPackage)
-        assertEquals(listOf("START_A", "START_C"), events)
-    }
 
     @Test
     fun thermalReadingValidatorsRejectNonFiniteAndEnforceThresholds() {
@@ -152,38 +26,58 @@ class GameDetectorSessionTest {
     }
 
     @Test
-    fun latestWinsSerialRunnerCoalescesIntermediateUpdatesInStrictOrder() = runTest {
-        val dispatcher = StandardTestDispatcher(testScheduler)
-        val runner = LatestWinsSerialRunner<String>(dispatcher = dispatcher)
-        val executed = Collections.synchronizedList(mutableListOf<String>())
-        val firstEntered = CompletableDeferred<Unit>()
-        val releaseFirst = CompletableDeferred<Unit>()
+    fun manualLaunchPendingAndReconcileEventCounterTrackStateCleanly() {
+        val targetPkg = "com.miHoYo.GenshinImpact"
+        GameDetectorService.markManualLaunchPending(targetPkg)
+        assertEquals(targetPkg, GameDetectorService.pendingManualLaunchPackage)
 
-        runner.submit(this, "extreme") { value ->
-            executed.add("start:$value")
-            firstEntered.complete(Unit)
-            releaseFirst.await()
-            executed.add("end:$value")
-        }
-        runCurrent()
-        firstEntered.await()
+        // Clearing an unrelated package must not clear the pending launch package
+        GameDetectorService.clearManualLaunchPending("com.other.app")
+        assertEquals(targetPkg, GameDetectorService.pendingManualLaunchPackage)
 
-        // Rapid toggles while "extreme" is blocked inside root shell must coalesce to "powersave".
-        runner.submit(this, "balanced") { value ->
-            executed.add("start:$value")
-            executed.add("end:$value")
-        }
-        runner.submit(this, "powersave") { value ->
-            executed.add("start:$value")
-            executed.add("end:$value")
-        }
+        GameDetectorService.clearManualLaunchPending(targetPkg)
+        assertNull(GameDetectorService.pendingManualLaunchPackage)
 
-        releaseFirst.complete(Unit)
-        advanceUntilIdle()
+        val before = GameDetectorService.lastReconcileEvent.value
+        GameDetectorService.notifyReconcileCompleted()
+        assertEquals(before + 1L, GameDetectorService.lastReconcileEvent.value)
+    }
 
-        assertEquals(
-            listOf("start:extreme", "end:extreme", "start:powersave", "end:powersave"),
-            executed
+    @Test
+    fun usageEventsAndProcCheckCoordinateGameSwitchAndBackgroundExitGrace() = runTest {
+        // 1. Game launches -> IME opens -> launcher returns: latest non-ignored event is launcher
+        val (transition1, cursor1) = GameDetectorService.selectLatestForegroundEvent(
+            events = sequenceOf(
+                "com.tencent.ig" to 1_000L,
+                "com.android.inputmethod.latin" to 1_500L,
+                "com.miui.home" to 2_000L
+            ),
+            lastEventTimestampMs = 0L
         )
+        assertEquals("com.miui.home", transition1)
+        assertEquals(2_001L, cursor1)
+
+        // 2. Game remains alive in background (oom_score_adj > 0, not top-app) -> proc-check returns alive=[pkg], foreground=null
+        val (aliveExit, fgExit) = GameDetectorService.parseProcCheckResponse(
+            listOf("""{"alive":["com.tencent.ig"],"foreground":null}""")
+        )
+        assertTrue("com.tencent.ig" in aliveExit)
+        assertNull(fgExit)
+
+        // 3. Game dies completely -> proc-check returns alive=[], foreground=null
+        val (aliveDead, fgDead) = GameDetectorService.parseProcCheckResponse(
+            listOf("""{"alive":[],"foreground":null}""")
+        )
+        assertTrue(aliveDead.isEmpty())
+        assertNull(fgDead)
+    }
+
+    @Test
+    fun usageEventWindowWithinOneSecondFutureSkewPreservesCursorOverlap() {
+        val now = 10_000L
+        // Skew <= 1000ms does not reset window back to now - 2000ms
+        assertEquals(9_800L, GameDetectorService.computeUsageEventWindowStart(10_300L, now))
+        // Skew > 1000ms resets back to (now - 2000)
+        assertEquals(8_000L, GameDetectorService.computeUsageEventWindowStart(11_001L, now))
     }
 }

@@ -7,13 +7,12 @@ import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.service.FloatingOverlayService
 import com.agate.gamebooster.service.GameDetectorService
+import com.agate.gamebooster.service.LiveLogger
 import org.json.JSONObject
 import java.util.Locale
 
 class KernelTuner {
 
-    val cpuPpm = CpuPpmController()
-    val thermal = ThermalController()
     val touch = PanelTouchController()
     val power = PowerController()
 
@@ -93,6 +92,21 @@ class KernelTuner {
                 put("max_battery_temp_c", safeBatTempC.toDouble())
             }
         }
+
+        fun ensureSnapshot(context: Context): Boolean {
+            if (!RustEngineBridge.ensureBinariesReady(context)) return false
+            val ok = RustEngineBridge.execCliArgs("snapshot", context = context)
+            if (!ok) {
+                Log.w(TAG, "Native kernel snapshot command returned false")
+            }
+            return ok
+        }
+
+        fun restoreAllToStock(context: Context): Boolean {
+            val ok = RustEngineBridge.execCliArgs("restore", context = context)
+            Log.i(TAG, "Restored all kernel subsystems to stock baseline via Rust engine: ok=$ok")
+            return ok
+        }
     }
 
     fun setDisplayRefreshRate(hz: Int, context: Context? = null): Boolean {
@@ -147,6 +161,7 @@ class KernelTuner {
                     // Rust restore_default_mode() does not alter Android diagnostic settings keys,
                     // so telemetryShieldEnabled preference must stay intact.
                     Log.w(TAG, "Reconciled prior dirty state back to stock defaults via Rust engine")
+                    LiveLogger.i(TAG, "reconcileStartupState reverted dirty kernel state")
                 } else {
                     Log.d(TAG, "Startup state is clean. No reconcile needed.")
                 }
@@ -199,6 +214,7 @@ class KernelTuner {
             }
             ok
         }
+        LiveLogger.i(TAG, "applyExtremeMode level=$rustLevel thermalOff=$enableThermalBypass ok=$applied")
 
         if (enableGyroLock && !isBatterySaver && ctx != null) {
             GyroBoostController.startGameSession(ctx)
@@ -213,7 +229,7 @@ class KernelTuner {
         GyroBoostController.stopGameSession()
         return synchronized(tuningStateLock) {
             val restored = if (ctx != null) {
-                KernelSnapshotManager.restoreAllToStock(ctx)
+                restoreAllToStock(ctx)
             } else {
                 RustEngineBridge.execCliArgs("restore")
             }
@@ -222,7 +238,29 @@ class KernelTuner {
             } else {
                 Log.w(TAG, "Stock restore failed; keeping guard daemon armed for safety fallback")
             }
+            LiveLogger.i(TAG, "restoreDefaultMode restored=$restored")
             restored
         }
+    }
+
+    fun restoreDefaultGovernor(context: Context? = null): Boolean {
+        val ctx = getValidContext(context)
+        // Attempt both restores unconditionally so a uclamp failure never skips PPM restoration.
+        val uclampOk = RustEngineBridge.execCliArgs("uclamp", "restore", context = ctx)
+        val ppmOk = RustEngineBridge.execCliArgs("ppm", "restore", context = ctx)
+        return uclampOk && ppmOk
+    }
+
+    fun setThermalDisabled(disabled: Boolean, context: Context? = null): Boolean {
+        val ctx = getValidContext(context)
+        val ok = synchronized(tuningStateLock) {
+            RustEngineBridge.execCliArgs("thermal", if (disabled) "on" else "off", context = ctx)
+        }
+        LiveLogger.i(TAG, "setThermalDisabled($disabled) -> $ok")
+        return ok
+    }
+
+    fun restoreThermalDefaults(context: Context? = null): Boolean {
+        return RustEngineBridge.execCliArgs("thermal", "off", context = getValidContext(context))
     }
 }

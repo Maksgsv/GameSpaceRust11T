@@ -1082,4 +1082,58 @@ class DashboardStateHolderTest {
         advanceUntilIdle()
         assertEquals(35, holder.uiState.value.batteryFloorPct)
     }
+
+    @Test
+    fun updatePrefRevertsOptimisticToggleAndEmitsStatusOnPersistenceFailure() = runHolderTest { holderScope, dispatcher ->
+        val dataSource = object : DashboardDataSource by FakeDashboardDataSource() {
+            override fun setAutoDetectEnabled(enabled: Boolean) {
+                throw IllegalStateException("prefs write failed")
+            }
+        }
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+        val messages = mutableListOf<String>()
+        val job = holderScope.launch(dispatcher) {
+            holder.statusMessages.collect { messages.add(it) }
+        }
+        runCurrent()
+
+        assertTrue(holder.uiState.value.autoGameDetection)
+        holder.toggleAutoDetection(false)
+        runCurrent()
+        assertTrue(holder.uiState.value.autoGameDetection)
+        assertTrue(messages.any { it.contains("auto-boost", ignoreCase = true) })
+        job.cancel()
+    }
+
+    @Test
+    fun coalescingQueueMergesAllThresholdFlagsAndLatestShortcutsCleanly() = runHolderTest { holderScope, baseDispatcher ->
+        val heldIo = ArrayDeque<Runnable>()
+        var holdIo = true
+        val controllableIo = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (holdIo) heldIo.addLast(block) else baseDispatcher.dispatch(context, block)
+            }
+        }
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, holderScope, controllableIo, baseDispatcher)
+
+        // Rapidly update all 3 thresholds and multiple shortcut lists before IO executes
+        holder.updateBatteryFloorPct(28)
+        holder.updateBatteryCutoffDeciC(505)
+        holder.updateSocCutoffMilliC(89000)
+        holder.saveSidebarShortcuts(listOf("com.one"))
+        holder.saveSidebarShortcuts(listOf("com.one", "com.two"))
+        runCurrent()
+
+        holdIo = false
+        while (heldIo.isNotEmpty()) {
+            heldIo.removeFirst().run()
+        }
+        advanceUntilIdle()
+
+        assertEquals(28, dataSource.savedBatteryFloors.last())
+        assertEquals(505, dataSource.savedBatteryCutoffs.last())
+        assertEquals(89000, dataSource.savedSocCutoffs.last())
+        assertEquals(listOf("com.one", "com.two"), dataSource.savedShortcuts.last())
+    }
 }

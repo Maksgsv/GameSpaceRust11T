@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -43,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
@@ -55,20 +58,14 @@ import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.mapping.ActionMode
 import com.agate.gamebooster.mapping.NamedMappingProfile
 import com.agate.gamebooster.ui.screens.SidebarControlState
-import com.agate.gamebooster.ui.theme.AppIcons
 import kotlinx.coroutines.delay
 import java.util.Locale
 
 private val ADD_NODE_ROW_PRIMARY = listOf(ActionMode.TOUCH_REMAP, ActionMode.MULTIPLY, ActionMode.SWIPE)
 private val ADD_NODE_ROW_SECONDARY = listOf(ActionMode.ORDER, ActionMode.MULTI_TOUCH_MACRO)
 
-private fun formatMappedButtonCount(count: Int): String {
-    return if (count == 1) "1 mapped button" else String.format(Locale.US, "%d mapped buttons", count)
-}
-
-private fun formatButtonWord(count: Int): String {
-    return if (count == 1) "1 button" else String.format(Locale.US, "%d buttons", count)
-}
+private fun formatCountNoun(count: Int, singular: String, plural: String): String =
+    if (count == 1) "1 $singular" else String.format(Locale.US, "%d %s", count, plural)
 
 @Composable
 internal fun ButtonMappingSubPanel(
@@ -91,7 +88,6 @@ internal fun ButtonMappingSubPanel(
     var settingsProfileId by remember { mutableStateOf<String?>(null) }
     var showNewProfileInput by remember { mutableStateOf(false) }
     var newProfileDraft by remember { mutableStateOf("") }
-    var confirmClearPending by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.mappingProfiles) {
         val targetId = settingsProfileId
@@ -114,16 +110,7 @@ internal fun ButtonMappingSubPanel(
                 else -> false
             }
         }
-        onDispose {
-            onRegisterBackHandler(null)
-        }
-    }
-
-    LaunchedEffect(confirmClearPending) {
-        if (confirmClearPending) {
-            delay(3000L)
-            confirmClearPending = false
-        }
+        onDispose { onRegisterBackHandler(null) }
     }
 
     val selectedSettingsProfile = settingsProfileId?.let { targetId ->
@@ -149,87 +136,44 @@ internal fun ButtonMappingSubPanel(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .heightIn(min = 32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colorScheme.surfaceContainerHigh)
-                    .border(0.6.dp, colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onBack()
-                    }
-                    .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
-            ) {
-                Icon(
-                    imageVector = AppIcons.ChevronLeft,
-                    contentDescription = null,
-                    tint = colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "Back",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.primary,
-                    style = CompactTextStyle
-                )
-            }
-            Text(
-                text = "Button Mapping",
-                color = colorScheme.onSurface,
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = CompactTextStyle
-            )
-            Text(
-                text = String.format(Locale.US, "%d", state.mappingNodeCount),
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = colorScheme.onSurfaceVariant,
-                style = CompactTextStyle
-            )
-        }
+        SidebarSubPanelHeader(
+            backLabel = "Back",
+            title = "Button Mapping",
+            onBack = onBack,
+            trailingText = String.format(Locale.US, "%d", state.mappingNodeCount)
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val toggleMap = remember(onSetMappingEnabled, state.isMappingEnabled) {
+                { onSetMappingEnabled(!state.isMappingEnabled) }
+            }
+            val editCanvas = remember(onEnterMappingEdit) {
+                {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onEnterMappingEdit()
+                }
+            }
             SidebarSelectableChip(
                 title = if (state.isMappingEnabled) "Map: ON" else "Map: OFF",
                 selected = state.isMappingEnabled,
                 isToggle = true,
                 modifier = Modifier.weight(0.9f),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSetMappingEnabled(!state.isMappingEnabled)
-                }
+                onClick = toggleMap
             )
             Box(
                 modifier = Modifier
                     .weight(1.3f)
                     .height(34.dp)
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onEnterMappingEdit()
-                    }
+                    .clickable(role = Role.Button, onClick = editCanvas)
                     .padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(CircleShape)
-                        .background(colorScheme.primary),
+                    modifier = Modifier.fillMaxSize().clip(CircleShape).background(colorScheme.primary),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
@@ -262,93 +206,41 @@ internal fun ButtonMappingSubPanel(
                         .border(0.6.dp, colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                         .clickable(role = Role.Button) {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            newProfileDraft = String.format(
-                                Locale.US,
-                                "Profile %d",
-                                state.mappingProfiles.size + 1
-                            )
+                            newProfileDraft = String.format(Locale.US, "Profile %d", state.mappingProfiles.size + 1)
                             showNewProfileInput = !showNewProfileInput
                         }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = null,
-                        tint = colorScheme.primary,
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = "New",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.primary,
-                        style = CompactTextStyle
-                    )
+                    Icon(Icons.Default.Add, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(13.dp))
+                    Text("New", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary, style = CompactTextStyle)
                 }
             }
 
             if (showNewProfileInput) {
-                val trimmedNewName = newProfileDraft.trim()
-                val canCreate = trimmedNewName.isNotEmpty()
-                val submitNewProfile = {
+                val trimmed = newProfileDraft.trim()
+                val canCreate = trimmed.isNotEmpty()
+                val submitNew = {
                     if (canCreate) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onCreateMappingProfile(trimmedNewName)
+                        onCreateMappingProfile(trimmed)
                         showNewProfileInput = false
                     }
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 38.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(colorScheme.surfaceContainerLowest)
-                        .border(0.8.dp, colorScheme.primary, RoundedCornerShape(11.dp))
-                        .padding(start = 9.dp, end = 3.dp, top = 2.dp, bottom = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ProfileNameInputRow(
+                    value = newProfileDraft,
+                    onValueChange = { if (it.length <= 28) newProfileDraft = it },
+                    focusedBorder = true,
+                    onSubmit = submitNew
                 ) {
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        if (newProfileDraft.isEmpty()) {
-                            Text(
-                                text = "Profile name...",
-                                color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                                fontSize = 10.5.sp,
-                                style = CompactTextStyle
-                            )
-                        }
-                        BasicTextField(
-                            value = newProfileDraft,
-                            onValueChange = { if (it.length <= 28) newProfileDraft = it },
-                            singleLine = true,
-                            textStyle = CompactTextStyle.copy(
-                                color = colorScheme.onSurface,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Medium
-                            ),
-                            cursorBrush = SolidColor(colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            keyboardActions = KeyboardActions(onDone = { submitNewProfile() }),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
                     Box(
                         modifier = Modifier
                             .size(32.dp)
                             .clip(CircleShape)
                             .alpha(if (canCreate) 1f else 0.4f)
-                            .clickable(enabled = canCreate, role = Role.Button, onClick = submitNewProfile),
+                            .clickable(enabled = canCreate, role = Role.Button, onClick = submitNew),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Check,
-                            contentDescription = "Create Profile",
-                            tint = colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
-                        )
+                        Icon(Icons.Default.Check, contentDescription = "Create Profile", tint = colorScheme.primary, modifier = Modifier.size(18.dp))
                     }
                     Box(
                         modifier = Modifier
@@ -357,12 +249,7 @@ internal fun ButtonMappingSubPanel(
                             .clickable(role = Role.Button) { showNewProfileInput = false },
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Cancel",
-                            tint = colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Default.Close, contentDescription = "Cancel", tint = colorScheme.onSurfaceVariant, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -385,96 +272,16 @@ internal fun ButtonMappingSubPanel(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     state.mappingProfiles.forEach { profile ->
-                        val isActive = profile.id == state.activeMappingProfileId
-                        val nodeCount = if (isActive) state.mappingNodeCount else profile.nodes.size
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 42.dp)
-                                .clip(MaterialTheme.shapes.medium)
-                                .background(
-                                    if (isActive) colorScheme.secondaryContainer
-                                    else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-                                )
-                                .border(
-                                    width = if (isActive) 1.dp else 0.5.dp,
-                                    color = if (isActive) colorScheme.primary else colorScheme.outlineVariant,
-                                    shape = MaterialTheme.shapes.medium
-                                )
-                                .padding(start = 9.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .selectable(
-                                        selected = isActive,
-                                        role = Role.RadioButton,
-                                        onClick = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onSelectMappingProfile(profile.id)
-                                        }
-                                    )
-                                    .padding(vertical = 2.dp),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Text(
-                                        text = profile.name,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (isActive) colorScheme.onSecondaryContainer else colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                        style = CompactTextStyle
-                                    )
-                                    if (isActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(colorScheme.primary)
-                                                .padding(horizontal = 4.dp, vertical = 1.5.dp)
-                                        ) {
-                                            Text(
-                                                text = "ACTIVE",
-                                                fontSize = 8.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = colorScheme.onPrimary,
-                                                maxLines = 1,
-                                                style = CompactTextStyle
-                                            )
-                                        }
-                                    }
-                                }
-                                Text(
-                                    text = formatMappedButtonCount(nodeCount),
-                                    fontSize = 9.2.sp,
-                                    color = if (isActive) colorScheme.onSecondaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
-                                    style = CompactTextStyle
-                                )
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(CircleShape)
-                                    .clickable(role = Role.Button) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        settingsProfileId = profile.id
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.MoreVert,
-                                    contentDescription = "Settings for ${profile.name}",
-                                    tint = if (isActive) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                        key(profile.id) {
+                            val isActive = profile.id == state.activeMappingProfileId
+                            val nodeCount = if (isActive) state.mappingNodeCount else profile.nodes.size
+                            MappingProfileListRow(
+                                profile = profile,
+                                isActive = isActive,
+                                nodeCount = nodeCount,
+                                onSelect = onSelectMappingProfile,
+                                onOpenSettings = { settingsProfileId = profile.id }
+                            )
                         }
                     }
                 }
@@ -483,20 +290,15 @@ internal fun ButtonMappingSubPanel(
 
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             SidebarSectionLabel("Add Button")
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 ADD_NODE_ROW_PRIMARY.forEach { mode ->
+                    val onAdd = remember(onAddMappingNode, mode) { { onAddMappingNode(mode) } }
                     SidebarSelectableChip(
                         title = "+ ${mode.shortLabel}",
                         selected = false,
                         selectableMode = false,
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onAddMappingNode(mode)
-                        }
+                        onClick = onAdd
                     )
                 }
             }
@@ -506,56 +308,127 @@ internal fun ButtonMappingSubPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 ADD_NODE_ROW_SECONDARY.forEach { mode ->
+                    val onAdd = remember(onAddMappingNode, mode) { { onAddMappingNode(mode) } }
                     SidebarSelectableChip(
                         title = "+ ${mode.shortLabel}",
                         selected = false,
                         selectableMode = false,
                         modifier = Modifier.weight(1f),
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onAddMappingNode(mode)
-                        }
+                        onClick = onAdd
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(34.dp)
-                        .clickable(role = Role.Button) {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (!confirmClearPending) {
-                                confirmClearPending = true
-                            } else {
-                                confirmClearPending = false
-                                onClearMappingNodes()
-                            }
-                        }
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                TwoStepConfirmDangerButton(
+                    idleLabel = "Clear",
+                    confirmLabel = "Confirm?",
+                    resetKey = state.activeMappingProfileId,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f).height(34.dp),
+                    verticalInset = 4.dp,
+                    onConfirm = onClearMappingNodes
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MappingProfileListRow(
+    profile: NamedMappingProfile,
+    isActive: Boolean,
+    nodeCount: Int,
+    onSelect: (String) -> Unit,
+    onOpenSettings: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val onSelectRow = remember(onSelect, profile.id) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onSelect(profile.id)
+        }
+    }
+    val onSettingsClick = remember(onOpenSettings) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onOpenSettings()
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 42.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .background(
+                if (isActive) colorScheme.secondaryContainer
+                else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+            )
+            .border(
+                width = if (isActive) 1.dp else 0.5.dp,
+                color = if (isActive) colorScheme.primary else colorScheme.outlineVariant,
+                shape = MaterialTheme.shapes.medium
+            )
+            .padding(start = 9.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .selectable(selected = isActive, role = Role.RadioButton, onClick = onSelectRow)
+                .padding(vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(
+                    text = profile.name,
+                    fontSize = 10.5.sp,
+                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                    color = if (isActive) colorScheme.onSecondaryContainer else colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = CompactTextStyle
+                )
+                if (isActive) {
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .background(colorScheme.errorContainer)
-                            .border(
-                                width = if (confirmClearPending) 1.2.dp else 0.6.dp,
-                                color = colorScheme.error,
-                                shape = CircleShape
-                            ),
-                        contentAlignment = Alignment.Center
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(colorScheme.primary)
+                            .padding(horizontal = 4.dp, vertical = 1.5.dp)
                     ) {
                         Text(
-                            text = if (confirmClearPending) "Confirm?" else "Clear",
-                            fontSize = 10.sp,
+                            text = "ACTIVE",
+                            fontSize = 8.sp,
                             fontWeight = FontWeight.Bold,
-                            color = colorScheme.onErrorContainer,
+                            color = colorScheme.onPrimary,
                             maxLines = 1,
                             style = CompactTextStyle
                         )
                     }
                 }
             }
+            Text(
+                text = formatCountNoun(nodeCount, "mapped button", "mapped buttons"),
+                fontSize = 9.2.sp,
+                color = if (isActive) colorScheme.onSecondaryContainer.copy(alpha = 0.82f)
+                else colorScheme.onSurfaceVariant,
+                style = CompactTextStyle
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(role = Role.Button, onClick = onSettingsClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Default.MoreVert,
+                contentDescription = "Settings for ${profile.name}",
+                tint = if (isActive) colorScheme.onSecondaryContainer else colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+            )
         }
     }
 }
@@ -576,14 +449,6 @@ private fun MappingProfileSettingsView(
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
     var renameDraft by remember(profile.id, profile.name) { mutableStateOf(profile.name) }
-    var confirmDeletePending by remember(profile.id) { mutableStateOf(false) }
-
-    LaunchedEffect(confirmDeletePending) {
-        if (confirmDeletePending) {
-            delay(3000L)
-            confirmDeletePending = false
-        }
-    }
 
     val trimmedRename = renameDraft.trim()
     val canRename = trimmedRename.isNotEmpty() && trimmedRename != profile.name.trim()
@@ -594,101 +459,35 @@ private fun MappingProfileSettingsView(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier
-                    .heightIn(min = 32.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(colorScheme.surfaceContainerHigh)
-                    .border(0.6.dp, colorScheme.outlineVariant, RoundedCornerShape(10.dp))
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onBack()
-                    }
-                    .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
-            ) {
-                Icon(
-                    imageVector = AppIcons.ChevronLeft,
-                    contentDescription = null,
-                    tint = colorScheme.primary,
-                    modifier = Modifier.size(14.dp)
-                )
-                Text(
-                    text = "Profiles",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.primary,
-                    style = CompactTextStyle
-                )
+    val nodeSummary = remember(profile.nodes, isActiveProfile, state.mappingNodeCount) {
+        when {
+            isActiveProfile && state.mappingNodeCount != profile.nodes.size -> {
+                val liveText = formatCountNoun(state.mappingNodeCount, "button", "buttons")
+                val savedText = formatCountNoun(profile.nodes.size, "button", "buttons")
+                "$liveText on screen ($savedText saved — tap Save Layout)"
             }
-            Text(
-                text = "Profile Settings",
-                color = colorScheme.onSurface,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = CompactTextStyle
-            )
-            if (isActiveProfile) {
-                Text(
-                    text = "ACTIVE",
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.primary,
-                    style = CompactTextStyle
-                )
-            } else {
-                Spacer(modifier = Modifier.width(34.dp))
-            }
+            profile.nodes.isEmpty() -> "No buttons mapped yet"
+            else -> profile.nodes.joinToString(", ") { "${it.label} (${it.mode.shortLabel})" }
         }
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SidebarSubPanelHeader(
+            backLabel = "Profiles",
+            title = "Profile Settings",
+            onBack = onBack,
+            trailingText = if (isActiveProfile) "ACTIVE" else null,
+            trailingColor = colorScheme.primary
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SidebarSectionLabel("Profile Name")
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 38.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(colorScheme.surfaceContainerLowest)
-                    .border(0.6.dp, colorScheme.outlineVariant, RoundedCornerShape(11.dp))
-                    .padding(start = 9.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ProfileNameInputRow(
+                value = renameDraft,
+                onValueChange = { if (it.length <= 28) renameDraft = it },
+                focusedBorder = false,
+                onSubmit = submitRename
             ) {
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (renameDraft.isEmpty()) {
-                        Text(
-                            text = "Profile name...",
-                            color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                            fontSize = 10.5.sp,
-                            style = CompactTextStyle
-                        )
-                    }
-                    BasicTextField(
-                        value = renameDraft,
-                        onValueChange = { if (it.length <= 28) renameDraft = it },
-                        singleLine = true,
-                        textStyle = CompactTextStyle.copy(
-                            color = colorScheme.onSurface,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium
-                        ),
-                        cursorBrush = SolidColor(colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitRename() }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
                 Box(
                     modifier = Modifier
                         .heightIn(min = 30.dp)
@@ -699,28 +498,13 @@ private fun MappingProfileSettingsView(
                         .padding(horizontal = 9.dp, vertical = 5.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Rename",
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onPrimary,
-                        style = CompactTextStyle
-                    )
+                    Text("Rename", fontSize = 9.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.onPrimary, style = CompactTextStyle)
                 }
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SidebarSectionLabel("Button Layout")
-            val nodeSummary = when {
-                isActiveProfile && state.mappingNodeCount != profile.nodes.size -> {
-                    val liveText = formatButtonWord(state.mappingNodeCount)
-                    val savedText = formatButtonWord(profile.nodes.size)
-                    "$liveText on screen ($savedText saved — tap Save Layout)"
-                }
-                profile.nodes.isEmpty() -> "No buttons mapped yet"
-                else -> profile.nodes.joinToString(", ") { "${it.label} (${it.mode.shortLabel})" }
-            }
             Text(
                 text = nodeSummary,
                 fontSize = 9.5.sp,
@@ -729,85 +513,167 @@ private fun MappingProfileSettingsView(
                 overflow = TextOverflow.Ellipsis,
                 style = CompactTextStyle
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                val applyProfile = remember(onSelectProfile, profile.id) { { onSelectProfile(profile.id) } }
+                val saveLayout = remember(onSaveProfileLayout, profile.id) { { onSaveProfileLayout(profile.id) } }
                 SidebarSelectableChip(
                     title = if (isActiveProfile) "Active" else "Apply",
                     selected = isActiveProfile,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSelectProfile(profile.id)
-                    }
+                    onClick = applyProfile
                 )
                 SidebarSelectableChip(
                     title = "Save Layout",
                     selected = false,
                     selectableMode = false,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSaveProfileLayout(profile.id)
-                    }
+                    onClick = saveLayout
                 )
             }
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
             SidebarSectionLabel("Target Preview")
+            val togglePreview = remember(onToggleTargetPreview, state.isTargetPreviewEnabled) {
+                { onToggleTargetPreview(!state.isTargetPreviewEnabled) }
+            }
             SidebarSelectableChip(
                 title = if (state.isTargetPreviewEnabled) "Play Targets: Visible" else "Play Targets: Hidden",
                 selected = state.isTargetPreviewEnabled,
                 isToggle = true,
                 modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onToggleTargetPreview(!state.isTargetPreviewEnabled)
-                }
+                onClick = togglePreview
             )
         }
 
         if (canDelete) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(36.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(colorScheme.errorContainer)
-                    .border(
-                        width = if (confirmDeletePending) 1.2.dp else 0.6.dp,
-                        color = colorScheme.error,
-                        shape = RoundedCornerShape(11.dp)
-                    )
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        if (!confirmDeletePending) {
-                            confirmDeletePending = true
-                        } else {
-                            confirmDeletePending = false
-                            onDeleteProfile(profile.id)
-                        }
-                    },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Delete,
-                    contentDescription = null,
-                    tint = colorScheme.onErrorContainer,
-                    modifier = Modifier.size(14.dp)
-                )
-                Spacer(modifier = Modifier.width(5.dp))
+            val deleteProfile = remember(onDeleteProfile, profile.id) { { onDeleteProfile(profile.id) } }
+            TwoStepConfirmDangerButton(
+                idleLabel = "Delete Profile",
+                confirmLabel = "Tap again to delete",
+                icon = Icons.Default.Delete,
+                resetKey = profile.id,
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                onConfirm = deleteProfile
+            )
+        }
+    }
+}
+
+@Composable
+private fun ProfileNameInputRow(
+    value: String,
+    onValueChange: (String) -> Unit,
+    focusedBorder: Boolean,
+    onSubmit: () -> Unit,
+    actions: @Composable RowScope.() -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(11.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 38.dp)
+            .clip(shape)
+            .background(colorScheme.surfaceContainerLowest)
+            .border(
+                width = if (focusedBorder) 0.8.dp else 0.6.dp,
+                color = if (focusedBorder) colorScheme.primary else colorScheme.outlineVariant,
+                shape = shape
+            )
+            .padding(start = 9.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+            if (value.isEmpty()) {
                 Text(
-                    text = if (confirmDeletePending) "Tap again to delete" else "Delete Profile",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colorScheme.onErrorContainer,
+                    text = "Profile name...",
+                    color = colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    fontSize = 10.5.sp,
                     style = CompactTextStyle
                 )
             }
+            BasicTextField(
+                value = value,
+                onValueChange = onValueChange,
+                singleLine = true,
+                textStyle = CompactTextStyle.copy(
+                    color = colorScheme.onSurface,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                cursorBrush = SolidColor(colorScheme.primary),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { onSubmit() }),
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        actions()
+    }
+}
+
+@Composable
+private fun TwoStepConfirmDangerButton(
+    idleLabel: String,
+    confirmLabel: String,
+    resetKey: Any?,
+    shape: androidx.compose.ui.graphics.Shape,
+    modifier: Modifier = Modifier,
+    verticalInset: androidx.compose.ui.unit.Dp = 0.dp,
+    icon: ImageVector? = null,
+    onConfirm: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    var confirmPending by remember(resetKey) { mutableStateOf(false) }
+
+    LaunchedEffect(confirmPending) {
+        if (confirmPending) {
+            delay(3000L)
+            confirmPending = false
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clickable(role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (!confirmPending) confirmPending = true
+                else {
+                    confirmPending = false
+                    onConfirm()
+                }
+            }
+            .padding(vertical = verticalInset),
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(shape)
+                .background(colorScheme.errorContainer)
+                .border(
+                    width = if (confirmPending) 1.2.dp else 0.6.dp,
+                    color = colorScheme.error,
+                    shape = shape
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center
+        ) {
+            if (icon != null) {
+                Icon(icon, contentDescription = null, tint = colorScheme.onErrorContainer, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+            }
+            Text(
+                text = if (confirmPending) confirmLabel else idleLabel,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onErrorContainer,
+                maxLines = 1,
+                style = CompactTextStyle
+            )
         }
     }
 }

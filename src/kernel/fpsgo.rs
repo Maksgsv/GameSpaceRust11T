@@ -1,5 +1,5 @@
 use crate::error::Result;
-use crate::kernel::io::{read_node, write_if_exists};
+use crate::kernel::io::{node_exists, read_node, write_if_exists};
 
 pub const FPSGO_ENABLE: &str = "/sys/kernel/fpsgo/common/fpsgo_enable";
 pub const FPSGO_FORCE_ONOFF: &str = "/sys/kernel/fpsgo/common/force_onoff";
@@ -19,6 +19,13 @@ pub const FPSGO_FREE: &str = "2";
 
 pub const STOCK_FPSGO_ENABLE: &str = "1";
 pub const STOCK_FPSGO_FORCE_ONOFF: &str = FPSGO_FREE;
+
+/// Kernel `force_onoff` accepts `"0"`/`"1"`/`"2"` on write, while readback prints
+/// `"free"` in stock unforced mode on MTK FPSGO kernels.
+pub fn is_stock_force_onoff(raw: &str) -> bool {
+    let t = raw.trim();
+    t == STOCK_FPSGO_FORCE_ONOFF || t.eq_ignore_ascii_case("free")
+}
 pub const STOCK_GPU_BLOCK_BOOST: &str = "-1";
 pub const STOCK_FSTB_MARGIN_MODE: &str = "0";
 pub const STOCK_FSTB_MARGIN_MODE_GPU: &str = "0";
@@ -42,9 +49,60 @@ pub const BALANCED_WRITES: [(&str, &str); 11] = [
     (GBE_ENABLE2, "1"),
 ];
 
+const DISABLE_WRITES: [(&str, &str); 11] = [
+    (FPSGO_FORCE_ONOFF, FPSGO_FORCE_OFF),
+    (FPSGO_ENABLE, "0"),
+    (FPSGO_GPU_BLOCK_BOOST, "-1"),
+    (FSTB_MARGIN_MODE, "0"),
+    (FSTB_MARGIN_MODE_GPU, "0"),
+    (FBT_DOWN_THROTTLE, "0"),
+    (FBT_THRM_ACTIVATE_FPS, "0"),
+    (FBT_THRM_LIMIT_CPU, "-1"),
+    (FBT_ULTRA_RESCUE, "0"),
+    (GBE_ENABLE1, "0"),
+    (GBE_ENABLE2, "0"),
+];
+
+const STOCK_WRITES: [(&str, &str); 11] = [
+    (FPSGO_FORCE_ONOFF, STOCK_FPSGO_FORCE_ONOFF),
+    (FPSGO_ENABLE, STOCK_FPSGO_ENABLE),
+    (FPSGO_GPU_BLOCK_BOOST, STOCK_GPU_BLOCK_BOOST),
+    (FSTB_MARGIN_MODE, STOCK_FSTB_MARGIN_MODE),
+    (FSTB_MARGIN_MODE_GPU, STOCK_FSTB_MARGIN_MODE_GPU),
+    (FBT_DOWN_THROTTLE, STOCK_FBT_DOWN_THROTTLE),
+    (FBT_THRM_ACTIVATE_FPS, STOCK_FBT_THRM_ACTIVATE_FPS),
+    (FBT_THRM_LIMIT_CPU, STOCK_FBT_THRM_LIMIT_CPU),
+    (FBT_ULTRA_RESCUE, STOCK_FBT_ULTRA_RESCUE),
+    (GBE_ENABLE1, STOCK_GBE_ENABLE),
+    (GBE_ENABLE2, STOCK_GBE_ENABLE),
+];
+
+fn write_pairs(pairs: &[(&str, &str)], collect_errors: bool) -> Result<()> {
+    let mut first_err = None;
+    for &(path, val) in pairs {
+        if let Err(e) = write_if_exists(path, &format!("{}\n", val)) {
+            if !collect_errors {
+                return Err(e);
+            }
+            log::warn!("FPSGO write warning at {}: {}", path, e);
+            if first_err.is_none() {
+                first_err = Some(e);
+            }
+        }
+    }
+    match first_err {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
+}
+
 pub struct FpsgoController;
 
 impl FpsgoController {
+    pub fn is_supported() -> bool {
+        node_exists(FPSGO_ENABLE)
+    }
+
     pub fn is_throttling_disabled() -> bool {
         read_node(FPSGO_ENABLE)
             .map(|v| v.trim() == "0")
@@ -52,60 +110,20 @@ impl FpsgoController {
     }
 
     pub fn disable_throttling() -> Result<()> {
-        write_if_exists(FPSGO_FORCE_ONOFF, &format!("{}\n", FPSGO_FORCE_OFF))?;
-        write_if_exists(FPSGO_ENABLE, "0\n")?;
-        write_if_exists(FPSGO_GPU_BLOCK_BOOST, "-1\n")?;
-        write_if_exists(FSTB_MARGIN_MODE, "0\n")?;
-        write_if_exists(FSTB_MARGIN_MODE_GPU, "0\n")?;
-        write_if_exists(FBT_DOWN_THROTTLE, "0\n")?;
-        write_if_exists(FBT_THRM_ACTIVATE_FPS, "0\n")?;
-        write_if_exists(FBT_THRM_LIMIT_CPU, "-1\n")?;
-        write_if_exists(FBT_ULTRA_RESCUE, "0\n")?;
-        write_if_exists(GBE_ENABLE1, "0\n")?;
-        write_if_exists(GBE_ENABLE2, "0\n")?;
+        write_pairs(&DISABLE_WRITES, false)?;
         log::info!("Disabled FPSGO throttling (thrm_limit_cpu=-1, gpu_block_boost=-1)");
         Ok(())
     }
 
     pub fn apply_balanced() -> Result<()> {
-        for (path, val) in BALANCED_WRITES {
-            write_if_exists(path, &format!("{}\n", val))?;
-        }
+        write_pairs(&BALANCED_WRITES, false)?;
         log::info!("Applied Balanced FPSGO profile");
         Ok(())
     }
 
     pub fn restore_defaults() -> Result<()> {
-        let writes = [
-            (FPSGO_FORCE_ONOFF, STOCK_FPSGO_FORCE_ONOFF),
-            (FPSGO_ENABLE, STOCK_FPSGO_ENABLE),
-            (FPSGO_GPU_BLOCK_BOOST, STOCK_GPU_BLOCK_BOOST),
-            (FSTB_MARGIN_MODE, STOCK_FSTB_MARGIN_MODE),
-            (FSTB_MARGIN_MODE_GPU, STOCK_FSTB_MARGIN_MODE_GPU),
-            (FBT_DOWN_THROTTLE, STOCK_FBT_DOWN_THROTTLE),
-            (FBT_THRM_ACTIVATE_FPS, STOCK_FBT_THRM_ACTIVATE_FPS),
-            (FBT_THRM_LIMIT_CPU, STOCK_FBT_THRM_LIMIT_CPU),
-            (FBT_ULTRA_RESCUE, STOCK_FBT_ULTRA_RESCUE),
-            (GBE_ENABLE1, STOCK_GBE_ENABLE),
-            (GBE_ENABLE2, STOCK_GBE_ENABLE),
-        ];
-
-        let mut first_err = None;
-        for (path, val) in writes {
-            if let Err(e) = write_if_exists(path, &format!("{}\n", val)) {
-                log::warn!("FPSGO restore warning at {}: {}", path, e);
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-            }
-        }
-
-        match first_err {
-            Some(e) => Err(e),
-            None => {
-                log::info!("Restored stock FPSGO defaults");
-                Ok(())
-            }
-        }
+        write_pairs(&STOCK_WRITES, true)?;
+        log::info!("Restored stock FPSGO defaults");
+        Ok(())
     }
 }

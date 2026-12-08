@@ -10,15 +10,19 @@ use gamespace_agate::kernel::fpsgo::{
     STOCK_FBT_THRM_LIMIT_CPU, STOCK_GPU_BLOCK_BOOST,
 };
 use gamespace_agate::kernel::io::{
-    cmdline_matches_cli_subcommand, compute_lowered_oom_score_adj, is_zombie_or_dead_state,
-    parse_battery_temp_c, parse_proc_stat_state_and_starttime, parse_thermal_zone_temp_c,
-    write_atomic_secure, write_if_exists, ProcessIdentity,
+    cached_first_node, cmdline_matches_cli_subcommand, compute_lowered_oom_score_adj,
+    is_cgroup_top_app, is_zombie_or_dead_state, parse_battery_temp_c,
+    parse_proc_stat_state_and_starttime, parse_thermal_zone_temp_c, probe_first_node,
+    read_first_node, scan_packages_status, select_foreground_package, write_atomic_secure,
+    write_if_exists, ProcCheckResult, ProcessIdentity, ThermalZones,
 };
 use gamespace_agate::kernel::power::{
     evaluate_charge_stop_safety, parse_battery_capacity, ChargeStopSafetyAction, PowerController,
     PowerSafetyConfig, INPUT_SUSPEND_NODE,
 };
-use gamespace_agate::kernel::ppm::throttle_policy_writes;
+use gamespace_agate::kernel::ppm::{
+    discover_cpufreq_policy_dirs, parse_ppm_policy_indices, throttle_policy_writes,
+};
 use gamespace_agate::kernel::snapshot::{KernelSnapshot, NodeEntry};
 use gamespace_agate::kernel::thermal::{
     parse_clabcct_target_mc, sanitize_sspm_value, BYPASS_CLABCCT, BYPASS_CLABCCT_LCMOFF,
@@ -33,13 +37,17 @@ use gamespace_agate::kernel::uclamp::{
     sanitize_stock_uclamp, UclampManager, STOCK_FG_MIN, STOCK_TOP_APP_MIN,
 };
 use gamespace_agate::kernel::uinput::parse_command_line;
-use gamespace_agate::kernel::TelemetrySnapshot;
+use gamespace_agate::kernel::{
+    parse_gpufreq_var_dump_freq_khz, parse_gpufreq_var_dump_load_pct, TelemetrySnapshot,
+};
 use gamespace_agate::{KernelManager, PerformanceLevel, TuningOptions};
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -524,7 +532,7 @@ fn test_power_controller_with_state_dir_sanitizes_invalid_and_nan_config() {
 }
 
 #[test]
-fn test_charge_stop_safety_evaluator_fails_closed_on_missing_capacity_and_temp() {
+fn test_charge_stop_safety_evaluator_fails_closed_on_missing_capacity_and_ignores_temp() {
     let cfg = PowerSafetyConfig::default();
 
     assert_eq!(
@@ -533,11 +541,11 @@ fn test_charge_stop_safety_evaluator_fails_closed_on_missing_capacity_and_temp()
     );
     assert_eq!(
         evaluate_charge_stop_safety(true, false, Some(60), None, &cfg),
-        ChargeStopSafetyAction::TripSafetyAndRestore
+        ChargeStopSafetyAction::KeepCurrent
     );
     assert_eq!(
         evaluate_charge_stop_safety(true, false, Some(60), Some(f32::NAN), &cfg),
-        ChargeStopSafetyAction::TripSafetyAndRestore
+        ChargeStopSafetyAction::KeepCurrent
     );
     assert_eq!(
         evaluate_charge_stop_safety(true, false, Some(20), Some(35.0), &cfg),
@@ -545,7 +553,7 @@ fn test_charge_stop_safety_evaluator_fails_closed_on_missing_capacity_and_temp()
     );
     assert_eq!(
         evaluate_charge_stop_safety(true, false, Some(60), Some(48.0), &cfg),
-        ChargeStopSafetyAction::TripSafetyAndRestore
+        ChargeStopSafetyAction::KeepCurrent
     );
     assert_eq!(
         evaluate_charge_stop_safety(true, false, Some(60), Some(42.5), &cfg),
@@ -1169,4 +1177,209 @@ fn test_revert_emergency_script_resumes_thermal_daemons_after_kernel_nodes() {
     }
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_dual_kernel_runtime_auto_probe_and_thermal_zones_max() {
+    let dir = temp_test_dir("auto_probe");
+    let missing = dir.join("missing_node");
+    let present_a = dir.join("node_a");
+    let present_b = dir.join("node_b");
+    fs::write(&present_a, "42000\n").unwrap();
+    fs::write(&present_b, "51000\n").unwrap();
+
+    let missing_s = missing.to_string_lossy().into_owned();
+    let present_a_s = present_a.to_string_lossy().into_owned();
+    let present_b_s = present_b.to_string_lossy().into_owned();
+
+    assert_eq!(
+        probe_first_node(&[&missing_s, &present_a_s, &present_b_s]),
+        Some(present_a_s.as_str())
+    );
+    assert_eq!(probe_first_node(&[&missing_s]), None);
+    assert_eq!(
+        read_first_node(&[&missing_s, &present_b_s]).unwrap().trim(),
+        "51000"
+    );
+    assert!(read_first_node(&[&missing_s]).is_err());
+
+    static MISSING_CACHE: OnceLock<Option<&'static str>> = OnceLock::new();
+    assert_eq!(
+        cached_first_node(
+            &MISSING_CACHE,
+            &["/nonexistent/agate/probe_a", "/nonexistent/agate/probe_b"]
+        ),
+        None
+    );
+
+    let cpu_zone = dir.join("cpu_temp");
+    let ap_zone = dir.join("ap_temp");
+    fs::write(&cpu_zone, "56500\n").unwrap();
+    fs::write(&ap_zone, "49200\n").unwrap();
+    let boot_id = KernelSnapshot::read_boot_id();
+    fs::write(
+        dir.join("thermal_zones.cache"),
+        format!(
+            "{}\n{}\n{}\n",
+            boot_id,
+            cpu_zone.to_string_lossy(),
+            ap_zone.to_string_lossy()
+        ),
+    )
+    .unwrap();
+    let zones = ThermalZones::load_cached_or_discover(&dir);
+    assert!((zones.max_soc_temp_c().unwrap() - 56.5).abs() < 0.01);
+
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_ppm_dual_kernel_policy_parser_and_lineage_revert_branch() {
+    let oss_status = "\
+[0] PPM_POLICY_PTPOD: enabled
+[3] PPM_POLICY_PWR_THRO: enabled
+[4] PPM_POLICY_THERMAL: disabled
+[5] PPM_POLICY_DLPT: enabled
+[6] PPM_POLICY_HARD_USER_LIMIT: enabled
+";
+    assert_eq!(
+        parse_ppm_policy_indices(oss_status),
+        (vec![3, 4, 5], Some(6))
+    );
+
+    let lineage_status = "\
+[0] PPM_POLICY_PTPOD: enabled
+[1] PPM_POLICY_PWR_THRO: enabled
+[1] PPM_POLICY_PWR_THRO: duplicate
+[2] PPM_POLICY_THERMAL: enabled
+[3] PPM_POLICY_DLPT: enabled
+[4] PPM_POLICY_LCM_OFF: enabled
+[5] PPM_POLICY_SYS_BOOST: enabled
+[6] PPM_POLICY_HICA: enabled
+bad line without brackets
+[not_int] PPM_POLICY_THERMAL: enabled
+";
+    assert_eq!(
+        parse_ppm_policy_indices(lineage_status),
+        (vec![1, 2, 3], None)
+    );
+    assert_eq!(parse_ppm_policy_indices(""), (Vec::new(), None));
+
+    let _ = discover_cpufreq_policy_dirs();
+
+    let dir = temp_test_dir("lineage_revert");
+    let snap = KernelSnapshot::capture_clean_or_stock_table_in("boot-lineage", &dir);
+    let script_path = KernelSnapshot::write_revert_script_with_snapshot(&dir, Some(&snap)).unwrap();
+    let script = fs::read_to_string(&script_path).unwrap();
+    assert!(script.contains("/sys/devices/system/cpu/cpufreq/policy*"));
+    assert!(script.contains("PPM_POLICY_(PWR_THRO|THERMAL)"));
+    assert!(script.contains("printf \"1 1\\n\""));
+    assert!(script.contains("printf \"2 1\\n\""));
+    let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn test_thermal_sspm_prefix_clabcct_and_ged_var_dump_parsers() {
+    assert_eq!(
+        sanitize_sspm_value(Some("tscpu_sspm_thermal_throttle:0\n")),
+        "0"
+    );
+    assert_eq!(
+        sanitize_sspm_value(Some("tscpu_sspm_thermal_throttle:1\n")),
+        "1"
+    );
+    assert_eq!(
+        sanitize_sspm_value(Some("tscpu_sspm_thermal_throttle: 1")),
+        "1"
+    );
+    assert_eq!(
+        sanitize_sspm_value(Some("tscpu_sspm_thermal_throttle:99")),
+        "0"
+    );
+
+    assert_eq!(
+        parse_clabcct_target_mc("48000 1000 3000\nextra line"),
+        Some(48000)
+    );
+    assert_eq!(parse_clabcct_target_mc("0 99000 1000"), Some(99000));
+    assert_eq!(parse_clabcct_target_mc("0 9999 1000"), None);
+    assert_eq!(parse_clabcct_target_mc(""), None);
+
+    let dump = "idx: 1, freq: 720000, vgpu: 700000\ngpu_loading = 135\n";
+    assert_eq!(parse_gpufreq_var_dump_freq_khz(dump), Some(720_000));
+    assert_eq!(parse_gpufreq_var_dump_load_pct(dump), Some(100));
+    assert_eq!(parse_gpufreq_var_dump_load_pct("gpu_loading: 0"), Some(0));
+    assert_eq!(parse_gpufreq_var_dump_load_pct("no_load_field"), None);
+    assert_eq!(parse_gpufreq_var_dump_freq_khz("freq: abc"), None);
+
+    let _ = DisplayController::read_current_fps();
+    let power = PowerController::default();
+    let _ = power.is_supported();
+    let _ = power.read_suspended_opt();
+    let _ = power.read_voltage_now_uv();
+    let _ = power.read_current_now_ua();
+    let _ = power.read_battery_status();
+}
+
+#[test]
+fn test_proc_check_helpers_and_cli_binary_contract() {
+    assert!(is_cgroup_top_app("3:cpuset:/top-app\n"));
+    assert!(is_cgroup_top_app("0::/uid_10200/top-app\n"));
+    assert!(!is_cgroup_top_app("3:cpuset:/restricted\n"));
+
+    let pkgs = vec!["com.game.alpha".to_string(), "com.game.beta".to_string()];
+    assert_eq!(
+        select_foreground_package(&[(0, false, Some(200)), (1, false, Some(0))], &pkgs).as_deref(),
+        Some("com.game.beta")
+    );
+    assert_eq!(
+        select_foreground_package(&[(0, true, Some(50)), (1, false, Some(-100))], &pkgs).as_deref(),
+        Some("com.game.alpha")
+    );
+
+    let empty_res = scan_packages_status(&["   ".to_string(), "".to_string()]);
+    assert_eq!(
+        empty_res,
+        ProcCheckResult {
+            alive: Vec::new(),
+            foreground: None
+        }
+    );
+
+    let bin = env!("CARGO_BIN_EXE_gamespace_cli");
+    for args in [
+        &["proc-check"][..],
+        &["proc-check", "com.agate.nonexistent.game.pkg", "  "][..],
+    ] {
+        let out = Command::new(bin).args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "gamespace_cli {:?} failed: status={:?}, stderr={}",
+            args,
+            out.status,
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8(out.stdout).unwrap();
+        assert_eq!(
+            stdout.lines().count(),
+            1,
+            "expected single-line JSON for {:?}, got {:?}",
+            args,
+            stdout
+        );
+        let json: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+        assert_eq!(json["alive"], serde_json::json!([]));
+        assert!(json["foreground"].is_null());
+    }
+}
+
+#[test]
+fn test_fpsgo_is_stock_force_onoff_accepts_numeric_and_kernel_readback() {
+    use gamespace_agate::kernel::fpsgo::is_stock_force_onoff;
+    for stock in ["2", "2\n", "free", "free\n", "FREE"] {
+        assert!(is_stock_force_onoff(stock), "expected stock for {:?}", stock);
+    }
+    for dirty in ["0", "1", "force off", "force on", ""] {
+        assert!(!is_stock_force_onoff(dirty), "expected non-stock for {:?}", dirty);
+    }
 }

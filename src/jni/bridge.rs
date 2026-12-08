@@ -4,9 +4,6 @@ use jni::JNIEnv;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::{Mutex, Once};
 
-use crate::kernel::ppm::PpmController;
-use crate::kernel::snapshot::KernelSnapshot;
-use crate::kernel::thermal::ThermalController;
 use crate::kernel::{KernelManager, TelemetrySnapshot};
 
 static LOGGER_INIT: Once = Once::new();
@@ -142,28 +139,7 @@ pub extern "system" fn Java_com_agate_gamebooster_service_GameSpaceNative_native
         with_kernel(|km| {
             km.power.update_safety_config(floor, max_temp);
             match km.power.tick_safety_monitor() {
-                Ok(true) => {
-                    // If charging was re-enabled due to battery over-temperature, also re-enable
-                    // PPM throttling policies and restore thermal limits so standalone callers
-                    // never leave bypass limits raised.
-                    if let Ok(temp_c) = km.power.read_battery_temperature() {
-                        if temp_c >= km.power.config().max_battery_temp_c {
-                            let _ = PpmController::set_throttling_policies_enabled(true);
-                            let sspm = km.snapshot_sspm_stock().or_else(|| {
-                                KernelSnapshot::load_existing_for_current_boot(km.state_dir())
-                                    .map(|s| s.sspm_thermal_throttle_value().to_string())
-                            });
-                            if ThermalController::restore_thermal_defaults_with_sspm(
-                                sspm.as_deref(),
-                            )
-                            .is_ok()
-                            {
-                                km.mark_thermal_bypass_active(false);
-                            }
-                        }
-                    }
-                    JNI_TRUE
-                }
+                Ok(true) => JNI_TRUE,
                 Ok(false) => JNI_FALSE,
                 Err(e) => {
                     log::warn!("nativeTickSafetyMonitor error: {}", e);

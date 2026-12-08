@@ -1,6 +1,7 @@
 package com.agate.gamebooster.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalAnimationApi
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -78,6 +79,7 @@ data class SidebarControlState(
     val refreshRate: Int = 120,
     val touchProfile: TouchProfile = TouchProfile.defaultProfile(),
     val isBypassCharging: Boolean = false,
+    val isThermalDisabled: Boolean = false,
     val isGyroLockActive: Boolean = false,
     val isDndEnabled: Boolean = false,
     val isRecording: Boolean = false,
@@ -112,6 +114,7 @@ fun DualSidebarOverlay(
     onTouchProfileCommit: (TouchProfile) -> Unit,
     onToggleGyroLock: (Boolean) -> Unit,
     onToggleBypassCharging: (Boolean) -> Unit,
+    onToggleThermalDisabled: (Boolean) -> Unit = {},
     onCleanRam: () -> Unit,
     onToggleDnd: (Boolean) -> Unit,
     onToggleRecord: () -> Unit,
@@ -137,6 +140,11 @@ fun DualSidebarOverlay(
     var showMappingSubPanel by remember { mutableStateOf(false) }
     var mappingInnerBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
 
+    val dismissAction = remember { { currentOnDismiss() } }
+    val setShowTouchSubPanel = remember { { show: Boolean -> showTouchSubPanel = show } }
+    val setShowMappingSubPanel = remember { { show: Boolean -> showMappingSubPanel = show } }
+    val setMappingBackHandler = remember { { handler: (() -> Boolean)? -> mappingInnerBackHandler = handler } }
+
     LaunchedEffect(visible) {
         if (!visible) {
             showTouchSubPanel = false
@@ -149,9 +157,8 @@ fun DualSidebarOverlay(
         onRegisterBackHandler?.invoke {
             when {
                 showMappingSubPanel -> {
-                    if (mappingInnerBackHandler?.invoke() == true) {
-                        true
-                    } else {
+                    if (mappingInnerBackHandler?.invoke() == true) true
+                    else {
                         showMappingSubPanel = false
                         true
                     }
@@ -163,19 +170,16 @@ fun DualSidebarOverlay(
                 else -> false
             }
         }
-        onDispose {
-            onRegisterBackHandler?.invoke { false }
-        }
+        onDispose { onRegisterBackHandler?.invoke { false } }
     }
 
-    CompositionLocalProvider(
-        LocalMinimumInteractiveComponentEnforcement provides false
-    ) {
+    CompositionLocalProvider(LocalMinimumInteractiveComponentEnforcement provides false) {
         AnimatedVisibility(
             visible = visible,
             enter = fadeIn(animationSpec = tween(180)),
             exit = fadeOut(animationSpec = tween(180))
         ) {
+            val animScope = this
             val screenWidthDp = LocalConfiguration.current.screenWidthDp
             val density = LocalDensity.current
             val layoutDirection = LocalLayoutDirection.current
@@ -193,6 +197,56 @@ fun DualSidebarOverlay(
             ) {
                 val isPortrait = screenWidthDp < 600 || maxWidth < 512.dp
 
+                val renderLeft: @Composable (Modifier, Boolean) -> Unit = { panelModifier, useContainer ->
+                    LeftPerformancePanel(
+                        telemetryFlow = telemetryFlow,
+                        gyroHzFlow = gyroHzFlow,
+                        state = state,
+                        showTouchSubPanel = showTouchSubPanel,
+                        onShowTouchSubPanelChange = setShowTouchSubPanel,
+                        onSelectPerfLevel = onSelectPerfLevel,
+                        onSelectRefreshRate = onSelectRefreshRate,
+                        onTouchProfileChange = onTouchProfileChange,
+                        onTouchProfileCommit = onTouchProfileCommit,
+                        onToggleGyroLock = onToggleGyroLock,
+                        onToggleBypassCharging = onToggleBypassCharging,
+                        onToggleThermalDisabled = onToggleThermalDisabled,
+                        modifier = panelModifier,
+                        useContainer = useContainer
+                    )
+                }
+
+                val renderRight: @Composable (Modifier, Boolean) -> Unit = { panelModifier, useContainer ->
+                    RightToolsPanel(
+                        state = state,
+                        brightnessFlow = brightnessFlow,
+                        volumeFlow = volumeFlow,
+                        showMappingSubPanel = showMappingSubPanel,
+                        onShowMappingSubPanelChange = setShowMappingSubPanel,
+                        onRegisterMappingBackHandler = setMappingBackHandler,
+                        onCleanRam = onCleanRam,
+                        onToggleDnd = onToggleDnd,
+                        onToggleRecord = onToggleRecord,
+                        onTakeScreenshot = onTakeScreenshot,
+                        onToggleMute = onToggleMute,
+                        onBrightnessChange = onBrightnessChange,
+                        onVolumeChange = onVolumeChange,
+                        onLaunchFloatingApp = onLaunchFloatingApp,
+                        onSetMappingEnabled = onSetMappingEnabled,
+                        onEnterMappingEdit = onEnterMappingEdit,
+                        onAddMappingNode = onAddMappingNode,
+                        onSelectMappingProfile = onSelectMappingProfile,
+                        onCreateMappingProfile = onCreateMappingProfile,
+                        onRenameMappingProfile = onRenameMappingProfile,
+                        onSaveMappingProfile = onSaveMappingProfile,
+                        onDeleteMappingProfile = onDeleteMappingProfile,
+                        onClearMappingNodes = onClearMappingNodes,
+                        onToggleMappingTargetPreview = onToggleMappingTargetPreview,
+                        modifier = panelModifier,
+                        useContainer = useContainer
+                    )
+                }
+
                 if (isPortrait) {
                     val isLeftDock = state.edgeSide != "right"
                     val dockWidthDp = (maxWidth.value - 52f)
@@ -200,52 +254,21 @@ fun DualSidebarOverlay(
                         .coerceAtMost((maxWidth.value - 36f).coerceAtLeast(180f))
                         .dp
                     val colorScheme = MaterialTheme.colorScheme
-                    var dockDragAccum by remember { mutableFloatStateOf(0f) }
 
-                    Row(
-                        modifier = Modifier.fillMaxSize(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(modifier = Modifier.fillMaxSize(), verticalAlignment = Alignment.CenterVertically) {
                         if (!isLeftDock) {
-                            DockDismissArea(
-                                onDismiss = { currentOnDismiss() },
-                                modifier = Modifier.weight(1f)
-                            )
+                            DockDismissArea(onDismiss = dismissAction, modifier = Modifier.weight(1f))
                         }
 
                         Surface(
-                            modifier = Modifier
-                                .animateEnterExit(
-                                    enter = slideInHorizontally(animationSpec = tween(220)) {
-                                        val offset = if (isLeftDock) -it else it
-                                        if (layoutDirection == LayoutDirection.Rtl) -offset else offset
-                                    },
-                                    exit = slideOutHorizontally(animationSpec = tween(180)) {
-                                        val offset = if (isLeftDock) -it else it
-                                        if (layoutDirection == LayoutDirection.Rtl) -offset else offset
-                                    }
-                                )
+                            modifier = animScope.sidebarSlide(
+                                modifier = Modifier,
+                                fromLeft = isLeftDock,
+                                layoutDirection = layoutDirection
+                            )
                                 .width(dockWidthDp)
                                 .fillMaxHeight()
-                                .pointerInput(isLeftDock, dismissThresholdPx, rtlSign) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { dockDragAccum = 0f },
-                                        onDragCancel = { dockDragAccum = 0f },
-                                        onDragEnd = { dockDragAccum = 0f },
-                                        onHorizontalDrag = { _, dragAmount ->
-                                            dockDragAccum += dragAmount * rtlSign
-                                            val shouldDismiss = if (isLeftDock) {
-                                                dockDragAccum < -dismissThresholdPx
-                                            } else {
-                                                dockDragAccum > dismissThresholdPx
-                                            }
-                                            if (shouldDismiss) {
-                                                dockDragAccum = 0f
-                                                currentOnDismiss()
-                                            }
-                                        }
-                                    )
-                                },
+                                .swipeToDismissSidebar(dismissThresholdPx, rtlSign, isLeftDock, dismissAction),
                             shape = RoundedCornerShape(24.dp),
                             color = colorScheme.surfaceContainer.copy(alpha = 0.94f),
                             border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.65f)),
@@ -258,165 +281,51 @@ fun DualSidebarOverlay(
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                LeftPerformancePanel(
-                                    telemetryFlow = telemetryFlow,
-                                    gyroHzFlow = gyroHzFlow,
-                                    state = state,
-                                    showTouchSubPanel = showTouchSubPanel,
-                                    onShowTouchSubPanelChange = { showTouchSubPanel = it },
-                                    onSelectPerfLevel = onSelectPerfLevel,
-                                    onSelectRefreshRate = onSelectRefreshRate,
-                                    onTouchProfileChange = onTouchProfileChange,
-                                    onTouchProfileCommit = onTouchProfileCommit,
-                                    onToggleGyroLock = onToggleGyroLock,
-                                    onToggleBypassCharging = onToggleBypassCharging,
-                                    useContainer = false
-                                )
+                                renderLeft(Modifier, false)
                                 HorizontalDivider(
                                     color = colorScheme.outlineVariant.copy(alpha = 0.65f),
                                     thickness = 0.8.dp
                                 )
-                                RightToolsPanel(
-                                    state = state,
-                                    brightnessFlow = brightnessFlow,
-                                    volumeFlow = volumeFlow,
-                                    showMappingSubPanel = showMappingSubPanel,
-                                    onShowMappingSubPanelChange = { showMappingSubPanel = it },
-                                    onRegisterMappingBackHandler = { mappingInnerBackHandler = it },
-                                    onCleanRam = onCleanRam,
-                                    onToggleDnd = onToggleDnd,
-                                    onToggleRecord = onToggleRecord,
-                                    onTakeScreenshot = onTakeScreenshot,
-                                    onToggleMute = onToggleMute,
-                                    onBrightnessChange = onBrightnessChange,
-                                    onVolumeChange = onVolumeChange,
-                                    onLaunchFloatingApp = onLaunchFloatingApp,
-                                    onSetMappingEnabled = onSetMappingEnabled,
-                                    onEnterMappingEdit = onEnterMappingEdit,
-                                    onAddMappingNode = onAddMappingNode,
-                                    onSelectMappingProfile = onSelectMappingProfile,
-                                    onCreateMappingProfile = onCreateMappingProfile,
-                                    onRenameMappingProfile = onRenameMappingProfile,
-                                    onSaveMappingProfile = onSaveMappingProfile,
-                                    onDeleteMappingProfile = onDeleteMappingProfile,
-                                    onClearMappingNodes = onClearMappingNodes,
-                                    onToggleMappingTargetPreview = onToggleMappingTargetPreview,
-                                    useContainer = false
-                                )
+                                renderRight(Modifier, false)
                             }
                         }
 
                         if (isLeftDock) {
-                            DockDismissArea(
-                                onDismiss = { currentOnDismiss() },
-                                modifier = Modifier.weight(1f)
-                            )
+                            DockDismissArea(onDismiss = dismissAction, modifier = Modifier.weight(1f))
                         }
                     }
                 } else {
                     val panelWidthDp = ((maxWidth.value - 72f) / 2f).coerceIn(220f, 278f).dp
-                    var leftDragAccum by remember { mutableFloatStateOf(0f) }
-                    var rightDragAccum by remember { mutableFloatStateOf(0f) }
 
                     Row(
                         modifier = Modifier.fillMaxSize(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        LeftPerformancePanel(
-                            telemetryFlow = telemetryFlow,
-                            gyroHzFlow = gyroHzFlow,
-                            state = state,
-                            showTouchSubPanel = showTouchSubPanel,
-                            onShowTouchSubPanelChange = { showTouchSubPanel = it },
-                            onSelectPerfLevel = onSelectPerfLevel,
-                            onSelectRefreshRate = onSelectRefreshRate,
-                            onTouchProfileChange = onTouchProfileChange,
-                            onTouchProfileCommit = onTouchProfileCommit,
-                            onToggleGyroLock = onToggleGyroLock,
-                            onToggleBypassCharging = onToggleBypassCharging,
-                            modifier = Modifier
-                                .animateEnterExit(
-                                    enter = slideInHorizontally(animationSpec = tween(220)) {
-                                        if (layoutDirection == LayoutDirection.Rtl) it else -it
-                                    },
-                                    exit = slideOutHorizontally(animationSpec = tween(180)) {
-                                        if (layoutDirection == LayoutDirection.Rtl) it else -it
-                                    }
-                                )
+                        renderLeft(
+                            animScope.sidebarSlide(
+                                modifier = Modifier,
+                                fromLeft = true,
+                                layoutDirection = layoutDirection
+                            )
                                 .width(panelWidthDp)
                                 .fillMaxHeight()
-                                .pointerInput(dismissThresholdPx, rtlSign) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { leftDragAccum = 0f },
-                                        onDragCancel = { leftDragAccum = 0f },
-                                        onDragEnd = { leftDragAccum = 0f },
-                                        onHorizontalDrag = { _, dragAmount ->
-                                            leftDragAccum += dragAmount * rtlSign
-                                            if (leftDragAccum < -dismissThresholdPx) {
-                                                leftDragAccum = 0f
-                                                currentOnDismiss()
-                                            }
-                                        }
-                                    )
-                                }
+                                .swipeToDismissSidebar(dismissThresholdPx, rtlSign, dismissOnNegative = true, dismissAction),
+                            true
                         )
 
-                        DockDismissArea(
-                            onDismiss = { currentOnDismiss() },
-                            modifier = Modifier.weight(1f)
-                        )
+                        DockDismissArea(onDismiss = dismissAction, modifier = Modifier.weight(1f))
 
-                        RightToolsPanel(
-                            state = state,
-                            brightnessFlow = brightnessFlow,
-                            volumeFlow = volumeFlow,
-                            showMappingSubPanel = showMappingSubPanel,
-                            onShowMappingSubPanelChange = { showMappingSubPanel = it },
-                            onRegisterMappingBackHandler = { mappingInnerBackHandler = it },
-                            onCleanRam = onCleanRam,
-                            onToggleDnd = onToggleDnd,
-                            onToggleRecord = onToggleRecord,
-                            onTakeScreenshot = onTakeScreenshot,
-                            onToggleMute = onToggleMute,
-                            onBrightnessChange = onBrightnessChange,
-                            onVolumeChange = onVolumeChange,
-                            onLaunchFloatingApp = onLaunchFloatingApp,
-                            onSetMappingEnabled = onSetMappingEnabled,
-                            onEnterMappingEdit = onEnterMappingEdit,
-                            onAddMappingNode = onAddMappingNode,
-                            onSelectMappingProfile = onSelectMappingProfile,
-                            onCreateMappingProfile = onCreateMappingProfile,
-                            onRenameMappingProfile = onRenameMappingProfile,
-                            onSaveMappingProfile = onSaveMappingProfile,
-                            onDeleteMappingProfile = onDeleteMappingProfile,
-                            onClearMappingNodes = onClearMappingNodes,
-                            onToggleMappingTargetPreview = onToggleMappingTargetPreview,
-                            modifier = Modifier
-                                .animateEnterExit(
-                                    enter = slideInHorizontally(animationSpec = tween(220)) {
-                                        if (layoutDirection == LayoutDirection.Rtl) -it else it
-                                    },
-                                    exit = slideOutHorizontally(animationSpec = tween(180)) {
-                                        if (layoutDirection == LayoutDirection.Rtl) -it else it
-                                    }
-                                )
+                        renderRight(
+                            animScope.sidebarSlide(
+                                modifier = Modifier,
+                                fromLeft = false,
+                                layoutDirection = layoutDirection
+                            )
                                 .width(panelWidthDp)
                                 .fillMaxHeight()
-                                .pointerInput(dismissThresholdPx, rtlSign) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { rightDragAccum = 0f },
-                                        onDragCancel = { rightDragAccum = 0f },
-                                        onDragEnd = { rightDragAccum = 0f },
-                                        onHorizontalDrag = { _, dragAmount ->
-                                            rightDragAccum += dragAmount * rtlSign
-                                            if (rightDragAccum > dismissThresholdPx) {
-                                                rightDragAccum = 0f
-                                                currentOnDismiss()
-                                            }
-                                        }
-                                    )
-                                }
+                                .swipeToDismissSidebar(dismissThresholdPx, rtlSign, dismissOnNegative = false, dismissAction),
+                            true
                         )
                     }
                 }
@@ -425,11 +334,56 @@ fun DualSidebarOverlay(
     }
 }
 
+@OptIn(ExperimentalAnimationApi::class)
+@Composable
+private fun AnimatedVisibilityScope.sidebarSlide(
+    modifier: Modifier,
+    fromLeft: Boolean,
+    layoutDirection: LayoutDirection
+): Modifier = modifier.animateEnterExit(
+    enter = slideInHorizontally(animationSpec = tween(220)) { width ->
+        val raw = if (fromLeft) -width else width
+        if (layoutDirection == LayoutDirection.Rtl) -raw else raw
+    },
+    exit = slideOutHorizontally(animationSpec = tween(180)) { width ->
+        val raw = if (fromLeft) -width else width
+        if (layoutDirection == LayoutDirection.Rtl) -raw else raw
+    }
+)
+
+@Composable
+private fun Modifier.swipeToDismissSidebar(
+    dismissThresholdPx: Float,
+    rtlSign: Float,
+    dismissOnNegative: Boolean,
+    onDismiss: () -> Unit
+): Modifier {
+    var dragAccum by remember { mutableFloatStateOf(0f) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
+    return pointerInput(dismissOnNegative, dismissThresholdPx, rtlSign) {
+        detectHorizontalDragGestures(
+            onDragStart = { dragAccum = 0f },
+            onDragCancel = { dragAccum = 0f },
+            onDragEnd = { dragAccum = 0f },
+            onHorizontalDrag = { _, dragAmount ->
+                dragAccum += dragAmount * rtlSign
+                val triggered = if (dismissOnNegative) dragAccum < -dismissThresholdPx
+                else dragAccum > dismissThresholdPx
+                if (triggered) {
+                    dragAccum = 0f
+                    currentOnDismiss()
+                }
+            }
+        )
+    }
+}
+
 @Composable
 private fun DockDismissArea(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxHeight()
@@ -437,10 +391,6 @@ private fun DockDismissArea(
                 contentDescription = "Dismiss sidebar"
                 role = Role.Button
             }
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            )
+            .clickable(interactionSource = interactionSource, indication = null, onClick = onDismiss)
     )
 }

@@ -91,4 +91,23 @@ class TouchOverlayManagerHelperTest {
         assertEquals(0, MappingEditorUi.offsetCoordPx(50, -120, 1080))
         assertEquals(2399, MappingEditorUi.offsetCoordPx(Int.MAX_VALUE, 200, 2400))
     }
+
+    @Test
+    fun screenNormToProfileCoordPxAndNodeCounterHandleEdgeInputs() {
+        assertEquals(
+            1200 to 540,
+            TouchOverlayManager.screenNormToProfileCoordPx(Float.NaN, Float.POSITIVE_INFINITY, 2400 to 1080)
+        )
+        assertEquals(0 to 0, TouchOverlayManager.screenNormToProfileCoordPx(0.5f, 0.5f, 0 to 1))
+        assertEquals(
+            13,
+            TouchOverlayManager.computeNextNodeCounter(
+                listOf(
+                    MappingNodeConfig(label = "K"),
+                    MappingNodeConfig(label = "K-1"),
+                    MappingNodeConfig(label = " K12 ")
+                )
+            )
+        )
+    }
 }

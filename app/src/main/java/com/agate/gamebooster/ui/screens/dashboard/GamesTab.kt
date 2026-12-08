@@ -41,6 +41,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,28 +69,17 @@ import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.model.AppEntry
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.theme.AppIcons
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.util.Locale
+import kotlin.reflect.KProperty1
 
 private val ADD_GAME_CARD_DASH_EFFECT = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
 
 @Composable
-internal fun GamesTab(
-    libraryApps: List<AppEntry>,
-    selectedPackageName: String?,
-    onSelectGame: (String) -> Unit,
-    isRootGranted: Boolean?,
-    onRetryRoot: () -> Unit,
-    socTempC: Int?,
-    batTempC: Int?,
-    autoGameDetection: Boolean,
-    isLaunching: Boolean,
-    onToggleAutoDetection: (Boolean) -> Unit,
-    onAddGameClick: () -> Unit,
-    onMenuClick: (AppEntry) -> Unit,
-    onLaunchGame: (AppEntry) -> Unit
-) {
+internal fun GamesTab(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
+    val onOpenAddGame = remember(stateHolder) { { stateHolder.setAddGameDialogOpen(true) } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -116,120 +108,131 @@ internal fun GamesTab(
                     fontSize = 14.sp,
                     color = colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                 )
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        if (libraryApps.size == 1) "%d game" else "%d games",
-                        libraryApps.size
-                    ),
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colorScheme.onSurfaceVariant,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1
-                )
+                GameLibraryCountText(stateHolder = stateHolder)
             }
 
-            Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .toggleable(
-                        value = autoGameDetection,
-                        role = Role.Switch,
-                        onValueChange = { next ->
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onToggleAutoDetection(next)
-                        }
-                    )
-                    .padding(horizontal = 6.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = "Auto-boost",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Switch(
-                    checked = autoGameDetection,
-                    onCheckedChange = null,
-                    colors = SwitchDefaults.colors(
-                        checkedThumbColor = colorScheme.onPrimary,
-                        checkedTrackColor = colorScheme.primary,
-                        uncheckedThumbColor = colorScheme.outline,
-                        uncheckedTrackColor = colorScheme.surfaceContainerHighest
-                    )
-                )
-            }
+            AutoBoostToggleRow(stateHolder = stateHolder)
         }
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        BoxWithConstraints(
+        GamesLibraryCarousel(
+            stateHolder = stateHolder,
+            onAddGameClick = onOpenAddGame,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-        ) {
-            if (libraryApps.isNotEmpty()) {
-                val activePackage = libraryApps.firstOrNull { it.packageName == selectedPackageName }?.packageName
-                    ?: libraryApps.first().packageName
-                val cardGap = 12.dp
-                val cardWidth = ((maxWidth - cardGap * 2) / 3f).coerceIn(216.dp, 280.dp)
-
-                LazyRow(
-                    modifier = Modifier.fillMaxSize(),
-                    horizontalArrangement = Arrangement.spacedBy(cardGap)
-                ) {
-                    items(libraryApps, key = { it.packageName }) { app ->
-                        GameProfileSliderCard(
-                            app = app,
-                            cardWidth = cardWidth,
-                            isSelected = app.packageName == activePackage,
-                            isLaunching = isLaunching,
-                            onSelect = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onSelectGame(app.packageName)
-                            },
-                            onCustomizeClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onMenuClick(app)
-                            },
-                            onPlayClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onLaunchGame(app)
-                            }
-                        )
-                    }
-
-                    item(key = "add_game_slider_card") {
-                        AddGameSliderCard(
-                            cardWidth = cardWidth,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onAddGameClick()
-                            }
-                        )
-                    }
-                }
-            } else {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    EmptyLibraryCard(onAddGameClick = onAddGameClick)
-                }
-            }
-        }
+        )
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        DeviceStatusStrip(
-            isRootGranted = isRootGranted,
-            onRetryRoot = onRetryRoot,
-            socTempC = socTempC,
-            batTempC = batTempC
+        DeviceStatusStrip(stateHolder = stateHolder)
+    }
+}
+
+@Composable
+private fun GameLibraryCountText(stateHolder: DashboardStateHolder) {
+    val colorScheme = MaterialTheme.colorScheme
+    val gameCount by remember(stateHolder) {
+        stateHolder.uiState.map { it.libraryApps.size }.distinctUntilChanged()
+    }.collectAsState(initial = stateHolder.uiState.value.libraryApps.size)
+
+    val countLabel = remember(gameCount) {
+        if (gameCount == 1) "1 game" else String.format(Locale.US, "%d games", gameCount)
+    }
+    Text(
+        text = countLabel,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        color = colorScheme.onSurfaceVariant,
+        style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum"),
+        maxLines = 1
+    )
+}
+
+@Composable
+private fun AutoBoostToggleRow(stateHolder: DashboardStateHolder) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val autoGameDetection by stateHolder.collectSlice(DashboardUiState::autoGameDetection)
+    val onToggle = remember(stateHolder) {
+        { next: Boolean ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            stateHolder.toggleAutoDetection(next)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .toggleable(
+                value = autoGameDetection,
+                role = Role.Switch,
+                onValueChange = onToggle
+            )
+            .padding(horizontal = 6.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            text = "Auto-boost",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Medium,
+            color = colorScheme.onSurfaceVariant
         )
+        Switch(
+            checked = autoGameDetection,
+            onCheckedChange = null,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = colorScheme.onPrimary,
+                checkedTrackColor = colorScheme.primary,
+                uncheckedThumbColor = colorScheme.outline,
+                uncheckedTrackColor = colorScheme.surfaceContainerHighest
+            )
+        )
+    }
+}
+
+@Composable
+private fun GamesLibraryCarousel(
+    stateHolder: DashboardStateHolder,
+    onAddGameClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val libraryApps by stateHolder.collectSlice(DashboardUiState::libraryApps)
+    val selectedPackageName by stateHolder.collectSlice(DashboardUiState::selectedGamePackage)
+
+    BoxWithConstraints(modifier = modifier) {
+        if (libraryApps.isNotEmpty()) {
+            val activePackage = remember(libraryApps, selectedPackageName) {
+                libraryApps.firstOrNull { it.packageName == selectedPackageName }?.packageName
+                    ?: libraryApps.first().packageName
+            }
+            val cardGap = 12.dp
+            val cardWidth = ((maxWidth - cardGap * 2) / 3f).coerceIn(216.dp, 280.dp)
+
+            LazyRow(
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(cardGap)
+            ) {
+                items(libraryApps, key = { it.packageName }) { app ->
+                    GameProfileSliderCard(
+                        app = app,
+                        cardWidth = cardWidth,
+                        isSelected = app.packageName == activePackage,
+                        stateHolder = stateHolder
+                    )
+                }
+
+                item(key = "add_game_slider_card") {
+                    AddGameSliderCard(cardWidth = cardWidth, onClick = onAddGameClick)
+                }
+            }
+        } else {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                EmptyLibraryCard(onAddGameClick = onAddGameClick)
+            }
+        }
     }
 }
 
@@ -241,11 +244,7 @@ fun formatActiveFeatureSummary(app: AppEntry): String {
         if (app.isGyroLockEnabled && !isEco) add("Gyro")
         if (app.isOverlayEnabled) add("Sidebar")
     }
-    return if (enabled.isNotEmpty()) {
-        enabled.joinToString(" · ")
-    } else {
-        "Touch ${app.touchProfile.modeLabel}"
-    }
+    return if (enabled.isNotEmpty()) enabled.joinToString(" · ") else "Touch ${app.touchProfile.modeLabel}"
 }
 
 @Composable
@@ -253,16 +252,30 @@ private fun GameProfileSliderCard(
     app: AppEntry,
     cardWidth: Dp,
     isSelected: Boolean,
-    isLaunching: Boolean,
-    onSelect: () -> Unit,
-    onCustomizeClick: () -> Unit,
-    onPlayClick: () -> Unit
+    stateHolder: DashboardStateHolder
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val perfShort = when (app.perfLevel) {
-        "powersave" -> "Eco"
-        "balanced" -> "Balanced"
-        else -> "Extreme"
+    val haptic = LocalHapticFeedback.current
+    val perfSubtitle = remember(app.perfLevel, app.refreshRate) {
+        val perfShort = when (app.perfLevel) {
+            "powersave" -> "Eco"
+            "balanced" -> "Balanced"
+            else -> "Extreme"
+        }
+        String.format(Locale.US, "%s · %d Hz", perfShort, app.refreshRate)
+    }
+    val featureSummary = remember(app) { formatActiveFeatureSummary(app) }
+    val onSelect = remember(stateHolder, app.packageName) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            stateHolder.selectGame(app.packageName)
+        }
+    }
+    val onCustomize = remember(stateHolder, app) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            stateHolder.openGameOptions(app)
+        }
     }
 
     Surface(
@@ -291,16 +304,13 @@ private fun GameProfileSliderCard(
             ) {
                 val iconSize = (maxHeight - 16.dp).coerceIn(32.dp, 64.dp)
                 val iconCorner = (iconSize / 4f).coerceIn(8.dp, 16.dp)
+                val iconShape = remember(iconCorner) { RoundedCornerShape(iconCorner) }
                 AppIconView(
                     packageName = app.packageName,
                     modifier = Modifier
                         .size(iconSize)
-                        .clip(RoundedCornerShape(iconCorner))
-                        .border(
-                            1.dp,
-                            colorScheme.outlineVariant.copy(alpha = 0.3f),
-                            RoundedCornerShape(iconCorner)
-                        )
+                        .clip(iconShape)
+                        .border(1.dp, colorScheme.outlineVariant.copy(alpha = 0.3f), iconShape)
                 )
                 if (isSelected) {
                     Row(
@@ -326,10 +336,7 @@ private fun GameProfileSliderCard(
                 }
             }
 
-            HorizontalDivider(
-                thickness = 1.dp,
-                color = colorScheme.outlineVariant.copy(alpha = 0.35f)
-            )
+            HorizontalDivider(thickness = 1.dp, color = colorScheme.outlineVariant.copy(alpha = 0.35f))
 
             Column(
                 modifier = Modifier
@@ -347,7 +354,7 @@ private fun GameProfileSliderCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = String.format(Locale.US, "%s · %d Hz", perfShort, app.refreshRate),
+                    text = perfSubtitle,
                     fontSize = 13.sp,
                     lineHeight = 18.sp,
                     fontWeight = FontWeight.Medium,
@@ -358,7 +365,7 @@ private fun GameProfileSliderCard(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = formatActiveFeatureSummary(app),
+                    text = featureSummary,
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     color = colorScheme.onSurfaceVariant,
@@ -366,58 +373,21 @@ private fun GameProfileSliderCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = colorScheme.outlineVariant.copy(alpha = 0.4f)
-                )
+                HorizontalDivider(thickness = 1.dp, color = colorScheme.outlineVariant.copy(alpha = 0.4f))
                 Spacer(modifier = Modifier.height(12.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Button(
-                        onClick = onPlayClick,
-                        enabled = !isLaunching,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isSelected) colorScheme.primary else colorScheme.secondaryContainer,
-                            contentColor = if (isSelected) colorScheme.onPrimary else colorScheme.onSecondaryContainer
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
-                    ) {
-                        if (isLaunching) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp,
-                                color = if (isSelected) colorScheme.onPrimary else colorScheme.onSecondaryContainer
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Starting...",
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "Play",
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
+                    GameCardPlayButton(
+                        app = app,
+                        isSelected = isSelected,
+                        stateHolder = stateHolder,
+                        modifier = Modifier.weight(1f)
+                    )
                     Surface(
-                        onClick = onCustomizeClick,
+                        onClick = onCustomize,
                         modifier = Modifier.size(48.dp),
                         shape = RoundedCornerShape(12.dp),
                         color = Color.Transparent,
@@ -439,12 +409,63 @@ private fun GameProfileSliderCard(
 }
 
 @Composable
+private fun GameCardPlayButton(
+    app: AppEntry,
+    isSelected: Boolean,
+    stateHolder: DashboardStateHolder,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val isLaunching by stateHolder.collectSlice(DashboardUiState::isLaunching)
+    val onPlayClick = remember(stateHolder, app) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            stateHolder.launchGame(app)
+        }
+    }
+
+    Button(
+        onClick = onPlayClick,
+        enabled = !isLaunching,
+        modifier = modifier.height(48.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = if (isSelected) colorScheme.primary else colorScheme.secondaryContainer,
+            contentColor = if (isSelected) colorScheme.onPrimary else colorScheme.onSecondaryContainer
+        ),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+    ) {
+        if (isLaunching) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = if (isSelected) colorScheme.onPrimary else colorScheme.onSecondaryContainer
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = "Starting...", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        } else {
+            Icon(imageVector = Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(text = "Play", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+@Composable
 private fun AddGameSliderCard(
     cardWidth: Dp,
     onClick: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     val dashColor = colorScheme.outlineVariant.copy(alpha = 0.7f)
+    val onCardClick = remember(onClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -461,13 +482,10 @@ private fun AddGameSliderCard(
                     topLeft = Offset(inset, inset),
                     size = Size(size.width - inset * 2f, size.height - inset * 2f),
                     cornerRadius = CornerRadius(cornerPx, cornerPx),
-                    style = Stroke(
-                        width = strokePx,
-                        pathEffect = ADD_GAME_CARD_DASH_EFFECT
-                    )
+                    style = Stroke(width = strokePx, pathEffect = ADD_GAME_CARD_DASH_EFFECT)
                 )
             }
-            .clickable(role = Role.Button, onClick = onClick),
+            .clickable(role = Role.Button, onClick = onCardClick),
         contentAlignment = Alignment.Center
     ) {
         Column(
@@ -489,12 +507,7 @@ private fun AddGameSliderCard(
                     )
                 }
             }
-            Text(
-                text = "Add game",
-                fontSize = 15.sp,
-                fontWeight = FontWeight.Medium,
-                color = colorScheme.onSurface
-            )
+            Text("Add game", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = colorScheme.onSurface)
             Text(
                 text = "Choose installed apps",
                 fontSize = 12.sp,
@@ -506,138 +519,127 @@ private fun AddGameSliderCard(
 }
 
 @Composable
-private fun DeviceStatusStrip(
-    isRootGranted: Boolean?,
-    onRetryRoot: () -> Unit,
-    socTempC: Int?,
-    batTempC: Int?
-) {
+private fun DeviceStatusStrip(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(40.dp),
+        modifier = Modifier.fillMaxWidth().height(40.dp),
         shape = RoundedCornerShape(12.dp),
         color = colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.45f))
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxSize().padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .then(
-                        if (isRootGranted == false) {
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button, onClick = onRetryRoot)
-                                .semantics(mergeDescendants = true) {
-                                    contentDescription = "Root status: No Root. Tap to retry root check."
-                                }
-                        } else {
-                            Modifier.semantics(mergeDescendants = true) {}
-                        }
-                    ),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Root",
-                    fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(
-                                when (isRootGranted) {
-                                    true -> colorScheme.primary
-                                    false -> colorScheme.error
-                                    null -> colorScheme.outline
-                                }
-                            )
-                    )
-                    Text(
-                        text = when (isRootGranted) {
-                            true -> "OK"
-                            false -> "No Root · Retry"
-                            null -> "Checking"
-                        },
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = if (isRootGranted == false) colorScheme.error else colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(16.dp)
-                    .background(colorScheme.outlineVariant.copy(alpha = 0.4f))
+            RootStatusCell(stateHolder = stateHolder, modifier = Modifier.weight(1f))
+            StatusStripDivider()
+            TempStatusCell(
+                label = "SoC",
+                stateHolder = stateHolder,
+                prop = DashboardUiState::socTempC,
+                modifier = Modifier.weight(1f)
             )
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "SoC",
-                    fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = socTempC?.let { String.format(Locale.US, "%d°C", it) } ?: "--",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onSurface,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .width(1.dp)
-                    .height(16.dp)
-                    .background(colorScheme.outlineVariant.copy(alpha = 0.4f))
+            StatusStripDivider()
+            TempStatusCell(
+                label = "Battery",
+                stateHolder = stateHolder,
+                prop = DashboardUiState::batTempC,
+                modifier = Modifier.weight(1f)
             )
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .semantics(mergeDescendants = true) {},
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Battery",
-                    fontSize = 12.sp,
-                    color = colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = batTempC?.let { String.format(Locale.US, "%d°C", it) } ?: "--",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colorScheme.onSurface,
-                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-                )
-            }
         }
+    }
+}
+
+@Composable
+private fun StatusStripDivider() {
+    Box(
+        modifier = Modifier
+            .width(1.dp)
+            .height(16.dp)
+            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+    )
+}
+
+@Composable
+private fun RootStatusCell(stateHolder: DashboardStateHolder, modifier: Modifier = Modifier) {
+    val colorScheme = MaterialTheme.colorScheme
+    val isRootGranted by stateHolder.collectSlice(DashboardUiState::isRootGranted)
+    Row(
+        modifier = modifier
+            .fillMaxHeight()
+            .then(
+                if (isRootGranted == false) {
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = stateHolder::retryRootCheck)
+                        .semantics(mergeDescendants = true) {
+                            contentDescription = "Root status: No Root. Tap to retry root check."
+                        }
+                } else {
+                    Modifier.semantics(mergeDescendants = true) {}
+                }
+            ),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = "Root", fontSize = 12.sp, color = colorScheme.onSurfaceVariant)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(
+                        when (isRootGranted) {
+                            true -> colorScheme.primary
+                            false -> colorScheme.error
+                            null -> colorScheme.outline
+                        }
+                    )
+            )
+            Text(
+                text = when (isRootGranted) {
+                    true -> "OK"
+                    false -> "No Root · Retry"
+                    null -> "Checking"
+                },
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (isRootGranted == false) colorScheme.error else colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun TempStatusCell(
+    label: String,
+    stateHolder: DashboardStateHolder,
+    prop: KProperty1<DashboardUiState, Int?>,
+    modifier: Modifier = Modifier
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val tempC by stateHolder.collectSlice(prop)
+    val tempText = remember(tempC) {
+        tempC?.let { String.format(Locale.US, "%d°C", it) } ?: "--"
+    }
+    Row(
+        modifier = modifier.semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = label, fontSize = 12.sp, color = colorScheme.onSurfaceVariant)
+        Text(
+            text = tempText,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colorScheme.onSurface,
+            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+        )
     }
 }
 
@@ -645,6 +647,12 @@ private fun DeviceStatusStrip(
 private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
+    val onClick = remember(onAddGameClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onAddGameClick()
+        }
+    }
 
     Surface(
         modifier = Modifier
@@ -666,12 +674,7 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
                 modifier = Modifier.size(36.dp)
             )
             Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = "No games added yet",
-                color = colorScheme.onSurface,
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text("No games added yet", color = colorScheme.onSurface, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(modifier = Modifier.height(4.dp))
             Text(
                 text = "Add games or apps to customize hardware performance profiles.",
@@ -681,10 +684,7 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
             )
             Spacer(modifier = Modifier.height(14.dp))
             Button(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onAddGameClick()
-                },
+                onClick = onClick,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = colorScheme.primary,
@@ -692,17 +692,9 @@ private fun EmptyLibraryCard(onAddGameClick: () -> Unit) {
                 ),
                 contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Add game",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
+                Text("Add game", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
             }
         }
     }

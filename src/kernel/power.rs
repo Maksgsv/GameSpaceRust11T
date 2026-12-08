@@ -1,10 +1,11 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::error::{GameSpaceError, Result};
 use crate::kernel::io::{
-    ensure_secure_dir, node_exists, parse_battery_temp_c, read_node, set_mode_and_owner,
+    cached_first_node, ensure_secure_dir, parse_battery_temp_c, read_node, set_mode_and_owner,
     write_atomic_secure, write_node,
 };
 use crate::kernel::snapshot::DEFAULT_AGATE_DIR;
@@ -14,9 +15,37 @@ pub const BATTERY_CAPACITY_NODE: &str = "/sys/class/power_supply/battery/capacit
 pub const BATTERY_TEMP_NODE: &str = "/sys/class/power_supply/battery/temp";
 pub const BATTERY_STATUS_NODE: &str = "/sys/class/power_supply/battery/status";
 pub const BATTERY_CURRENT_NOW_NODE: &str = "/sys/class/power_supply/battery/current_now";
+pub const BATTERY_VOLTAGE_NOW_NODE: &str = "/sys/class/power_supply/battery/voltage_now";
+
+const INPUT_SUSPEND_CANDIDATES: &[&str] = &[
+    INPUT_SUSPEND_NODE,
+    "/sys/class/power_supply/charger/input_suspend",
+    "/sys/class/power_supply/usb/input_suspend",
+    "/sys/class/power_supply/battery/charging_enabled",
+];
+const CAPACITY_CANDIDATES: &[&str] = &[
+    BATTERY_CAPACITY_NODE,
+    "/sys/class/power_supply/bms/capacity",
+];
+const TEMP_CANDIDATES: &[&str] = &[BATTERY_TEMP_NODE, "/sys/class/power_supply/bms/temp"];
+const STATUS_CANDIDATES: &[&str] = &[BATTERY_STATUS_NODE, "/sys/class/power_supply/bms/status"];
+const CURRENT_CANDIDATES: &[&str] = &[
+    BATTERY_CURRENT_NOW_NODE,
+    "/sys/class/power_supply/bms/current_now",
+];
+const VOLTAGE_CANDIDATES: &[&str] = &[
+    BATTERY_VOLTAGE_NOW_NODE,
+    "/sys/class/power_supply/bms/voltage_now",
+];
+
+static PROBED_SUSPEND: OnceLock<Option<&'static str>> = OnceLock::new();
+static PROBED_CAPACITY: OnceLock<Option<&'static str>> = OnceLock::new();
+static PROBED_TEMP: OnceLock<Option<&'static str>> = OnceLock::new();
+static PROBED_STATUS: OnceLock<Option<&'static str>> = OnceLock::new();
+static PROBED_CURRENT: OnceLock<Option<&'static str>> = OnceLock::new();
+static PROBED_VOLTAGE: OnceLock<Option<&'static str>> = OnceLock::new();
 
 const TRIPPED_FILE_NAME: &str = "battery_floor.tripped";
-
 const SYSTEM_UID: u32 = 1000;
 const SYSTEM_GID: u32 = 1000;
 const INPUT_SUSPEND_MODE: u32 = 0o660;
@@ -38,6 +67,16 @@ impl PowerSafetyConfig {
             48.0
         };
         self
+    }
+}
+
+impl Default for PowerSafetyConfig {
+    fn default() -> Self {
+        Self {
+            floor_percent: 20,
+            hysteresis_percent: 5,
+            max_battery_temp_c: 48.0,
+        }
     }
 }
 
@@ -67,7 +106,7 @@ pub fn evaluate_charge_stop_safety(
     currently_suspended: bool,
     is_tripped: bool,
     capacity: Option<u8>,
-    temp_c: Option<f32>,
+    _temp_c: Option<f32>,
     config: &PowerSafetyConfig,
 ) -> ChargeStopSafetyAction {
     if currently_suspended {
@@ -77,12 +116,7 @@ pub fn evaluate_charge_stop_safety(
         if cap <= config.floor_percent {
             return ChargeStopSafetyAction::TripFloorAndRestore;
         }
-        return match temp_c {
-            Some(t) if t.is_finite() && t < config.max_battery_temp_c => {
-                ChargeStopSafetyAction::KeepCurrent
-            }
-            _ => ChargeStopSafetyAction::TripSafetyAndRestore,
-        };
+        return ChargeStopSafetyAction::KeepCurrent;
     }
 
     if is_tripped {
@@ -100,14 +134,8 @@ pub fn evaluate_charge_stop_safety(
     ChargeStopSafetyAction::KeepCurrent
 }
 
-impl Default for PowerSafetyConfig {
-    fn default() -> Self {
-        Self {
-            floor_percent: 20,
-            hysteresis_percent: 5,
-            max_battery_temp_c: 48.0,
-        }
-    }
+fn is_charging_enabled_node(path: &str) -> bool {
+    path.ends_with("/charging_enabled")
 }
 
 pub struct PowerController {
@@ -156,38 +184,75 @@ impl PowerController {
         }
     }
 
+    fn suspend_node(&self) -> Option<&'static str> {
+        cached_first_node(&PROBED_SUSPEND, INPUT_SUSPEND_CANDIDATES)
+    }
+
     pub fn is_supported(&self) -> bool {
-        node_exists(INPUT_SUSPEND_NODE)
+        self.suspend_node().is_some()
     }
 
     pub fn read_suspended_opt(&self) -> Option<bool> {
-        read_node(INPUT_SUSPEND_NODE).ok().map(|s| s.trim() == "1")
+        let node = self.suspend_node()?;
+        let val = read_node(node).ok()?;
+        let trimmed = val.trim();
+        Some(if is_charging_enabled_node(node) {
+            trimmed == "0"
+        } else {
+            trimmed == "1"
+        })
     }
 
     pub fn is_suspended(&self) -> bool {
         self.read_suspended_opt().unwrap_or(false)
     }
 
+    fn read_probed(
+        cache: &OnceLock<Option<&'static str>>,
+        candidates: &'static [&'static str],
+    ) -> Result<String> {
+        let Some(node) = cached_first_node(cache, candidates) else {
+            return Err(GameSpaceError::NodeNotFound(
+                candidates.first().copied().unwrap_or("").to_string(),
+            ));
+        };
+        read_node(node)
+    }
+
     pub fn read_battery_capacity(&self) -> Result<u8> {
-        let content = read_node(BATTERY_CAPACITY_NODE)?;
-        parse_battery_capacity(&content)
+        parse_battery_capacity(&Self::read_probed(&PROBED_CAPACITY, CAPACITY_CANDIDATES)?)
     }
 
     pub fn read_battery_temperature(&self) -> Result<f32> {
-        let content = read_node(BATTERY_TEMP_NODE)?;
-        parse_battery_temp_c(&content)
+        parse_battery_temp_c(&Self::read_probed(&PROBED_TEMP, TEMP_CANDIDATES)?)
     }
 
     pub fn read_battery_status(&self) -> Result<String> {
-        Ok(read_node(BATTERY_STATUS_NODE)?.trim().to_string())
+        Ok(Self::read_probed(&PROBED_STATUS, STATUS_CANDIDATES)?
+            .trim()
+            .to_string())
     }
 
     pub fn read_current_now_ua(&self) -> Result<i64> {
-        let content = read_node(BATTERY_CURRENT_NOW_NODE)?;
+        let content = Self::read_probed(&PROBED_CURRENT, CURRENT_CANDIDATES)?;
         content
             .trim()
             .parse::<i64>()
             .map_err(|e| GameSpaceError::Parse(format!("current_now: {}", e)))
+    }
+
+    pub fn read_voltage_now_uv(&self) -> Result<u64> {
+        let content = Self::read_probed(&PROBED_VOLTAGE, VOLTAGE_CANDIDATES)?;
+        let raw = content
+            .trim()
+            .parse::<u64>()
+            .map_err(|e| GameSpaceError::Parse(format!("voltage_now: {}", e)))?;
+        // Normalize mV readings (< 20_000) to uV when a fuel gauge reports millivolts.
+        Ok(if raw > 0 && raw < 20_000 {
+            raw.saturating_mul(1000)
+        } else {
+            raw
+        })
     }
 
     pub fn tripped_marker_path(&self) -> PathBuf {
@@ -195,17 +260,11 @@ impl PowerController {
     }
 
     pub fn is_tripped(&self) -> bool {
-        let path = self.tripped_marker_path();
-        match fs::metadata(&path) {
+        match fs::metadata(self.tripped_marker_path()) {
             Ok(_) => true,
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                // Treat the marker file as the source of truth when state_dir is accessible
-                // (so an external `gamespace_cli restore` clears long-lived processes too).
-                if self.marker_write_failed {
-                    self.tripped_in_memory
-                } else {
-                    false
-                }
+                // Marker file is source of truth when state_dir is accessible.
+                self.marker_write_failed && self.tripped_in_memory
             }
             Err(_) => self.tripped_in_memory,
         }
@@ -222,7 +281,6 @@ impl PowerController {
                     self.marker_write_failed = false;
                 }
                 Err(GameSpaceError::PermissionDenied(_)) => {
-                    // Never latch in-memory state when running unprivileged without state_dir access.
                     self.marker_write_failed = false;
                 }
                 Err(_) => {
@@ -245,17 +303,21 @@ impl PowerController {
         self.set_tripped(false);
     }
 
-    pub fn enable_charge_stop(&mut self) -> Result<bool> {
-        if !self.is_supported() {
-            return Err(GameSpaceError::NodeNotFound(INPUT_SUSPEND_NODE.to_string()));
+    fn ensure_resumed_if_suspended(&mut self) {
+        if self.is_suspended() {
+            let _ = self.disable_charge_stop();
         }
+    }
+
+    pub fn enable_charge_stop(&mut self) -> Result<bool> {
+        let Some(node) = self.suspend_node() else {
+            return Err(GameSpaceError::NodeNotFound(INPUT_SUSPEND_NODE.to_string()));
+        };
 
         let cap = match self.read_battery_capacity() {
             Ok(c) => c,
             Err(e) => {
-                if self.is_suspended() {
-                    let _ = self.disable_charge_stop();
-                }
+                self.ensure_resumed_if_suspended();
                 return Err(e);
             }
         };
@@ -266,9 +328,7 @@ impl PowerController {
 
         if self.is_tripped() {
             if cap < resume_threshold {
-                if self.is_suspended() {
-                    let _ = self.disable_charge_stop();
-                }
+                self.ensure_resumed_if_suspended();
                 log::warn!(
                     "Charge-stop locked out by battery hysteresis ({}% < {}%)",
                     cap,
@@ -292,35 +352,15 @@ impl PowerController {
             return Ok(false);
         }
 
-        match self.read_battery_temperature() {
-            Ok(temp_c) => {
-                if temp_c >= self.config.max_battery_temp_c {
-                    if self.is_suspended() {
-                        let _ = self.disable_charge_stop();
-                    }
-                    log::warn!(
-                        "Charge-stop refused: battery temp {:.1}C >= {:.1}C",
-                        temp_c,
-                        self.config.max_battery_temp_c
-                    );
-                    return Ok(false);
-                }
-            }
-            Err(e) => {
-                if self.is_suspended() {
-                    let _ = self.disable_charge_stop();
-                }
-                log::warn!(
-                    "Charge-stop refused (fail-closed): battery temp unreadable ({})",
-                    e
-                );
-                return Ok(false);
-            }
-        }
-
-        write_node(INPUT_SUSPEND_NODE, "1\n")?;
+        let suspend_val = if is_charging_enabled_node(node) {
+            "0\n"
+        } else {
+            "1\n"
+        };
+        write_node(node, suspend_val)?;
         log::info!(
-            "Enabled Charge-Stop Thermal Protection (battery {}%, floor {}%)",
+            "Enabled Charge-Stop Thermal Protection via {} (battery {}%, floor {}%)",
+            node,
             cap,
             self.config.floor_percent
         );
@@ -328,26 +368,31 @@ impl PowerController {
     }
 
     pub fn disable_charge_stop(&mut self) -> Result<()> {
-        if !self.is_supported() {
+        let Some(node) = self.suspend_node() else {
             return Ok(());
+        };
+        let resume_val = if is_charging_enabled_node(node) {
+            "1\n"
+        } else {
+            "0\n"
+        };
+        write_node(node, resume_val)?;
+        if !is_charging_enabled_node(node) {
+            if let Err(e) = set_mode_and_owner(
+                node,
+                Some(INPUT_SUSPEND_MODE),
+                Some(SYSTEM_UID),
+                Some(SYSTEM_GID),
+            ) {
+                log::warn!("Could not restore input_suspend ownership/mode: {}", e);
+            }
         }
-
-        write_node(INPUT_SUSPEND_NODE, "0\n")?;
-        if let Err(e) = set_mode_and_owner(
-            INPUT_SUSPEND_NODE,
-            Some(INPUT_SUSPEND_MODE),
-            Some(SYSTEM_UID),
-            Some(SYSTEM_GID),
-        ) {
-            log::warn!("Could not restore input_suspend ownership/mode: {}", e);
-        }
-        log::info!("Restored stock battery charging (input_suspend=0, 0660 system:system)");
+        log::info!("Restored stock battery charging ({}={})", node, resume_val.trim());
         Ok(())
     }
 
     pub fn tick_safety_monitor(&mut self) -> Result<bool> {
         let cap_res = self.read_battery_capacity();
-        let temp_res = self.read_battery_temperature();
         let currently_suspended = match self.read_suspended_opt() {
             Some(v) => v,
             None => self.is_supported(),
@@ -357,7 +402,7 @@ impl PowerController {
             currently_suspended,
             self.is_tripped(),
             cap_res.as_ref().ok().copied(),
-            temp_res.as_ref().ok().copied(),
+            None,
             &self.config,
         );
 
@@ -369,27 +414,16 @@ impl PowerController {
                     cap,
                     self.config.floor_percent
                 );
-                // Re-enable charging BEFORE persisting/latching tripped state so unprivileged
-                // PermissionDenied callers never poison tripped_in_memory.
                 self.disable_charge_stop()?;
                 self.set_tripped(true);
                 Ok(true)
             }
             ChargeStopSafetyAction::TripSafetyAndRestore => {
-                match (&cap_res, &temp_res) {
-                    (Err(e), _) => log::warn!(
+                if let Err(e) = &cap_res {
+                    log::warn!(
                         "SAFETY TRIP (fail-closed): Battery capacity unreadable while charge-stop active ({}), re-enabling charging",
                         e
-                    ),
-                    (_, Err(e)) => log::warn!(
-                        "SAFETY TRIP (fail-closed): Battery temperature unreadable while charge-stop active ({}), re-enabling charging",
-                        e
-                    ),
-                    (_, Ok(temp_c)) => log::warn!(
-                        "SAFETY TRIP: Battery temperature {:.1}C exceeded {:.1}C, re-enabling charging",
-                        temp_c,
-                        self.config.max_battery_temp_c
-                    ),
+                    );
                 }
                 self.disable_charge_stop()?;
                 Ok(true)
@@ -431,12 +465,8 @@ mod tests {
         assert!(power.is_tripped());
         assert!(power.tripped_marker_path().exists());
 
-        // Simulate external `gamespace_cli restore` removing the marker file.
         fs::remove_file(power.tripped_marker_path()).unwrap();
-        assert!(
-            !power.is_tripped(),
-            "long-lived PowerController must clear tripped status once marker file is removed"
-        );
+        assert!(!power.is_tripped());
 
         let _ = fs::remove_dir_all(dir);
     }

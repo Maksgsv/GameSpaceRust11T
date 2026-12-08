@@ -13,10 +13,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -41,8 +45,10 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -58,6 +64,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agate.gamebooster.ui.theme.AppIcons
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -100,15 +107,163 @@ internal fun SidebarPanelContainer(
 }
 
 @Composable
+internal fun SidebarSubPanelHeader(
+    backLabel: String,
+    title: String,
+    onBack: () -> Unit,
+    trailingText: String? = null,
+    trailingColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    trailingContent: (@Composable () -> Unit)? = null
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val onBackClick = remember(onBack) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onBack()
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .heightIn(min = 32.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(colorScheme.surfaceContainerHigh)
+                .border(0.6.dp, colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                .clickable(role = Role.Button, onClick = onBackClick)
+                .padding(start = 4.dp, end = 8.dp, top = 4.dp, bottom = 4.dp)
+        ) {
+            Icon(
+                imageVector = AppIcons.ChevronLeft,
+                contentDescription = null,
+                tint = colorScheme.primary,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = backLabel,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.primary,
+                style = CompactTextStyle
+            )
+        }
+        Text(
+            text = title,
+            color = colorScheme.onSurface,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = CompactTextStyle
+        )
+        if (trailingContent != null) {
+            trailingContent()
+        } else if (trailingText != null) {
+            Text(
+                text = trailingText,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Bold,
+                color = trailingColor,
+                style = CompactTextStyle
+            )
+        } else {
+            Spacer(modifier = Modifier.width(34.dp))
+        }
+    }
+}
+
+@Composable
+internal fun SidebarNavActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    active: Boolean,
+    onBodyClick: () -> Unit,
+    trailing: @Composable RowScope.() -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val shape = RoundedCornerShape(15.dp)
+    val onClick = remember(onBodyClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onBodyClick()
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp)
+            .clip(shape)
+            .background(
+                if (active) colorScheme.secondaryContainer
+                else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+            )
+            .border(
+                width = if (active) 1.dp else 0.6.dp,
+                color = if (active) colorScheme.primary else colorScheme.outlineVariant,
+                shape = shape
+            )
+            .padding(start = 11.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (active) colorScheme.onSecondaryContainer else colorScheme.primary,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (active) colorScheme.onSecondaryContainer else colorScheme.onSurface,
+                    style = CompactTextStyle
+                )
+                Text(
+                    text = subtitle,
+                    fontSize = 9.2.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    color = if (active) colorScheme.onSecondaryContainer.copy(alpha = 0.82f)
+                    else colorScheme.onSurfaceVariant,
+                    style = CompactTextStyle
+                )
+            }
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+        trailing()
+    }
+}
+
+@Composable
 internal fun TelemetryBadge(
     text: String,
     color: Color,
     modifier: Modifier = Modifier
 ) {
+    val shape = remember { RoundedCornerShape(5.dp) }
     Box(
         modifier = modifier
-            .background(color.copy(alpha = 0.18f), RoundedCornerShape(5.dp))
-            .border(0.6.dp, color.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+            .background(color.copy(alpha = 0.18f), shape)
+            .border(0.6.dp, color.copy(alpha = 0.6f), shape)
             .padding(horizontal = 5.dp, vertical = 2.dp)
     ) {
         Text(
@@ -170,10 +325,9 @@ internal fun MiniStatCell(
 
 @Composable
 internal fun SidebarSectionLabel(text: String) {
-    val colorScheme = MaterialTheme.colorScheme
     Text(
         text = text,
-        color = colorScheme.onSurfaceVariant,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 10.5.sp,
         fontWeight = FontWeight.SemiBold,
         style = CompactTextStyle
@@ -190,19 +344,17 @@ internal fun SidebarSelectableChip(
     isToggle: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val pillShape = CircleShape
+    val haptic = LocalHapticFeedback.current
+    val hapticClick = remember(onClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        }
+    }
     val interactionModifier = when {
-        isToggle -> Modifier.toggleable(
-            value = selected,
-            role = Role.Switch,
-            onValueChange = { onClick() }
-        )
-        selectableMode -> Modifier.selectable(
-            selected = selected,
-            role = Role.RadioButton,
-            onClick = onClick
-        )
-        else -> Modifier.clickable(role = Role.Button, onClick = onClick)
+        isToggle -> Modifier.toggleable(value = selected, role = Role.Switch, onValueChange = { hapticClick() })
+        selectableMode -> Modifier.selectable(selected = selected, role = Role.RadioButton, onClick = hapticClick)
+        else -> Modifier.clickable(role = Role.Button, onClick = hapticClick)
     }
 
     Box(
@@ -215,7 +367,7 @@ internal fun SidebarSelectableChip(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .clip(pillShape)
+                .clip(CircleShape)
                 .background(
                     if (selected) colorScheme.secondaryContainer
                     else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
@@ -223,7 +375,7 @@ internal fun SidebarSelectableChip(
                 .border(
                     width = if (selected) 1.dp else 0.5.dp,
                     color = if (selected) colorScheme.primary else colorScheme.outlineVariant,
-                    shape = pillShape
+                    shape = CircleShape
                 )
                 .padding(horizontal = 6.dp),
             contentAlignment = Alignment.Center
@@ -253,7 +405,15 @@ internal fun SidebarLockCard(
     enabled: Boolean = true
 ) {
     val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
     val effectiveActive = active && enabled
+    val hapticClick = remember(onClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        }
+    }
+
     Row(
         modifier = modifier
             .height(46.dp)
@@ -272,7 +432,7 @@ internal fun SidebarLockCard(
                 value = effectiveActive,
                 enabled = enabled,
                 role = Role.Switch,
-                onValueChange = { onClick() }
+                onValueChange = { hapticClick() }
             )
             .padding(horizontal = 11.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -288,10 +448,7 @@ internal fun SidebarLockCard(
             modifier = Modifier.size(18.dp)
         )
         Spacer(modifier = Modifier.width(8.dp))
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(
                 text = label,
                 fontSize = 10.5.sp,
@@ -304,7 +461,8 @@ internal fun SidebarLockCard(
             Text(
                 text = sublabel,
                 fontSize = 9.5.sp,
-                color = if (effectiveActive) colorScheme.onPrimaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
+                color = if (effectiveActive) colorScheme.onPrimaryContainer.copy(alpha = 0.82f)
+                else colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 style = CompactTextStyle
@@ -325,20 +483,27 @@ internal fun SidebarCompactToolTile(
     isToggle: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val interactionModifier = if (isToggle) {
-        Modifier.toggleable(
-            value = active,
-            role = Role.Switch,
-            onValueChange = { onClick() }
-        )
-    } else {
-        Modifier.clickable(role = Role.Button, onClick = onClick)
+    val haptic = LocalHapticFeedback.current
+    val hapticClick = remember(onClick) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onClick()
+        }
     }
+    val interactionModifier = if (isToggle) {
+        Modifier.toggleable(value = active, role = Role.Switch, onValueChange = { hapticClick() })
+    } else {
+        Modifier.clickable(role = Role.Button, onClick = hapticClick)
+    }
+
     Column(
         modifier = modifier
             .height(50.dp)
             .clip(shape)
-            .background(if (active) colorScheme.secondaryContainer else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f))
+            .background(
+                if (active) colorScheme.secondaryContainer
+                else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
+            )
             .border(
                 width = if (active) 1.dp else 0.6.dp,
                 color = if (active) colorScheme.primary else colorScheme.outlineVariant,
@@ -370,7 +535,8 @@ internal fun SidebarCompactToolTile(
         Text(
             text = sublabel,
             fontSize = 9.sp,
-            color = if (active) colorScheme.onSecondaryContainer.copy(alpha = 0.82f) else colorScheme.onSurfaceVariant,
+            color = if (active) colorScheme.onSecondaryContainer.copy(alpha = 0.82f)
+            else colorScheme.onSurfaceVariant,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             textAlign = TextAlign.Center,
@@ -418,25 +584,16 @@ internal fun SidebarSliderRow(
             .semantics(mergeDescendants = true) {
                 contentDescription = label
                 stateDescription = "$percent%"
-                progressBarRangeInfo = ProgressBarRangeInfo(
-                    current = clamped,
-                    range = valueRange
-                )
+                progressBarRangeInfo = ProgressBarRangeInfo(current = clamped, range = valueRange)
                 setProgress { target ->
                     if (!target.isFinite()) return@setProgress false
-                    val next = target.coerceIn(valueRange.start, valueRange.endInclusive)
-                    currentOnChange(next)
+                    currentOnChange(target.coerceIn(valueRange.start, valueRange.endInclusive))
                     true
                 }
             },
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = colorScheme.primary,
-            modifier = Modifier.size(16.dp)
-        )
+        Icon(imageVector = icon, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(16.dp))
         Spacer(modifier = Modifier.width(8.dp))
         BoxWithConstraints(
             modifier = Modifier
@@ -469,7 +626,6 @@ internal fun SidebarSliderRow(
                     .clip(CircleShape)
                     .background(colorScheme.surfaceContainerHighest)
             )
-
             Box(
                 modifier = Modifier
                     .width(thumbOffsetDp + (thumbSize / 2))
@@ -477,7 +633,6 @@ internal fun SidebarSliderRow(
                     .clip(CircleShape)
                     .background(colorScheme.primary)
             )
-
             Box(
                 modifier = Modifier
                     .offset(x = thumbOffsetDp)

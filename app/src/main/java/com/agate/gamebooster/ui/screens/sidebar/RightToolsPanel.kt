@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -21,11 +20,11 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,12 +39,18 @@ import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.mapping.ActionMode
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.screens.SidebarControlState
+import com.agate.gamebooster.ui.screens.SidebarShortcutApp
 import com.agate.gamebooster.ui.theme.AppIcons
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
 
 private val BRIGHTNESS_RANGE = 0.05f..1f
 private val VOLUME_RANGE = 0f..1f
+private val TILE_TOP_LEFT = RoundedCornerShape(topStart = 27.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp)
+private val TILE_CENTER = RoundedCornerShape(14.dp)
+private val TILE_TOP_RIGHT = RoundedCornerShape(topStart = 14.dp, topEnd = 27.dp, bottomEnd = 14.dp, bottomStart = 14.dp)
+private val TILE_BOTTOM_LEFT = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 27.dp)
+private val TILE_BOTTOM_RIGHT = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 27.dp, bottomStart = 14.dp)
 
 @Composable
 internal fun RightToolsPanel(
@@ -79,14 +84,12 @@ internal fun RightToolsPanel(
     val colorScheme = MaterialTheme.colorScheme
     val haptic = LocalHapticFeedback.current
 
-    SidebarPanelContainer(
-        useContainer = useContainer,
-        modifier = modifier
-    ) {
+    SidebarPanelContainer(useContainer = useContainer, modifier = modifier) {
         if (showMappingSubPanel) {
+            val closeMapping = remember(onShowMappingSubPanelChange) { { onShowMappingSubPanelChange(false) } }
             ButtonMappingSubPanel(
                 state = state,
-                onBack = { onShowMappingSubPanelChange(false) },
+                onBack = closeMapping,
                 onRegisterBackHandler = onRegisterMappingBackHandler,
                 onSetMappingEnabled = onSetMappingEnabled,
                 onEnterMappingEdit = onEnterMappingEdit,
@@ -110,6 +113,12 @@ internal fun RightToolsPanel(
             style = CompactTextStyle
         )
 
+        val brightnessIconProvider = remember { { _: Float -> AppIcons.Brightness6 } }
+        val volumeIconProvider = remember(state.isMuted) {
+            { v: Float ->
+                if (state.isMuted || v <= 0.01f) AppIcons.VolumeOff else AppIcons.VolumeUp
+            }
+        }
         Surface(
             shape = MaterialTheme.shapes.large,
             color = colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
@@ -124,47 +133,42 @@ internal fun RightToolsPanel(
                     label = "Brightness",
                     valueFlow = brightnessFlow,
                     valueRange = BRIGHTNESS_RANGE,
-                    iconProvider = { AppIcons.Brightness6 },
+                    iconProvider = brightnessIconProvider,
                     onValueChange = onBrightnessChange
                 )
                 SidebarSliderRow(
                     label = "Volume",
                     valueFlow = volumeFlow,
                     valueRange = VOLUME_RANGE,
-                    iconProvider = { v ->
-                        if (state.isMuted || v <= 0.01f) {
-                            AppIcons.VolumeOff
-                        } else {
-                            AppIcons.VolumeUp
-                        }
-                    },
+                    iconProvider = volumeIconProvider,
                     onValueChange = onVolumeChange
                 )
             }
         }
 
+        val toggleDnd = remember(onToggleDnd, state.isDndEnabled) { { onToggleDnd(!state.isDndEnabled) } }
+        val toggleMute = remember(onToggleMute, state.isMuted) { { onToggleMute(!state.isMuted) } }
+        val toggleMapping = remember(onSetMappingEnabled, state.isMappingEnabled) {
+            { onSetMappingEnabled(!state.isMappingEnabled) }
+        }
+        val ramSublabel = remember(state.lastReclaimedMb, state.availableRamMb) {
+            when {
+                state.lastReclaimedMb > 0L -> String.format(Locale.US, "+%dMB", state.lastReclaimedMb)
+                state.availableRamMb > 0L -> String.format(Locale.US, "%.1fG free", state.availableRamMb / 1024f)
+                else -> "-- free"
+            }
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                val ramSublabel = when {
-                    state.lastReclaimedMb > 0L -> String.format(Locale.US, "+%dMB", state.lastReclaimedMb)
-                    state.availableRamMb > 0L -> String.format(Locale.US, "%.1fG free", state.availableRamMb / 1024f)
-                    else -> "-- free"
-                }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SidebarCompactToolTile(
                     icon = AppIcons.CleaningServices,
                     label = if (state.isCleaningRam) "Cleaning" else "Clean RAM",
                     sublabel = ramSublabel,
                     active = false,
-                    isToggle = false,
-                    shape = RoundedCornerShape(topStart = 27.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+                    shape = TILE_TOP_LEFT,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onCleanRam()
-                    }
+                    onClick = onCleanRam
                 )
                 SidebarCompactToolTile(
                     icon = AppIcons.DoNotDisturbOn,
@@ -172,12 +176,9 @@ internal fun RightToolsPanel(
                     sublabel = if (state.isDndEnabled) "Active" else "Off",
                     active = state.isDndEnabled,
                     isToggle = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = TILE_CENTER,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleDnd(!state.isDndEnabled)
-                    }
+                    onClick = toggleDnd
                 )
                 SidebarCompactToolTile(
                     icon = AppIcons.FiberManualRecord,
@@ -185,31 +186,21 @@ internal fun RightToolsPanel(
                     sublabel = if (state.isRecording) "REC" else "Off",
                     active = state.isRecording,
                     isToggle = true,
-                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 27.dp, bottomEnd = 14.dp, bottomStart = 14.dp),
+                    shape = TILE_TOP_RIGHT,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleRecord()
-                    }
+                    onClick = onToggleRecord
                 )
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 SidebarCompactToolTile(
                     icon = AppIcons.Screenshot,
                     label = "Capture",
                     sublabel = "PNG",
                     active = false,
-                    isToggle = false,
-                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 27.dp),
+                    shape = TILE_BOTTOM_LEFT,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onTakeScreenshot()
-                    }
+                    onClick = onTakeScreenshot
                 )
                 SidebarCompactToolTile(
                     icon = AppIcons.VolumeOff,
@@ -217,12 +208,9 @@ internal fun RightToolsPanel(
                     sublabel = if (state.isMuted) "Muted" else "Off",
                     active = state.isMuted,
                     isToggle = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = TILE_CENTER,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleMute(!state.isMuted)
-                    }
+                    onClick = toggleMute
                 )
                 SidebarCompactToolTile(
                     icon = AppIcons.Gamepad,
@@ -230,94 +218,39 @@ internal fun RightToolsPanel(
                     sublabel = if (state.isMappingEnabled) "Active" else "Off",
                     active = state.isMappingEnabled,
                     isToggle = true,
-                    shape = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 27.dp, bottomStart = 14.dp),
+                    shape = TILE_BOTTOM_RIGHT,
                     modifier = Modifier.weight(1f),
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onSetMappingEnabled(!state.isMappingEnabled)
-                    }
+                    onClick = toggleMapping
                 )
             }
         }
 
-        val nodeCountLabel = if (state.mappingNodeCount == 1) {
-            "1 node"
-        } else {
-            String.format(Locale.US, "%d nodes", state.mappingNodeCount)
+        val mappingSubtitle = remember(state.activeMappingProfileName, state.mappingNodeCount) {
+            val nodeCountLabel = if (state.mappingNodeCount == 1) "1 node"
+            else String.format(Locale.US, "%d nodes", state.mappingNodeCount)
+            String.format(Locale.US, "%s · %s", state.activeMappingProfileName.ifBlank { "Profile 1" }, nodeCountLabel)
         }
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 44.dp)
-                .clip(RoundedCornerShape(15.dp))
-                .background(
-                    if (state.isMappingEnabled) colorScheme.secondaryContainer
-                    else colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
-                )
-                .border(
-                    width = if (state.isMappingEnabled) 1.dp else 0.6.dp,
-                    color = if (state.isMappingEnabled) colorScheme.primary else colorScheme.outlineVariant,
-                    shape = RoundedCornerShape(15.dp)
-                )
-                .padding(start = 11.dp, end = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onShowMappingSubPanelChange(true)
-                    }
-                    .padding(vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    imageVector = AppIcons.Gamepad,
-                    contentDescription = null,
-                    tint = if (state.isMappingEnabled) colorScheme.onSecondaryContainer else colorScheme.primary,
-                    modifier = Modifier.size(17.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "Button Mapping",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = if (state.isMappingEnabled) colorScheme.onSecondaryContainer else colorScheme.onSurface,
-                        style = CompactTextStyle
-                    )
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "%s · %s",
-                            state.activeMappingProfileName.ifBlank { "Profile 1" },
-                            nodeCountLabel
-                        ),
-                        fontSize = 9.2.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = if (state.isMappingEnabled) {
-                            colorScheme.onSecondaryContainer.copy(alpha = 0.82f)
-                        } else {
-                            colorScheme.onSurfaceVariant
-                        },
-                        style = CompactTextStyle
-                    )
-                }
+        val openMapping = remember(onShowMappingSubPanelChange) { { onShowMappingSubPanelChange(true) } }
+        val onEditClick = remember(onEnterMappingEdit) {
+            {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onEnterMappingEdit()
             }
-            Spacer(modifier = Modifier.width(6.dp))
+        }
+        SidebarNavActionRow(
+            icon = AppIcons.Gamepad,
+            title = "Button Mapping",
+            subtitle = mappingSubtitle,
+            active = state.isMappingEnabled,
+            onBodyClick = openMapping
+        ) {
             Box(
                 modifier = Modifier
                     .heightIn(min = 32.dp)
                     .clip(CircleShape)
                     .background(colorScheme.primaryContainer)
                     .border(0.7.dp, colorScheme.primary, CircleShape)
-                    .clickable(role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onEnterMappingEdit()
-                    }
+                    .clickable(role = Role.Button, onClick = onEditClick)
                     .padding(horizontal = 12.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -338,12 +271,12 @@ internal fun RightToolsPanel(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 SidebarSectionLabel("Floating Apps")
+                val appsCountText = remember(state.shortcutApps.size) {
+                    if (state.shortcutApps.size == 1) "1 app"
+                    else String.format(Locale.US, "%d apps", state.shortcutApps.size)
+                }
                 Text(
-                    text = if (state.shortcutApps.size == 1) {
-                        "1 app"
-                    } else {
-                        String.format(Locale.US, "%d apps", state.shortcutApps.size)
-                    },
+                    text = appsCountText,
                     fontSize = 9.5.sp,
                     color = colorScheme.onSurfaceVariant,
                     style = CompactTextStyle
@@ -372,37 +305,49 @@ internal fun RightToolsPanel(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     items(state.shortcutApps, key = { it.packageName }) { app ->
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .width(52.dp)
-                                .clip(MaterialTheme.shapes.medium)
-                                .clickable(role = Role.Button) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onLaunchFloatingApp(app.packageName)
-                                }
-                                .padding(vertical = 3.dp, horizontal = 2.dp)
-                        ) {
-                            AppIconView(
-                                packageName = app.packageName,
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .clip(MaterialTheme.shapes.medium)
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = app.label,
-                                fontSize = 9.5.sp,
-                                color = colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.Center,
-                                style = CompactTextStyle
-                            )
-                        }
+                        ShortcutAppChip(app = app, onLaunchFloatingApp = onLaunchFloatingApp)
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ShortcutAppChip(
+    app: SidebarShortcutApp,
+    onLaunchFloatingApp: (String) -> Unit
+) {
+    val haptic = LocalHapticFeedback.current
+    val onClick = remember(app.packageName, onLaunchFloatingApp) {
+        {
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onLaunchFloatingApp(app.packageName)
+        }
+    }
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .width(52.dp)
+            .clip(MaterialTheme.shapes.medium)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 3.dp, horizontal = 2.dp)
+    ) {
+        AppIconView(
+            packageName = app.packageName,
+            modifier = Modifier
+                .size(36.dp)
+                .clip(MaterialTheme.shapes.medium)
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = app.label,
+            fontSize = 9.5.sp,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            style = CompactTextStyle
+        )
     }
 }

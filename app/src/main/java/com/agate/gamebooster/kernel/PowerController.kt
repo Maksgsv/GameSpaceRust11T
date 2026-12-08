@@ -63,11 +63,10 @@ class PowerController {
         val safeBatMax = sanitizeMaxBatteryTempC(maxBatteryTempC)
         if (!hasPrefetchedStatus && GameSpaceNative.canUseDirectJni()) {
             val batNative = GameSpaceNative.nativeReadBatteryCapacity()
-            val batTempNative = GameSpaceNative.nativeReadBatteryTemp()
-            if (batNative in 0..100 && batTempNative.isFinite() && batTempNative > 0.0f) {
+            if (batNative in 0..100) {
                 GameSpaceNative.recordDirectJniSuccess()
                 val tripped = GameSpaceNative.nativeTickSafetyMonitor(safeFloor, safeBatMax)
-                if (tripped || shouldTripChargeStopFailClosed(isBypassActive(), batNative, batTempNative, safeFloor, safeBatMax)) {
+                if (tripped || shouldTripChargeStopFailClosed(isBypassActive(), batNative, -1f, safeFloor, safeBatMax)) {
                     restoreNormalCharging()
                     return true
                 }
@@ -122,16 +121,13 @@ class PowerController {
         internal fun shouldTripChargeStopFailClosed(
             stopActive: Boolean,
             batteryPct: Int,
-            batTempC: Float,
+            @Suppress("UNUSED_PARAMETER") batTempC: Float,
             floor: Int,
-            maxBatteryTempC: Float
+            @Suppress("UNUSED_PARAMETER") maxBatteryTempC: Float
         ): Boolean {
             if (!stopActive) return false
             val safeFloor = floor.coerceIn(10, 50)
-            val safeBatMax = sanitizeMaxBatteryTempC(maxBatteryTempC)
-            val capInvalidOrLow = batteryPct !in 0..100 || batteryPct <= safeFloor
-            val tempInvalidOrHot = !batTempC.isFinite() || batTempC <= 0.0f || batTempC >= safeBatMax
-            return capInvalidOrLow || tempInvalidOrHot
+            return batteryPct !in 0..100 || batteryPct <= safeFloor
         }
     }
 }

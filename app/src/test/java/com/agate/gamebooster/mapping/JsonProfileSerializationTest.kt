@@ -496,4 +496,28 @@ class JsonProfileSerializationTest {
         assertTrue(stem2.length <= JsonProfileManager.MAX_FILENAME_STEM_LENGTH)
         assertNotEquals(stem1, stem2)
     }
+
+    @Test
+    fun saveNodesToActiveProfileAndProfileCapAndBlankNameFallbackWorkCleanly() {
+        val dir = File(tempFolder.root, "cap_mappings")
+        val pkg = "com.example.capcheck"
+        // Blank name falls back to "Profile <N>"
+        val blankNamed = JsonProfileManager.createProfileInDir(dir, pkg, "   ")
+        assertEquals("Profile 2", blankNamed.activeProfile().name)
+
+        // saveNodesToActiveProfileInDir updates currently active profile without changing activeProfileId
+        val activeId = blankNamed.activeProfileId
+        val node = MappingNodeConfig(id = "a1", label = "K1")
+        val afterSave = JsonProfileManager.saveNodesToActiveProfileInDir(dir, pkg, listOf(node), 1920, 1080)
+        assertEquals(activeId, afterSave.activeProfileId)
+        assertEquals(listOf(node), afterSave.activeProfile().nodes)
+        assertEquals(1920, afterSave.activeProfile().baseWidthPx)
+
+        // Creating beyond MAX_PROFILES_PER_GAME stops cleanly at cap
+        var latest = afterSave
+        repeat(JsonProfileManager.MAX_PROFILES_PER_GAME + 5) { idx ->
+            latest = JsonProfileManager.createProfileInDir(dir, pkg, "Extra $idx")
+        }
+        assertEquals(JsonProfileManager.MAX_PROFILES_PER_GAME, latest.profiles.size)
+    }
 }

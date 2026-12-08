@@ -606,4 +606,34 @@ class TouchEngineTest {
             engine.destroy()
         }
     }
+
+    @Test
+    fun missingTargetsAndRepeatedDestroyDoNotLeakSlotsOrThrow() {
+        val injector = RecordingInjector(maxSlots = 2)
+        val engine = TouchEngine(
+            injector = injector,
+            screenBoundsProvider = { 1080 to 2400 }
+        )
+        try {
+            val emptyRemap = MappingNodeConfig(id = "er", mode = ActionMode.TOUCH_REMAP, targets = emptyList())
+            val oneTargetSwipe = MappingNodeConfig(
+                id = "es",
+                mode = ActionMode.SWIPE,
+                targets = listOf(TargetPoint(x = 0.2f, y = 0.2f))
+            )
+            val emptyOrder = MappingNodeConfig(id = "eo", mode = ActionMode.ORDER, targets = emptyList())
+
+            for (n in listOf(emptyRemap, oneTargetSwipe, emptyOrder)) {
+                engine.onTriggerTouch(n, MotionEvent.ACTION_DOWN)
+                engine.onTriggerTouch(n, MotionEvent.ACTION_UP)
+            }
+            Thread.sleep(40L)
+            assertEquals(0, engine.activeSlotCount())
+            assertTrue(injector.events.none { it.startsWith("DOWN:") })
+        } finally {
+            engine.destroy()
+            // Second destroy must be a clean no-op
+            engine.destroy()
+        }
+    }
 }

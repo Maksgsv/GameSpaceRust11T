@@ -56,15 +56,12 @@ const LEGACY_UNKNOWN_BOOT_ID: &str = "unknown-boot";
 fn default_preset_name() -> String {
     "Default".to_string()
 }
-
 fn default_true() -> bool {
     true
 }
-
 fn default_touch_level() -> i32 {
     3
 }
-
 fn default_panel_orientation() -> i32 {
     1
 }
@@ -150,16 +147,14 @@ pub fn plan_snapshot_restore(snap: &TouchSnapshot, current_boot_id: &str) -> Vec
             continue;
         }
         saw_any_allowed = true;
-        if mode == MODE_GAME_MODE {
-            continue;
+        if mode != MODE_GAME_MODE {
+            writes.push((mode, val));
         }
-        writes.push((mode, val));
     }
 
     if !saw_any_allowed {
         return Vec::new();
     }
-
     // Always disable MODE_GAME_MODE last so sub-mode writes (2..=8) are accepted cleanly.
     writes.push((MODE_GAME_MODE, 0));
     writes
@@ -204,10 +199,7 @@ impl TouchController {
     }
 
     pub fn is_game_mode_active(&self) -> bool {
-        if !self.is_supported() {
-            return false;
-        }
-        self.get_mode(MODE_GAME_MODE).unwrap_or(0) != 0
+        self.is_supported() && self.get_mode(MODE_GAME_MODE).unwrap_or(0) != 0
     }
 
     pub fn get_mode(&self, mode: i32) -> Result<i32> {
@@ -218,14 +210,18 @@ impl TouchController {
             )));
         }
         let fd = self.open_device()?;
-        let res = Self::ioctl_get(&self.device_path, fd.raw(), mode);
-        drop(fd);
-        res
+        Self::ioctl_op(&self.device_path, fd.raw(), IOCTL_GET_CUR_VALUE, mode, None)
     }
 
     pub fn set_mode(&self, mode: i32, value: i32) -> Result<()> {
         let fd = self.open_device()?;
-        Self::ioctl_set(&self.device_path, fd.raw(), mode, value)?;
+        Self::ioctl_op(
+            &self.device_path,
+            fd.raw(),
+            IOCTL_SET_CUR_VALUE,
+            mode,
+            Some(value),
+        )?;
         log::debug!("Touch ioctl SET mode={} value={}", mode, value);
         Ok(())
     }
@@ -241,25 +237,24 @@ impl TouchController {
                     return Ok(());
                 }
             }
-            // Drop stale cross-boot or corrupt snapshot so restore never replays dirty modes.
             let _ = fs::remove_file(&self.snapshot_path);
         }
 
         let fd = self.open_device()?;
-        match Self::ioctl_get(&self.device_path, fd.raw(), MODE_GAME_MODE) {
+        match Self::ioctl_op(
+            &self.device_path,
+            fd.raw(),
+            IOCTL_GET_CUR_VALUE,
+            MODE_GAME_MODE,
+            None,
+        ) {
             Ok(0) => {}
             Ok(val) => {
-                log::warn!(
-                    "Skipping touch snapshot: MODE_GAME_MODE is already active ({})",
-                    val
-                );
+                log::warn!("Skipping touch snapshot: MODE_GAME_MODE active ({})", val);
                 return Ok(());
             }
             Err(e) => {
-                log::warn!(
-                    "Skipping touch snapshot: could not verify MODE_GAME_MODE == 0 ({})",
-                    e
-                );
+                log::warn!("Skipping touch snapshot: MODE_GAME_MODE check failed ({})", e);
                 return Ok(());
             }
         }
@@ -269,7 +264,8 @@ impl TouchController {
             modes: BTreeMap::new(),
         };
         for mode in SNAPSHOT_MODES {
-            if let Ok(val) = Self::ioctl_get(&self.device_path, fd.raw(), mode) {
+            if let Ok(val) = Self::ioctl_op(&self.device_path, fd.raw(), IOCTL_GET_CUR_VALUE, mode, None)
+            {
                 snap.modes.insert(mode, val);
             }
         }
@@ -299,7 +295,7 @@ impl TouchController {
 
         let target_writes = [
             (MODE_PANEL_ORIENTATION, p.panel_orientation),
-            (MODE_GAME_MODE, if p.game_mode { 1 } else { 0 }),
+            (MODE_GAME_MODE, i32::from(p.game_mode)),
             (MODE_UP_THRESHOLD, p.tap_sensitivity),
             (MODE_TOLERANCE, p.follow_response),
             (MODE_AIM_SENSITIVITY, p.aim_sensitivity),
@@ -309,18 +305,37 @@ impl TouchController {
 
         let mut applied: Vec<(i32, Option<i32>)> = Vec::with_capacity(target_writes.len());
         for (mode, val) in target_writes {
-            let prev = Self::ioctl_get(&self.device_path, raw_fd, mode).ok();
-            if let Err(err) = Self::ioctl_set(&self.device_path, raw_fd, mode, val) {
+            let prev =
+                Self::ioctl_op(&self.device_path, raw_fd, IOCTL_GET_CUR_VALUE, mode, None).ok();
+            if let Err(err) = Self::ioctl_op(
+                &self.device_path,
+                raw_fd,
+                IOCTL_SET_CUR_VALUE,
+                mode,
+                Some(val),
+            ) {
                 log::warn!(
-                    "Touch preset write failed at mode={} ({}); rolling back {} applied mode(s)",
+                    "Touch preset write failed at mode={} ({}); rolling back {} mode(s)",
                     mode,
                     err,
                     applied.len()
                 );
                 for (prev_mode, prev_val) in applied.into_iter().rev() {
                     let rb = match prev_val {
-                        Some(v) => Self::ioctl_set(&self.device_path, raw_fd, prev_mode, v),
-                        None => Self::ioctl_reset(&self.device_path, raw_fd, prev_mode),
+                        Some(v) => Self::ioctl_op(
+                            &self.device_path,
+                            raw_fd,
+                            IOCTL_SET_CUR_VALUE,
+                            prev_mode,
+                            Some(v),
+                        ),
+                        None => Self::ioctl_op(
+                            &self.device_path,
+                            raw_fd,
+                            IOCTL_RESET_MODE,
+                            prev_mode,
+                            None,
+                        ),
                     };
                     if let Err(rb_err) = rb {
                         log::debug!("Touch rollback mode={} warning: {}", prev_mode, rb_err);
@@ -349,7 +364,6 @@ impl TouchController {
         if !self.is_supported() {
             return Ok(());
         }
-
         let fd = self.open_device()?;
         let raw_fd = fd.raw();
         let current_boot_id = KernelSnapshot::read_boot_id();
@@ -361,30 +375,43 @@ impl TouchController {
             .unwrap_or_default();
 
         let mut first_err = None;
+        let mut record_err = |res: Result<i32>| {
+            if let Err(e) = res {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        };
+
         if !planned.is_empty() {
             for (mode, val) in planned {
-                if let Err(e) = Self::ioctl_set(&self.device_path, raw_fd, mode, val) {
-                    if first_err.is_none() {
-                        first_err = Some(e);
-                    }
-                }
+                record_err(Self::ioctl_op(
+                    &self.device_path,
+                    raw_fd,
+                    IOCTL_SET_CUR_VALUE,
+                    mode,
+                    Some(val),
+                ));
             }
         } else {
             for &mode in &FALLBACK_RESET_ORDER {
-                if let Err(e) = Self::ioctl_reset(&self.device_path, raw_fd, mode) {
+                if let Err(e) =
+                    Self::ioctl_op(&self.device_path, raw_fd, IOCTL_RESET_MODE, mode, None)
+                {
                     log::debug!("Touch reset ioctl fallback for mode={}: {}", mode, e);
                     let scalar_fallback = match mode {
                         MODE_EDGE_FILTER => Some(2),
-                        MODE_PANEL_ORIENTATION => Some(0),
-                        MODE_GAME_MODE => Some(0),
+                        MODE_PANEL_ORIENTATION | MODE_GAME_MODE => Some(0),
                         _ => None,
                     };
                     if let Some(val) = scalar_fallback {
-                        if let Err(err) = Self::ioctl_set(&self.device_path, raw_fd, mode, val) {
-                            if first_err.is_none() {
-                                first_err = Some(err);
-                            }
-                        }
+                        record_err(Self::ioctl_op(
+                            &self.device_path,
+                            raw_fd,
+                            IOCTL_SET_CUR_VALUE,
+                            mode,
+                            Some(val),
+                        ));
                     }
                 }
             }
@@ -393,7 +420,6 @@ impl TouchController {
         if first_err.is_none() {
             let _ = fs::remove_file(&self.snapshot_path);
         }
-
         match first_err {
             Some(e) => Err(e),
             None => {
@@ -430,39 +456,13 @@ impl TouchController {
     }
 
     #[cfg(unix)]
-    fn ioctl_set(path: &str, fd: i32, mode: i32, value: i32) -> Result<()> {
+    fn ioctl_op(path: &str, fd: i32, request: u32, mode: i32, value: Option<i32>) -> Result<i32> {
         let mut buf = [0i32; IOCTL_BUF_INTS];
         buf[0] = 0;
         buf[1] = mode;
-        buf[2] = value;
-        let rc = unsafe { libc::ioctl(fd, IOCTL_SET_CUR_VALUE as libc::Ioctl, buf.as_mut_ptr()) };
-        if rc < 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-            return Err(GameSpaceError::IoctlFailed(path.to_string(), errno));
+        if let Some(v) = value {
+            buf[2] = v;
         }
-        Ok(())
-    }
-
-    #[cfg(not(unix))]
-    fn ioctl_set(path: &str, _fd: i32, _mode: i32, _value: i32) -> Result<()> {
-        Err(GameSpaceError::NodeNotFound(path.to_string()))
-    }
-
-    #[cfg(unix)]
-    fn ioctl_get(path: &str, fd: i32, mode: i32) -> Result<i32> {
-        Self::ioctl_query(path, fd, IOCTL_GET_CUR_VALUE, mode)
-    }
-
-    #[cfg(not(unix))]
-    fn ioctl_get(path: &str, _fd: i32, _mode: i32) -> Result<i32> {
-        Err(GameSpaceError::NodeNotFound(path.to_string()))
-    }
-
-    #[cfg(unix)]
-    fn ioctl_query(path: &str, fd: i32, request: u32, mode: i32) -> Result<i32> {
-        let mut buf = [0i32; IOCTL_BUF_INTS];
-        buf[0] = 0;
-        buf[1] = mode;
         let rc = unsafe { libc::ioctl(fd, request as libc::Ioctl, buf.as_mut_ptr()) };
         if rc < 0 {
             let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
@@ -471,21 +471,14 @@ impl TouchController {
         Ok(buf[0])
     }
 
-    #[cfg(unix)]
-    fn ioctl_reset(path: &str, fd: i32, mode: i32) -> Result<()> {
-        let mut buf = [0i32; IOCTL_BUF_INTS];
-        buf[0] = 0;
-        buf[1] = mode;
-        let rc = unsafe { libc::ioctl(fd, IOCTL_RESET_MODE as libc::Ioctl, buf.as_mut_ptr()) };
-        if rc < 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(-1);
-            return Err(GameSpaceError::IoctlFailed(path.to_string(), errno));
-        }
-        Ok(())
-    }
-
     #[cfg(not(unix))]
-    fn ioctl_reset(path: &str, _fd: i32, _mode: i32) -> Result<()> {
+    fn ioctl_op(
+        path: &str,
+        _fd: i32,
+        _request: u32,
+        _mode: i32,
+        _value: Option<i32>,
+    ) -> Result<i32> {
         Err(GameSpaceError::NodeNotFound(path.to_string()))
     }
 }

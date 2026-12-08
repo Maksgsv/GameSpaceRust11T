@@ -8,7 +8,9 @@ use serde::Serialize;
 use gamespace_agate::guard::daemon::{GuardConfig, WatchdogDaemon};
 use gamespace_agate::kernel::display::DisplayController;
 use gamespace_agate::kernel::fpsgo::FpsgoController;
-use gamespace_agate::kernel::io::{is_cli_subcommand_pid_alive, read_node};
+use gamespace_agate::kernel::io::{
+    is_cli_subcommand_pid_alive, read_first_node, read_node, scan_packages_status,
+};
 use gamespace_agate::kernel::ppm::PpmController;
 use gamespace_agate::kernel::snapshot::{KernelSnapshot, DEFAULT_AGATE_DIR};
 use gamespace_agate::kernel::thermal::ThermalController;
@@ -34,156 +36,75 @@ fn init_logging(tag: &'static str) {
 
 fn parse_bool_flag(s: &str) -> bool {
     let t = s.trim();
-    t == "1"
-        || t.eq_ignore_ascii_case("true")
-        || t.eq_ignore_ascii_case("on")
-        || t.eq_ignore_ascii_case("yes")
+    t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("on") || t.eq_ignore_ascii_case("yes")
+}
+
+fn parse_opt<T: std::str::FromStr>(raw: Option<&String>, label: &str) -> Result<Option<T>> {
+    let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
+        return Ok(None);
+    };
+    s.parse::<T>()
+        .map(Some)
+        .map_err(|_| GameSpaceError::InvalidConfiguration(format!("Invalid {}: '{}'", label, s)))
 }
 
 fn parse_optional_refresh_rate(raw: Option<&String>) -> Result<Option<u32>> {
-    let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-    let hz = s.parse::<u32>().map_err(|_| {
-        GameSpaceError::InvalidConfiguration(format!("Invalid refresh rate: '{}'", s))
-    })?;
-    if hz == 0 {
-        return Ok(None);
-    }
-    if !matches!(hz, 60 | 90 | 120) {
-        return Err(GameSpaceError::InvalidConfiguration(format!(
+    match parse_opt::<u32>(raw, "refresh rate")? {
+        None | Some(0) => Ok(None),
+        Some(hz) if matches!(hz, 60 | 90 | 120) => Ok(Some(hz)),
+        Some(hz) => Err(GameSpaceError::InvalidConfiguration(format!(
             "Unsupported refresh rate {} Hz (supported: 60, 90, 120, or 0 for adaptive)",
             hz
-        )));
+        ))),
     }
-    Ok(Some(hz))
 }
 
 fn parse_optional_floor_u8(raw: Option<&String>) -> Result<Option<u8>> {
-    let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-    let floor = s.parse::<u8>().map_err(|_| {
-        GameSpaceError::InvalidConfiguration(format!(
-            "Invalid battery floor '{}': expected integer 0..=100",
-            s
-        ))
-    })?;
-    if floor > 100 {
-        return Err(GameSpaceError::InvalidConfiguration(format!(
+    match parse_opt::<u8>(raw, "battery floor")? {
+        Some(floor) if floor > 100 => Err(GameSpaceError::InvalidConfiguration(format!(
             "Battery floor {} out of range (expected 0..=100)",
             floor
-        )));
+        ))),
+        other => Ok(other),
     }
-    Ok(Some(floor))
 }
 
 fn parse_optional_bat_max(raw: Option<&String>) -> Result<Option<f32>> {
-    let Some(s) = raw.map(|v| v.trim()).filter(|v| !v.is_empty()) else {
-        return Ok(None);
-    };
-    let temp = s.parse::<f32>().map_err(|_| {
-        GameSpaceError::InvalidConfiguration(format!("Invalid max battery temp '{}'", s))
-    })?;
-    if !temp.is_finite() {
-        return Err(GameSpaceError::InvalidConfiguration(format!(
-            "Non-finite max battery temp '{}'",
-            s
-        )));
+    match parse_opt::<f32>(raw, "max battery temp")? {
+        Some(temp) if !temp.is_finite() => Err(GameSpaceError::InvalidConfiguration(
+            "Non-finite max battery temp".into(),
+        )),
+        other => Ok(other),
     }
-    Ok(Some(temp))
 }
 
 fn print_usage<W: Write>(out: &mut W) {
-    let _ = writeln!(out, "GameSpace Kernel CLI (agate) {}", CLI_VERSION);
-    let _ = writeln!(out, "Commands:");
-    let _ = writeln!(
+    let _ = write!(
         out,
-        "  extreme                               Apply full Extreme Performance Mode"
-    );
-    let _ = writeln!(
-        out,
-        "  balanced                              Apply Balanced Gaming Mode"
-    );
-    let _ = writeln!(
-        out,
-        "  apply <level> <therm 0/1> <fpsgo_off 0/1> <chg_stop 0/1> <touch 0/1> [hz]"
-    );
-    let _ = writeln!(
-        out,
-        "  apply-json <json>                     Apply full TuningOptions JSON"
-    );
-    let _ = writeln!(
-        out,
-        "  snapshot                              Capture or verify current-boot baseline snapshot"
-    );
-    let _ = writeln!(
-        out,
-        "  restore                               Restore full stock kernel defaults"
-    );
-    let _ = writeln!(
-        out,
-        "  reconcile <active_game 0/1>           Clean dirty boot/crash state unless game active"
-    );
-    let _ = writeln!(
-        out,
-        "  thermal <on|off>                      Toggle thermal bypass cleanly (snapshot-guarded)"
-    );
-    let _ = writeln!(
-        out,
-        "  fpsgo <off|balanced|restore>          Configure FPSGO frame pacing engine"
-    );
-    let _ = writeln!(
-        out,
-        "  ppm <extreme|balanced|unthrottle|restore> [thermal_bypass 0/1]  Configure CPU PPM"
-    );
-    let _ = writeln!(
-        out,
-        "  uclamp <extreme|balanced|restore>     Configure EAS uclamp top-app/foreground floors"
-    );
-    let _ = writeln!(
-        out,
-        "  charge-stop <on|off> [floor] [bat_max] Toggle Charge-Stop Thermal Protection"
-    );
-    let _ = writeln!(
-        out,
-        "  touch apply <game> <tap> <follow> <aim> <stab> <edge> [orientation]"
-    );
-    let _ = writeln!(
-        out,
-        "  touch orientation <0..3>              Set panel orientation (0=port, 1/3=land)"
-    );
-    let _ = writeln!(
-        out,
-        "  touch reset                           Restore stock panel touch modes"
-    );
-    let _ = writeln!(
-        out,
-        "  touch get <mode>                      Read live panel touch mode via ioctl"
-    );
-    let _ = writeln!(
-        out,
-        "  refresh <hz|restore>                  Set refresh rate lock or restore stock adaptive"
-    );
-    let _ = writeln!(
-        out,
-        "  guard <heartbeat|stop>                Manage watchdog heartbeat or stop signal"
-    );
-    let _ = writeln!(
-        out,
-        "  guard-daemon [pid floor bat soc]      Run detached watchdog safety daemon"
-    );
-    let _ = writeln!(
-        out,
-        "  uinput-daemon [width height]          Run persistent virtual multi-touch daemon"
-    );
-    let _ = writeln!(
-        out,
-        "  status [--json]                       Print live kernel and telemetry readout"
-    );
-    let _ = writeln!(
-        out,
-        "  --version, -V                         Print CLI version"
+        "GameSpace Kernel CLI (agate) {CLI_VERSION}\nCommands:\n  \
+         extreme                               Apply full Extreme Performance Mode\n  \
+         balanced                              Apply Balanced Gaming Mode\n  \
+         apply <level> <therm 0/1> <fpsgo_off 0/1> <chg_stop 0/1> <touch 0/1> [hz]\n  \
+         apply-json <json>                     Apply full TuningOptions JSON\n  \
+         snapshot                              Capture or verify current-boot baseline snapshot\n  \
+         restore                               Restore full stock kernel defaults\n  \
+         reconcile <active_game 0/1>           Clean dirty boot/crash state unless game active\n  \
+         thermal <on|off>                      Toggle thermal bypass cleanly (snapshot-guarded)\n  \
+         fpsgo <off|balanced|restore>          Configure FPSGO frame pacing engine\n  \
+         ppm <extreme|balanced|unthrottle|restore> [thermal_bypass 0/1]  Configure CPU PPM\n  \
+         uclamp <extreme|balanced|restore>     Configure EAS uclamp/schedtune/cpufreq floors\n  \
+         charge-stop <on|off> [floor] [bat_max] Toggle Charge-Stop Thermal Protection\n  \
+         touch apply <game> <tap> <follow> <aim> <stab> <edge> [orientation]\n  \
+         touch orientation <0..3>              Set panel orientation (0=port, 1/3=land)\n  \
+         touch reset                           Restore stock panel touch modes\n  \
+         touch get <mode>                      Read live panel touch mode via ioctl\n  \
+         refresh <hz|restore>                  Set refresh rate lock or restore stock adaptive\n  \
+         guard <heartbeat|stop>                Manage watchdog heartbeat or stop signal\n  \
+         guard-daemon [pid floor bat soc]      Run detached watchdog safety daemon\n  \
+         uinput-daemon [width height]          Run persistent virtual multi-touch daemon\n  \
+         proc-check <pkg1> [pkg2 ...]          Query alive/foreground game packages as JSON\n  \
+         status [--json]                       Print live kernel and telemetry readout\n  \
+         --version, -V                         Print CLI version\n"
     );
 }
 
@@ -211,27 +132,20 @@ struct CliStatusJson {
     guard_pid: Option<i32>,
 }
 
+fn read_node_or_na(paths: &[&str]) -> String {
+    read_first_node(paths)
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|_| "N/A".into())
+}
+
 fn cmd_status<W: Write>(km: &mut KernelManager, as_json: bool, out: &mut W) -> Result<()> {
     let snap = km.read_telemetry_snapshot();
-    let soc_temp = snap.soc_temp_c;
-    let bat_temp = snap.bat_temp_c;
-    let cap = snap.battery_pct;
-    let bat_status = km
-        .power
-        .read_battery_status()
-        .unwrap_or_else(|_| "Unknown".into());
-    let current_ua = snap.current_now_ua;
-    let voltage_uv = snap.voltage_now_uv;
-    let input_suspend = snap.charge_stop.unwrap_or(false);
-    let cpu_little_mhz = snap.cpu_little_mhz;
-    let cpu_big_mhz = snap.cpu_big_mhz;
-    let cpu_prime_mhz = snap.cpu_prime_mhz;
-    let gpu_mhz = snap.gpu_mhz;
-    let gpu_load_pct = snap.gpu_load_pct;
-    let display_fps = snap.display_fps;
-    let uclamp_top = read_node("/dev/cpuctl/top-app/cpu.uclamp.min")
-        .map(|s| s.trim().to_string())
-        .unwrap_or_else(|_| "N/A".into());
+    let bat_status = km.power.read_battery_status().unwrap_or_else(|_| "Unknown".into());
+    let charge_stop = snap.charge_stop.unwrap_or(false);
+    let uclamp_top = read_node_or_na(&[
+        "/dev/cpuctl/top-app/cpu.uclamp.min",
+        "/dev/stune/top-app/schedtune.boost",
+    ]);
     let fpsgo_en = read_node("/sys/kernel/fpsgo/common/fpsgo_enable")
         .map(|s| s.trim().to_string())
         .unwrap_or_else(|_| "N/A".into());
@@ -240,27 +154,26 @@ fn cmd_status<W: Write>(km: &mut KernelManager, as_json: bool, out: &mut W) -> R
         .unwrap_or_else(|_| "N/A".into());
     let tuning_active = km.is_tuning_active();
     let thermal_bypass_active = km.is_thermal_bypass_active();
-    let guard_pid_path = WatchdogDaemon::pid_path(km.state_dir());
-    let guard_pid = std::fs::read_to_string(guard_pid_path)
+    let guard_pid = std::fs::read_to_string(WatchdogDaemon::pid_path(km.state_dir()))
         .ok()
         .and_then(|s| s.trim().parse::<i32>().ok())
         .filter(|&pid| is_cli_subcommand_pid_alive(pid, "guard-daemon"));
 
     if as_json {
         let payload = CliStatusJson {
-            soc_temp_c: soc_temp.map(|v| (v * 10.0).round() / 10.0),
-            bat_temp_c: bat_temp.map(|v| (v * 10.0).round() / 10.0),
-            battery_pct: cap,
+            soc_temp_c: snap.soc_temp_c.map(|v| (v * 10.0).round() / 10.0),
+            bat_temp_c: snap.bat_temp_c.map(|v| (v * 10.0).round() / 10.0),
+            battery_pct: snap.battery_pct,
             battery_status: bat_status,
-            current_now_ua: current_ua,
-            voltage_now_uv: voltage_uv,
-            charge_stop: input_suspend,
-            cpu_little_mhz,
-            cpu_big_mhz,
-            cpu_prime_mhz,
-            gpu_mhz,
-            gpu_load_pct,
-            display_fps,
+            current_now_ua: snap.current_now_ua,
+            voltage_now_uv: snap.voltage_now_uv,
+            charge_stop,
+            cpu_little_mhz: snap.cpu_little_mhz,
+            cpu_big_mhz: snap.cpu_big_mhz,
+            cpu_prime_mhz: snap.cpu_prime_mhz,
+            gpu_mhz: snap.gpu_mhz,
+            gpu_load_pct: snap.gpu_load_pct,
+            display_fps: snap.display_fps,
             uclamp_top_app_min: uclamp_top,
             fpsgo_enable: fpsgo_en,
             thrm_limit_cpu: thrm_lim_cpu,
@@ -273,62 +186,68 @@ fn cmd_status<W: Write>(km: &mut KernelManager, as_json: bool, out: &mut W) -> R
         return Ok(());
     }
 
-    let _ = writeln!(out, "GameSpace Kernel Status (agate):");
-    let _ = writeln!(
+    let soc_str = snap
+        .soc_temp_c
+        .map(|t| format!("{:.1} C", t))
+        .unwrap_or_else(|| "Unavailable".into());
+    let cap_str = snap
+        .battery_pct
+        .map(|c| format!("{}%", c))
+        .unwrap_or_else(|| "N/A".into());
+    let _ = write!(
         out,
-        "  SoC Max Temp    : {}",
-        soc_temp
-            .map(|t| format!("{:.1} C", t))
-            .unwrap_or_else(|| "Unavailable".into())
+        "GameSpace Kernel Status (agate):\n  \
+         SoC Max Temp    : {soc_str}\n  \
+         Battery         : {cap_str} ({:.1} C, status={bat_status}, current={} uA)\n  \
+         Charge-Stop     : {}\n  \
+         top-app uclamp  : {uclamp_top}\n  \
+         FPSGO enable    : {fpsgo_en} (thrm_limit_cpu={thrm_lim_cpu})\n  \
+         Tuning Active   : {tuning_active}\n  \
+         Thermal Bypass  : {thermal_bypass_active}\n  \
+         Guard PID       : {guard_pid:?}\n",
+        snap.bat_temp_c.unwrap_or(-1.0),
+        snap.current_now_ua.unwrap_or(0),
+        if charge_stop { "ACTIVE" } else { "OFF" },
     );
-    let _ = writeln!(
-        out,
-        "  Battery         : {} ({:.1} C, status={}, current={} uA)",
-        cap.map(|c| format!("{}%", c))
-            .unwrap_or_else(|| "N/A".into()),
-        bat_temp.unwrap_or(-1.0),
-        bat_status,
-        current_ua.unwrap_or(0)
-    );
-    let _ = writeln!(
-        out,
-        "  Charge-Stop     : {}",
-        if input_suspend { "ACTIVE" } else { "OFF" }
-    );
-    let _ = writeln!(out, "  top-app uclamp  : {}", uclamp_top);
-    let _ = writeln!(
-        out,
-        "  FPSGO enable    : {} (thrm_limit_cpu={})",
-        fpsgo_en, thrm_lim_cpu
-    );
-    let _ = writeln!(out, "  Tuning Active   : {}", tuning_active);
-    let _ = writeln!(out, "  Thermal Bypass  : {}", thermal_bypass_active);
-    let _ = writeln!(out, "  Guard PID       : {:?}", guard_pid);
     Ok(())
 }
 
+fn with_snapshot_active(
+    km: &mut KernelManager,
+    f: impl FnOnce(&mut KernelManager) -> Result<()>,
+) -> Result<()> {
+    km.ensure_snapshot()?;
+    km.mark_tuning_active(true);
+    f(km)
+}
+
+fn write_json_line<W: Write>(out: &mut W, line: &str) -> Result<()> {
+    writeln!(out, "{}", line).map_err(|e| GameSpaceError::KernelIo("stdout".into(), e))
+}
+
 fn run_in_dir<W: Write>(args: &[String], state_dir: &Path, out: &mut W) -> Result<()> {
-    if args.len() < 2 {
+    let Some(cmd) = args.get(1).map(String::as_str) else {
         print_usage(out);
         return Ok(());
-    }
-
-    match args[1].as_str() {
-        "--version" | "-V" => {
-            writeln!(out, "gamespace_cli {}", CLI_VERSION)
-                .map_err(|e| GameSpaceError::KernelIo("stdout".into(), e))?;
-            return Ok(());
-        }
+    };
+    match cmd {
+        "--version" | "-V" => return write_json_line(out, &format!("gamespace_cli {}", CLI_VERSION)),
         "-h" | "--help" | "help" => {
             print_usage(out);
             return Ok(());
+        }
+        "proc-check" => {
+            let res = scan_packages_status(args.get(2..).unwrap_or(&[]));
+            let line = serde_json::to_string(&res)
+                .unwrap_or_else(|_| r#"{"alive":[],"foreground":null}"#.into());
+            return write_json_line(out, &line);
         }
         _ => {}
     }
 
     let mut km = KernelManager::with_state_dir(state_dir);
-
-    match args[1].as_str() {
+    let sub = args.get(2).map(String::as_str).unwrap_or("");
+    match cmd {
         "extreme" => km.apply_extreme_mode()?,
         "balanced" => km.apply_balanced_mode()?,
         "snapshot" => km.ensure_snapshot()?,
@@ -336,15 +255,13 @@ fn run_in_dir<W: Write>(args: &[String], state_dir: &Path, out: &mut W) -> Resul
         "reconcile" => {
             let active = args.get(2).map(|s| parse_bool_flag(s)).unwrap_or(false);
             let reverted = km.reconcile_startup_state(active)?;
-            writeln!(out, "{{\"reverted\":{}}}", reverted)
-                .map_err(|e| GameSpaceError::KernelIo("stdout".into(), e))?;
+            write_json_line(out, &format!("{{\"reverted\":{}}}", reverted))?;
         }
         "apply-json" => {
             let json = args
                 .get(2)
                 .ok_or_else(|| GameSpaceError::InvalidConfiguration("Missing JSON argument".into()))?;
-            let opts: TuningOptions = serde_json::from_str(json)?;
-            km.apply_profile(&opts)?;
+            km.apply_profile(&serde_json::from_str::<TuningOptions>(json)?)?;
         }
         "apply" => {
             let level = match args.get(2).map(String::as_str).unwrap_or("extreme") {
@@ -358,275 +275,169 @@ fn run_in_dir<W: Write>(args: &[String], state_dir: &Path, out: &mut W) -> Resul
                     )));
                 }
             };
-            let thermal_bypass = args.get(3).map(|s| parse_bool_flag(s)).unwrap_or(true);
-            let fpsgo_off = args.get(4).map(|s| parse_bool_flag(s)).unwrap_or(true);
-            let charge_stop = args.get(5).map(|s| parse_bool_flag(s)).unwrap_or(true);
-            let touch_boost = args.get(6).map(|s| parse_bool_flag(s)).unwrap_or(true);
-            let target_refresh_rate = parse_optional_refresh_rate(args.get(7))?;
-
-            let opts = TuningOptions {
+            let flag = |idx: usize| args.get(idx).map(|s| parse_bool_flag(s)).unwrap_or(true);
+            km.apply_profile(&TuningOptions {
                 level,
-                thermal_bypass,
-                fpsgo_off,
-                charge_stop,
-                touch_boost,
+                thermal_bypass: flag(3),
+                fpsgo_off: flag(4),
+                charge_stop: flag(5),
+                touch_boost: flag(6),
                 touch_preset: TouchPreset::default(),
-                target_refresh_rate,
+                target_refresh_rate: parse_optional_refresh_rate(args.get(7))?,
                 battery_floor_percent: None,
                 max_battery_temp_c: None,
-            };
-            km.apply_profile(&opts)?;
+            })?;
         }
-        "thermal" => {
-            let mode = args.get(2).map(String::as_str).unwrap_or("");
-            match mode {
-                "on" | "bypass" => {
-                    km.ensure_snapshot()?;
-                    let sspm = km.snapshot_sspm_stock();
-                    km.mark_tuning_active(true);
-                    ThermalController::disable_thermal_throttling_with_sspm(sspm.as_deref())?;
-                    km.mark_thermal_bypass_active(true);
+        "thermal" => match sub {
+            "on" | "bypass" => with_snapshot_active(&mut km, |km| {
+                let sspm = km.snapshot_sspm_stock();
+                ThermalController::disable_thermal_throttling_with_sspm(sspm.as_deref())?;
+                PpmController::set_throttling_policies_enabled(false)?;
+                km.mark_thermal_bypass_active(true);
+                Ok(())
+            })?,
+            "off" | "restore" => {
+                let sspm = KernelSnapshot::load_existing_for_current_boot(km.state_dir())
+                    .map(|s| s.sspm_thermal_throttle_value().to_string());
+                let ppm_res = PpmController::set_throttling_policies_enabled(true);
+                if let Err(ref e) = ppm_res {
+                    log::warn!("PPM throttling policy restore warning: {}", e);
                 }
-                "off" | "restore" => {
-                    let sspm = KernelSnapshot::load_existing_for_current_boot(km.state_dir())
-                        .map(|s| s.sspm_thermal_throttle_value().to_string());
-                    ThermalController::restore_thermal_defaults_with_sspm(sspm.as_deref())?;
+                let thermal_res = ThermalController::restore_thermal_defaults_with_sspm(sspm.as_deref());
+                if thermal_res.is_ok() {
                     km.mark_thermal_bypass_active(false);
                 }
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli thermal <on|off>".into(),
-                    ));
-                }
+                thermal_res?;
+                ppm_res?;
             }
-        }
-        "fpsgo" => {
-            let mode = args.get(2).map(String::as_str).unwrap_or("");
-            match mode {
-                "off" | "disable" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    FpsgoController::disable_throttling()?;
-                }
-                "balanced" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    FpsgoController::apply_balanced()?;
-                }
-                "restore" => FpsgoController::restore_defaults()?,
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli fpsgo <off|balanced|restore>".into(),
-                    ));
-                }
-            }
-        }
+            _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli thermal <on|off>".into())),
+        },
+        "fpsgo" => match sub {
+            "off" | "disable" => with_snapshot_active(&mut km, |_| FpsgoController::disable_throttling())?,
+            "balanced" => with_snapshot_active(&mut km, |_| FpsgoController::apply_balanced())?,
+            "restore" => FpsgoController::restore_defaults()?,
+            _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli fpsgo <off|balanced|restore>".into())),
+        },
         "ppm" => {
-            let mode = args.get(2).map(String::as_str).unwrap_or("");
-            let thermal_bypass = args.get(3).map(|s| parse_bool_flag(s)).unwrap_or(false);
-            match mode {
-                "extreme" | "lock" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    PpmController::lock_max_frequencies_with_thermal_bypass(thermal_bypass)?;
-                }
-                "balanced" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    PpmController::apply_balanced_frequencies_with_thermal_bypass(thermal_bypass)?;
-                }
-                "unthrottle" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    PpmController::disable_throttling_policies_only()?;
-                }
-                "restore" => PpmController::restore_default_governor()?,
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli ppm <extreme|balanced|unthrottle|restore>".into(),
-                    ));
-                }
-            }
-        }
-        "uclamp" => {
-            let mode = args.get(2).map(String::as_str).unwrap_or("");
-            match mode {
-                "extreme" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    UclampManager::apply_gaming_mode()?;
-                }
-                "balanced" => {
-                    km.ensure_snapshot()?;
-                    km.mark_tuning_active(true);
-                    UclampManager::apply_balanced_mode()?;
-                }
-                "restore" => {
-                    let snap = KernelSnapshot::load_existing_for_current_boot(km.state_dir());
-                    let (top_min, fg_min) = snap
-                        .as_ref()
-                        .map(|s| {
-                            (
-                                Some(s.top_app_uclamp_min.as_str()),
-                                Some(s.fg_uclamp_min.as_str()),
-                            )
-                        })
-                        .unwrap_or((None, None));
-                    UclampManager::restore_stock(top_min, fg_min)?;
-                }
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli uclamp <extreme|balanced|restore>".into(),
-                    ));
-                }
-            }
-        }
-        "charge-stop" => {
-            let mode = args.get(2).map(String::as_str).unwrap_or("");
-            match mode {
-                "on" => {
-                    let floor = parse_optional_floor_u8(args.get(3))?;
-                    let bat_max = parse_optional_bat_max(args.get(4))?;
-                    km.ensure_snapshot()?;
-                    km.power.update_safety_config(floor, bat_max);
-                    let engaged = km.power.enable_charge_stop()?;
-                    if engaged {
-                        km.mark_tuning_active(true);
-                    }
-                    writeln!(out, "{{\"engaged\":{}}}", engaged)
-                        .map_err(|e| GameSpaceError::KernelIo("stdout".into(), e))?;
-                }
-                "off" => km.power.disable_charge_stop()?,
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli charge-stop <on|off> [floor] [bat_max]".into(),
-                    ));
-                }
-            }
-        }
-        "touch" => {
-            let sub = args.get(2).map(String::as_str).unwrap_or("");
+            let bypass = args.get(3).map(|s| parse_bool_flag(s)).unwrap_or(false);
             match sub {
-                "apply" => {
-                    if args.len() < 9 {
-                        return Err(GameSpaceError::InvalidConfiguration(
-                            "Usage: gamespace_cli touch apply <game 0/1> <tap 1..5> <follow 1..5> <aim 1..5> <stab 1..5> <edge 0..3> [orientation 0..3]".into(),
-                        ));
-                    }
-                    let parse_i32 = |s: &str, name: &str| -> Result<i32> {
-                        s.parse::<i32>().map_err(|_| {
-                            GameSpaceError::InvalidConfiguration(format!(
-                                "Invalid {} value: '{}'",
-                                name, s
-                            ))
-                        })
-                    };
-                    let panel_orientation = match args.get(9) {
-                        Some(s) => parse_i32(s, "orientation")?,
-                        None => 1,
-                    };
-                    let preset = TouchPreset {
-                        name: "Custom".into(),
-                        game_mode: parse_bool_flag(&args[3]),
-                        tap_sensitivity: parse_i32(&args[4], "tap")?,
-                        follow_response: parse_i32(&args[5], "follow")?,
-                        aim_sensitivity: parse_i32(&args[6], "aim")?,
-                        tap_stability: parse_i32(&args[7], "stab")?,
-                        edge_filter: parse_i32(&args[8], "edge")?,
-                        panel_orientation,
-                    };
-                    km.ensure_snapshot()?;
-                    km.touch.apply_preset(preset)?;
-                    km.mark_tuning_active(true);
-                }
-                "orientation" => {
-                    let orient: i32 = args
-                        .get(3)
-                        .and_then(|s| s.parse().ok())
-                        .ok_or_else(|| {
-                            GameSpaceError::InvalidConfiguration(
-                                "Usage: gamespace_cli touch orientation <0..3>".into(),
-                            )
-                        })?;
-                    km.ensure_snapshot()?;
-                    km.touch.set_panel_orientation(orient)?;
-                    km.mark_tuning_active(true);
-                }
-                "reset" | "restore" => km.touch.restore_stock()?,
-                "get" => {
-                    let mode: i32 = args
-                        .get(3)
-                        .and_then(|s| s.parse().ok())
-                        .ok_or_else(|| {
-                            GameSpaceError::InvalidConfiguration(
-                                "Usage: gamespace_cli touch get <mode_int>".into(),
-                            )
-                        })?;
-                    if !is_valid_query_mode(mode) {
-                        return Err(GameSpaceError::InvalidConfiguration(format!(
-                            "Invalid touch mode: {} (allowed: 0, 1, 2, 3, 4, 5, 7, 8)",
-                            mode
-                        )));
-                    }
-                    let val = km.touch.get_mode(mode)?;
-                    writeln!(out, "{{\"mode\":{},\"value\":{}}}", mode, val)
-                        .map_err(|e| GameSpaceError::KernelIo("stdout".into(), e))?;
-                }
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli touch <apply|orientation|reset|get> ...".into(),
-                    ));
-                }
+                "extreme" | "lock" => with_snapshot_active(&mut km, |_| PpmController::lock_max_frequencies_with_thermal_bypass(bypass))?,
+                "balanced" => with_snapshot_active(&mut km, |_| PpmController::apply_balanced_frequencies_with_thermal_bypass(bypass))?,
+                "unthrottle" => with_snapshot_active(&mut km, |_| PpmController::disable_throttling_policies_only())?,
+                "restore" => PpmController::restore_default_governor()?,
+                _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli ppm <extreme|balanced|unthrottle|restore>".into())),
             }
         }
+        "uclamp" => match sub {
+            "extreme" => with_snapshot_active(&mut km, |_| UclampManager::apply_gaming_mode())?,
+            "balanced" => with_snapshot_active(&mut km, |_| UclampManager::apply_balanced_mode())?,
+            "restore" => {
+                let snap = KernelSnapshot::load_existing_for_current_boot(km.state_dir());
+                let (top, fg) = snap
+                    .as_ref()
+                    .map(|s| (Some(s.top_app_uclamp_min.as_str()), Some(s.fg_uclamp_min.as_str())))
+                    .unwrap_or((None, None));
+                UclampManager::restore_stock(top, fg)?;
+            }
+            _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli uclamp <extreme|balanced|restore>".into())),
+        },
+        "charge-stop" => match sub {
+            "on" => {
+                let floor = parse_optional_floor_u8(args.get(3))?;
+                let bat_max = parse_optional_bat_max(args.get(4))?;
+                km.ensure_snapshot()?;
+                km.power.update_safety_config(floor, bat_max);
+                let engaged = km.power.enable_charge_stop()?;
+                if engaged {
+                    km.mark_tuning_active(true);
+                }
+                write_json_line(out, &format!("{{\"engaged\":{}}}", engaged))?;
+            }
+            "off" => km.power.disable_charge_stop()?,
+            _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli charge-stop <on|off> [floor] [bat_max]".into())),
+        },
+        "touch" => match sub {
+            "apply" => {
+                let [game, tap, follow, aim, stab, edge, rest @ ..] = args.get(3..).unwrap_or(&[]) else {
+                    return Err(GameSpaceError::InvalidConfiguration(
+                        "Usage: gamespace_cli touch apply <game 0/1> <tap 1..5> <follow 1..5> <aim 1..5> <stab 1..5> <edge 0..3> [orientation 0..3]".into(),
+                    ));
+                };
+                let parse_i32 = |s: &str, name: &str| -> Result<i32> {
+                    s.parse::<i32>().map_err(|_| {
+                        GameSpaceError::InvalidConfiguration(format!("Invalid {} value: '{}'", name, s))
+                    })
+                };
+                let panel_orientation = match rest.first() {
+                    Some(s) => parse_i32(s, "orientation")?,
+                    None => 1,
+                };
+                let preset = TouchPreset {
+                    name: "Custom".into(),
+                    game_mode: parse_bool_flag(game),
+                    tap_sensitivity: parse_i32(tap, "tap")?,
+                    follow_response: parse_i32(follow, "follow")?,
+                    aim_sensitivity: parse_i32(aim, "aim")?,
+                    tap_stability: parse_i32(stab, "stab")?,
+                    edge_filter: parse_i32(edge, "edge")?,
+                    panel_orientation,
+                };
+                with_snapshot_active(&mut km, |km| km.touch.apply_preset(preset))?;
+            }
+            "orientation" => {
+                let orient: i32 = args
+                    .get(3)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| GameSpaceError::InvalidConfiguration("Usage: gamespace_cli touch orientation <0..3>".into()))?;
+                with_snapshot_active(&mut km, |km| km.touch.set_panel_orientation(orient))?;
+            }
+            "reset" | "restore" => km.touch.restore_stock()?,
+            "get" => {
+                let mode: i32 = args
+                    .get(3)
+                    .and_then(|s| s.parse().ok())
+                    .ok_or_else(|| GameSpaceError::InvalidConfiguration("Usage: gamespace_cli touch get <mode_int>".into()))?;
+                if !is_valid_query_mode(mode) {
+                    return Err(GameSpaceError::InvalidConfiguration(format!(
+                        "Invalid touch mode: {} (allowed: 0, 1, 2, 3, 4, 5, 7, 8)",
+                        mode
+                    )));
+                }
+                let val = km.touch.get_mode(mode)?;
+                write_json_line(out, &format!("{{\"mode\":{},\"value\":{}}}", mode, val))?;
+            }
+            _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli touch <apply|orientation|reset|get> ...".into())),
+        },
         "refresh" => {
-            let sub = args.get(2).map(String::as_str).unwrap_or("restore");
-            if sub == "restore" || sub == "default" {
+            let target = args.get(2).map(String::as_str).unwrap_or("restore");
+            if target == "restore" || target == "default" {
                 DisplayController::restore_default_refresh_rate_in(km.state_dir())?;
             } else {
-                let hz = sub.parse::<u32>().map_err(|_| {
-                    GameSpaceError::InvalidConfiguration(format!("Invalid refresh rate: {}", sub))
+                let hz = target.parse::<u32>().map_err(|_| {
+                    GameSpaceError::InvalidConfiguration(format!("Invalid refresh rate: {}", target))
                 })?;
                 DisplayController::apply_refresh_rate_in(hz, km.state_dir())?;
                 km.mark_tuning_active(true);
             }
         }
-        "guard" => {
-            let sub = args.get(2).map(String::as_str).unwrap_or("");
-            match sub {
-                "heartbeat" => WatchdogDaemon::touch_heartbeat(km.state_dir())?,
-                "stop" => WatchdogDaemon::request_stop(km.state_dir())?,
-                _ => {
-                    return Err(GameSpaceError::InvalidConfiguration(
-                        "Usage: gamespace_cli guard <heartbeat|stop>".into(),
-                    ));
-                }
-            }
-        }
-        "status" => {
-            let as_json = args.get(2).map(String::as_str) == Some("--json");
-            cmd_status(&mut km, as_json, out)?;
-        }
-        unknown => {
-            return Err(GameSpaceError::InvalidConfiguration(format!(
-                "Unknown command '{}'",
-                unknown
-            )));
-        }
+        "guard" => match sub {
+            "heartbeat" => WatchdogDaemon::touch_heartbeat(km.state_dir())?,
+            "stop" => WatchdogDaemon::request_stop(km.state_dir())?,
+            _ => return Err(GameSpaceError::InvalidConfiguration("Usage: gamespace_cli guard <heartbeat|stop>".into())),
+        },
+        "status" => cmd_status(&mut km, sub == "--json", out)?,
+        unknown => return Err(GameSpaceError::InvalidConfiguration(format!("Unknown command '{}'", unknown))),
     }
-
     Ok(())
 }
 
 fn run(args: &[String]) -> Result<()> {
-    let mut stdout = std::io::stdout();
-    run_in_dir(args, Path::new(DEFAULT_AGATE_DIR), &mut stdout)
+    run_in_dir(args, Path::new(DEFAULT_AGATE_DIR), &mut std::io::stdout())
 }
 
 fn run_guard_daemon(daemon_args: &[String]) -> ! {
     init_logging("GameSpaceGuard");
-    let cfg = GuardConfig::from_args(daemon_args);
-    let mut daemon = WatchdogDaemon::new(cfg);
+    let mut daemon = WatchdogDaemon::new(GuardConfig::from_args(daemon_args));
     if let Err(e) = daemon.run() {
         log::error!("Watchdog daemon terminated with error: {}", e);
         process::exit(1);
@@ -636,41 +447,35 @@ fn run_guard_daemon(daemon_args: &[String]) -> ! {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let prog_name = args
+    let prog = args
         .first()
         .and_then(|p| Path::new(p).file_name())
         .and_then(|s| s.to_str())
         .unwrap_or("");
 
-    if prog_name == "gamespace_guard" {
+    if prog == "gamespace_guard" {
         run_guard_daemon(args.get(1..).unwrap_or(&[]));
     }
-    if args.get(1).map(String::as_str) == Some("guard-daemon") {
-        run_guard_daemon(args.get(2..).unwrap_or(&[]));
-    }
-    if args.get(1).map(String::as_str) == Some("uinput-daemon") {
-        init_logging("GameSpaceUinput");
-        let w = args
-            .get(2)
-            .and_then(|s| s.parse::<i32>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_PANEL_WIDTH);
-        let h = args
-            .get(3)
-            .and_then(|s| s.parse::<i32>().ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(DEFAULT_PANEL_HEIGHT);
-        if let Err(e) = run_uinput_daemon(w, h) {
-            eprintln!("uinput-daemon error: {}", e);
-            process::exit(1);
+    match args.get(1).map(String::as_str) {
+        Some("guard-daemon") => run_guard_daemon(args.get(2..).unwrap_or(&[])),
+        Some("uinput-daemon") => {
+            init_logging("GameSpaceUinput");
+            let parse_dim = |idx: usize, fallback: i32| {
+                args.get(idx).and_then(|s| s.parse::<i32>().ok()).filter(|&v| v > 0).unwrap_or(fallback)
+            };
+            if let Err(e) = run_uinput_daemon(parse_dim(2, DEFAULT_PANEL_WIDTH), parse_dim(3, DEFAULT_PANEL_HEIGHT)) {
+                eprintln!("uinput-daemon error: {}", e);
+                process::exit(1);
+            }
+            process::exit(0);
         }
-        process::exit(0);
-    }
-
-    init_logging("GameSpaceCLI");
-    if let Err(e) = run(&args) {
-        eprintln!("Error: {}", e);
-        process::exit(1);
+        _ => {
+            init_logging("GameSpaceCLI");
+            if let Err(e) = run(&args) {
+                eprintln!("Error: {}", e);
+                process::exit(1);
+            }
+        }
     }
 }
 
@@ -875,6 +680,24 @@ mod tests {
         )
         .is_err());
 
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn test_proc_check_empty_and_missing_packages_single_line_json() {
+        let dir = temp_cli_dir("proccheck");
+        for args in [
+            vec!["gamespace_cli", "proc-check"],
+            vec!["gamespace_cli", "proc-check", "", "bad/pkg", "com.agate.nonexistent.game"],
+        ] {
+            let mut buf = Vec::new();
+            run_in_dir(&s_args(&args), &dir, &mut buf).unwrap();
+            let out = String::from_utf8(buf).unwrap();
+            assert_eq!(out.lines().count(), 1, "expected single-line JSON for {:?}", args);
+            let parsed: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
+            assert_eq!(parsed["alive"], serde_json::json!([]));
+            assert!(parsed["foreground"].is_null());
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

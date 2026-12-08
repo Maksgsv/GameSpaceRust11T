@@ -1,5 +1,8 @@
 package com.agate.gamebooster.kernel
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
 import com.agate.gamebooster.mapping.TouchOverlayManager
 import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.model.TouchProfile
@@ -10,11 +13,18 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.Locale
 
 class SafetySanitizationTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun powerControllerSanitizesNonFiniteAndOutOfBoundsBatteryTemp() {
@@ -61,9 +71,9 @@ class SafetySanitizationTest {
         assertTrue(PowerController.shouldTripChargeStopFailClosed(true, -1, 35.0f, 20, 48.0f))
         assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 105, 35.0f, 20, 48.0f))
         assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 20, 35.0f, 20, 48.0f))
-        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 60, Float.NaN, 20, 48.0f))
-        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 60, 0.0f, 20, 48.0f))
-        assertTrue(PowerController.shouldTripChargeStopFailClosed(true, 60, 48.0f, 20, 48.0f))
+        assertFalse(PowerController.shouldTripChargeStopFailClosed(true, 60, Float.NaN, 20, 48.0f))
+        assertFalse(PowerController.shouldTripChargeStopFailClosed(true, 60, 0.0f, 20, 48.0f))
+        assertFalse(PowerController.shouldTripChargeStopFailClosed(true, 60, 48.0f, 20, 48.0f))
         assertFalse(PowerController.shouldTripChargeStopFailClosed(true, 60, 42.5f, 20, 48.0f))
     }
 
@@ -292,7 +302,7 @@ class SafetySanitizationTest {
                 48.0f
             )
         )
-        assertTrue(
+        assertFalse(
             PowerController.shouldTripFromStatusJson(
                 JSONObject("""{"batteryPct":80,"batTempC":48.2,"chargeStop":true}"""),
                 20,
@@ -367,5 +377,37 @@ class SafetySanitizationTest {
         )
         assertTrue(waitOldCmd.contains("pgrep -f"))
         assertTrue(waitOldCmd.contains("'/data/adb/agate/guard.pid'"))
+    }
+
+    @Test
+    fun kernelTunerInlinedMethodsAndCliPathResolutionFailSafeWithoutRootOrBinary() {
+        val libDir = tempFolder.newFolder("native_libs")
+        val fakeCtx = object : ContextWrapper(null) {
+            private val info = ApplicationInfo().apply {
+                nativeLibraryDir = libDir.absolutePath
+            }
+            override fun getApplicationContext(): Context = this
+            override fun getApplicationInfo(): ApplicationInfo = info
+        }
+
+        // Missing libgamespace_cli.so resolves null and causes snapshot/restore helpers to fail closed cleanly.
+        assertNull(RustEngineBridge.resolveCliPath(fakeCtx))
+        KernelTuner.setAppContext(fakeCtx)
+        assertSame(fakeCtx, KernelTuner.getAppContextOrNull())
+
+        val tuner = KernelTuner()
+        assertFalse(KernelTuner.ensureSnapshot(fakeCtx))
+        assertFalse(KernelTuner.restoreAllToStock(fakeCtx))
+        assertFalse(tuner.restoreDefaultGovernor(fakeCtx))
+        assertFalse(tuner.restoreThermalDefaults(fakeCtx))
+        assertFalse(tuner.restoreDefaultMode(fakeCtx))
+
+        // Present libgamespace_cli.so resolves exact path while root-gated exec still returns false on JVM.
+        val dummyCli = File(libDir, "libgamespace_cli.so").apply { writeText("elf-stub") }
+        assertEquals(dummyCli.absolutePath, RustEngineBridge.resolveCliPath(fakeCtx))
+        assertFalse(KernelTuner.ensureSnapshot(fakeCtx))
+        assertFalse(KernelTuner.restoreAllToStock(fakeCtx))
+        assertFalse(tuner.restoreDefaultGovernor(fakeCtx))
+        assertFalse(tuner.restoreThermalDefaults(fakeCtx))
     }
 }

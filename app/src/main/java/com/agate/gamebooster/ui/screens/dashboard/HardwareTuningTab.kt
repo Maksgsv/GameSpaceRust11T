@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -65,52 +66,10 @@ import com.agate.gamebooster.ui.theme.M3StatusAmber
 import java.util.Locale
 
 @Composable
-internal fun HardwareTuningTab(
-    context: Context,
-    isRootGranted: Boolean?,
-    globalTouchProfile: TouchProfile,
-    batteryFloorPct: Int,
-    batteryCutoffDeciC: Int,
-    socCutoffMilliC: Int,
-    isGyroLockEnabled: Boolean,
-    isGyroHardwareActive: Boolean,
-    gyroHardwareInfo: GyroBoostController.GyroHardwareInfo,
-    onToggleGyroLock: (Boolean) -> Unit,
-    onPreviewGlobalTouch: (TouchProfile) -> Unit,
-    onCommitGlobalTouch: (TouchProfile, Int) -> Unit,
-    onUpdateBatteryFloor: (Int) -> Unit,
-    onUpdateBatteryCutoff: (Int) -> Unit,
-    onUpdateSocCutoff: (Int) -> Unit
-) {
-    val appContext = remember(context) { context.applicationContext }
+internal fun HardwareTuningTab(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
-    val configuration = LocalConfiguration.current
-    val rootAvailable = isRootGranted != false
-
-    var currentOrientation by remember(appContext, configuration.orientation) {
-        mutableIntStateOf(PanelTouchController.resolvePanelOrientation(appContext))
-    }
-
-    // Also listen for 180-degree landscape flips (ROTATION_90 <-> ROTATION_270), which don't fire onConfigurationChanged.
-    DisposableEffect(appContext) {
-        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-        val listener = object : DisplayManager.DisplayListener {
-            override fun onDisplayAdded(displayId: Int) = Unit
-            override fun onDisplayRemoved(displayId: Int) = Unit
-            override fun onDisplayChanged(displayId: Int) {
-                if (displayId == Display.DEFAULT_DISPLAY) {
-                    currentOrientation = PanelTouchController.resolvePanelOrientation(appContext)
-                }
-            }
-        }
-        dm?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
-        onDispose {
-            dm?.unregisterDisplayListener(listener)
-        }
-    }
-
-    val activeGame by GameDetectorService.activeGamePackageFlow.collectAsState()
+    val context = LocalContext.current
+    val appContext = remember(context) { context.applicationContext }
 
     Row(
         modifier = Modifier
@@ -125,46 +84,14 @@ internal fun HardwareTuningTab(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "Touch & edge tuning",
-                color = colorScheme.onSurface,
-                fontSize = 17.sp,
-                fontWeight = FontWeight.Bold
-            )
+            Text("Touch & edge tuning", color = colorScheme.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
             Text(
                 text = "Base Game Mode profile (System OS stays stock outside games)",
                 color = colorScheme.onSurfaceVariant,
                 fontSize = 11.5.sp
             )
-
-            if (isRootGranted == false) {
-                Surface(
-                    shape = MaterialTheme.shapes.medium,
-                    color = colorScheme.errorContainer.copy(alpha = 0.7f),
-                    border = BorderStroke(0.8.dp, colorScheme.error.copy(alpha = 0.65f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Root required to apply kernel touch ioctl parameters and thermal watchdog cutoffs.",
-                        color = colorScheme.onErrorContainer,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                    )
-                }
-            }
-
-            TouchTuningControls(
-                profile = globalTouchProfile,
-                compact = false,
-                collapseWhenLocked = true,
-                onProfileChange = onPreviewGlobalTouch,
-                onTuningCommitted = { committed ->
-                    val orient = PanelTouchController.resolvePanelOrientation(appContext)
-                    currentOrientation = orient
-                    onCommitGlobalTouch(committed, orient)
-                }
-            )
+            TuningRootWarningBanner(stateHolder = stateHolder)
+            GlobalTouchControlsLeaf(stateHolder = stateHolder, appContext = appContext)
         }
 
         Column(
@@ -180,230 +107,301 @@ internal fun HardwareTuningTab(
                 fontSize = 17.sp,
                 fontWeight = FontWeight.Bold
             )
+            TouchDriverDiagnosticsCard(stateHolder = stateHolder, appContext = appContext)
+            GyroDiagnosticsCard(onToggleGyroLock = stateHolder::toggleGyroLock)
+            SafetyGuardLimitsCard(stateHolder = stateHolder)
+        }
+    }
+}
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = MaterialTheme.shapes.large,
-                color = colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(text = "Touch Driver Interface", fontSize = 11.5.sp, color = colorScheme.onSurfaceVariant)
-                    Text(text = "Kernel Touch Ioctl Interface", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary)
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "Base Game Mode: ${globalTouchProfile.summaryText()}",
-                        fontSize = 12.sp,
-                        color = colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Panel Orientation: ${PanelTouchController.formatOrientationLabel(currentOrientation)}",
-                        fontSize = 12.sp,
-                        color = colorScheme.onSurface
-                    )
-                    Text(
-                        text = if (activeGame != null) {
-                            "Scope: Game Mode Active ($activeGame)"
-                        } else {
-                            "Scope: Game Mode Only (System OS Stock)"
-                        },
-                        fontSize = 11.5.sp,
-                        color = if (activeGame != null) colorScheme.primary else colorScheme.onSurfaceVariant
-                    )
+@Composable
+private fun TuningRootWarningBanner(stateHolder: DashboardStateHolder) {
+    val isRootGranted by stateHolder.collectSlice(DashboardUiState::isRootGranted)
+    if (isRootGranted == false) {
+        RootWarningBanner(
+            text = "Root required to apply kernel touch ioctl parameters and power/thermal controls.",
+            verticalPadding = 7.dp
+        )
+    }
+}
+
+@Composable
+private fun GlobalTouchControlsLeaf(
+    stateHolder: DashboardStateHolder,
+    appContext: Context
+) {
+    val globalTouchProfile by stateHolder.collectSlice(DashboardUiState::globalTouchProfile)
+    val onCommitted = remember(stateHolder, appContext) {
+        { committed: TouchProfile ->
+            val orient = PanelTouchController.resolvePanelOrientation(appContext)
+            stateHolder.commitGlobalTouchProfile(committed, orient)
+        }
+    }
+    TouchTuningControls(
+        profile = globalTouchProfile,
+        compact = false,
+        collapseWhenLocked = true,
+        onProfileChange = stateHolder::previewGlobalTouchProfile,
+        onTuningCommitted = onCommitted
+    )
+}
+
+@Composable
+private fun TouchDriverDiagnosticsCard(
+    stateHolder: DashboardStateHolder,
+    appContext: Context
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = MaterialTheme.shapes.large,
+        color = colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("Touch Driver Interface", fontSize = 11.5.sp, color = colorScheme.onSurfaceVariant)
+            Text("Kernel Touch Ioctl Interface", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary)
+            Spacer(modifier = Modifier.height(2.dp))
+            TouchProfileSummaryText(stateHolder = stateHolder)
+            PanelOrientationText(appContext = appContext)
+            ActiveGameScopeText()
+        }
+    }
+}
+
+@Composable
+private fun TouchProfileSummaryText(stateHolder: DashboardStateHolder) {
+    val globalTouchProfile by stateHolder.collectSlice(DashboardUiState::globalTouchProfile)
+    val text = remember(globalTouchProfile) { "Base Game Mode: ${globalTouchProfile.summaryText()}" }
+    Text(text = text, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
+}
+
+@Composable
+private fun PanelOrientationText(appContext: Context) {
+    val configuration = LocalConfiguration.current
+    var currentOrientation by remember(appContext, configuration.orientation) {
+        mutableIntStateOf(PanelTouchController.resolvePanelOrientation(appContext))
+    }
+
+    // Listen for 180-degree landscape flips (ROTATION_90 <-> ROTATION_270), which don't trigger onConfigurationChanged.
+    DisposableEffect(appContext) {
+        val dm = appContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        val listener = object : DisplayManager.DisplayListener {
+            override fun onDisplayAdded(displayId: Int) = Unit
+            override fun onDisplayRemoved(displayId: Int) = Unit
+            override fun onDisplayChanged(displayId: Int) {
+                if (displayId == Display.DEFAULT_DISPLAY) {
+                    currentOrientation = PanelTouchController.resolvePanelOrientation(appContext)
                 }
             }
+        }
+        dm?.registerDisplayListener(listener, Handler(Looper.getMainLooper()))
+        onDispose { dm?.unregisterDisplayListener(listener) }
+    }
 
-            Surface(
-                shape = MaterialTheme.shapes.large,
-                color = colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MaterialTheme.shapes.medium)
-                            .toggleable(
-                                value = isGyroLockEnabled,
-                                enabled = gyroHardwareInfo.isAvailable,
-                                role = Role.Switch,
-                                onValueChange = { next ->
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onToggleGyroLock(next)
-                                }
-                            )
-                            .padding(vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = AppIcons.ScreenRotation,
-                                contentDescription = null,
-                                tint = if (isGyroHardwareActive) colorScheme.primary else colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                val targetHzText = if (gyroHardwareInfo.isAvailable && gyroHardwareInfo.maxRateHz > 0) {
-                                    String.format(Locale.US, "%dHz", gyroHardwareInfo.maxRateHz)
-                                } else {
-                                    "400Hz"
-                                }
-                                Text(
-                                    text = "Gyro $targetHzText Zero-Latency Lock",
-                                    fontSize = 13.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (gyroHardwareInfo.isAvailable) {
-                                        String.format(
-                                            Locale.US,
-                                            "%s · Max %d Hz (%.1f ms)",
-                                            gyroHardwareInfo.sensorName,
-                                            gyroHardwareInfo.maxRateHz,
-                                            gyroHardwareInfo.minDelayUs / 1000f
-                                        )
-                                    } else {
-                                        "Hardware gyroscope unavailable"
-                                    },
-                                    fontSize = 10.5.sp,
-                                    color = colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
+    Text(
+        text = "Panel Orientation: ${PanelTouchController.formatOrientationLabel(currentOrientation)}",
+        fontSize = 12.sp,
+        color = MaterialTheme.colorScheme.onSurface
+    )
+}
 
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Switch(
-                            checked = isGyroLockEnabled,
-                            enabled = gyroHardwareInfo.isAvailable,
-                            onCheckedChange = null,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colorScheme.onPrimary,
-                                checkedTrackColor = colorScheme.primary,
-                                uncheckedThumbColor = colorScheme.outline,
-                                uncheckedTrackColor = colorScheme.surfaceContainerHighest
-                            )
-                        )
-                    }
+@Composable
+private fun ActiveGameScopeText() {
+    val colorScheme = MaterialTheme.colorScheme
+    val activeGame by GameDetectorService.activeGamePackageFlow.collectAsState()
+    Text(
+        text = if (activeGame != null) "Scope: Game Mode Active ($activeGame)"
+        else "Scope: Game Mode Only (System OS Stock)",
+        fontSize = 11.5.sp,
+        color = if (activeGame != null) colorScheme.primary else colorScheme.onSurfaceVariant
+    )
+}
 
-                    HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
+@Composable
+private fun GyroDiagnosticsCard(onToggleGyroLock: (Boolean) -> Unit) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val isGyroLockEnabled by GyroBoostController.isManualLockEnabled.collectAsState()
+    val isGyroHardwareActive by GyroBoostController.isLocked.collectAsState()
+    val gyroHardwareInfo by GyroBoostController.hardwareInfo.collectAsState()
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Hardware Sensor Hub · 0 ms FIFO",
-                            fontSize = 11.sp,
-                            color = colorScheme.onSurfaceVariant
-                        )
-                        GyroLiveRateChip(isGyroHardwareActive = isGyroHardwareActive)
-                    }
-                }
-            }
+    val targetHzText = remember(gyroHardwareInfo.isAvailable, gyroHardwareInfo.maxRateHz) {
+        if (gyroHardwareInfo.isAvailable && gyroHardwareInfo.maxRateHz > 0) {
+            String.format(Locale.US, "%dHz", gyroHardwareInfo.maxRateHz)
+        } else {
+            "400Hz"
+        }
+    }
+    val hardwareSubtitle = remember(gyroHardwareInfo) {
+        if (gyroHardwareInfo.isAvailable) {
+            String.format(
+                Locale.US,
+                "%s · Max %d Hz (%.1f ms)",
+                gyroHardwareInfo.sensorName,
+                gyroHardwareInfo.maxRateHz,
+                gyroHardwareInfo.minDelayUs / 1000f
+            )
+        } else {
+            "Hardware gyroscope unavailable"
+        }
+    }
+    val onToggle = remember(onToggleGyroLock) {
+        { next: Boolean ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            onToggleGyroLock(next)
+        }
+    }
 
-            Surface(
+    Surface(
+        shape = MaterialTheme.shapes.large,
+        color = colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .alpha(if (rootAvailable) 1f else 0.55f),
-                shape = MaterialTheme.shapes.large,
-                color = colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    .clip(MaterialTheme.shapes.medium)
+                    .toggleable(
+                        value = isGyroLockEnabled,
+                        enabled = gyroHardwareInfo.isAvailable,
+                        role = Role.Switch,
+                        onValueChange = onToggle
+                    )
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val batCutoffC = (batteryCutoffDeciC / 10).coerceIn(45, 55)
-                val socCutoffC = (socCutoffMilliC / 1000).coerceIn(78, 95)
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = AppIcons.ScreenRotation,
+                        contentDescription = null,
+                        tint = if (isGyroHardwareActive) colorScheme.primary else colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            text = "Gyro $targetHzText Zero-Latency Lock",
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colorScheme.onSurface
+                        )
+                        Text(text = hardwareSubtitle, fontSize = 10.5.sp, color = colorScheme.onSurfaceVariant)
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = isGyroLockEnabled,
+                    enabled = gyroHardwareInfo.isAvailable,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colorScheme.onPrimary,
+                        checkedTrackColor = colorScheme.primary,
+                        uncheckedThumbColor = colorScheme.outline,
+                        uncheckedTrackColor = colorScheme.surfaceContainerHighest
+                    )
+                )
+            }
 
-                val batCutoffColor = when {
-                    batCutoffC >= 53 -> colorScheme.error
-                    batCutoffC >= 51 -> M3StatusAmber
-                    else -> colorScheme.primary
-                }
-                val batCutoffSubtitle = when {
-                    batCutoffC >= 53 -> "High heat risk — stops extreme mode above limit"
-                    batCutoffC >= 51 -> "Elevated cutoff — stops extreme mode above limit"
-                    else -> "Stops extreme mode above battery temp"
-                }
+            HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
 
-                val socCutoffColor = when {
-                    socCutoffC >= 93 -> colorScheme.error
-                    socCutoffC >= 90 -> M3StatusAmber
-                    else -> colorScheme.primary
-                }
-                val socCutoffSubtitle = when {
-                    socCutoffC >= 93 -> "High heat risk — caps boost above junction limit"
-                    socCutoffC >= 90 -> "Elevated cutoff — caps boost above junction limit"
-                    else -> "Caps boost above SoC junction limit"
-                }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Hardware Sensor Hub · 0 ms FIFO", fontSize = 11.sp, color = colorScheme.onSurfaceVariant)
+                GyroLiveRateChip(isGyroHardwareActive = isGyroHardwareActive)
+            }
+        }
+    }
+}
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+@Composable
+private fun SafetyGuardLimitsCard(stateHolder: DashboardStateHolder) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val isRootGranted by stateHolder.collectSlice(DashboardUiState::isRootGranted)
+    val batteryFloorPct by stateHolder.collectSlice(DashboardUiState::batteryFloorPct)
+    val isThermalDisabled by stateHolder.collectSlice(DashboardUiState::isThermalBypassEnabled)
+    val rootAvailable = isRootGranted != false
+    val onThermalToggle = remember(stateHolder) {
+        { next: Boolean ->
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+            stateHolder.toggleThermalBypass(next)
+        }
+    }
+
+    Surface(
+        modifier = Modifier.fillMaxWidth().alpha(if (rootAvailable) 1f else 0.55f),
+        shape = MaterialTheme.shapes.large,
+        color = colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text("Power & Thermal", fontSize = 13.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.onSurface)
+
+            SafetyLimitStepperRow(
+                label = "Battery Floor",
+                subtitle = "Restores charging at or below limit",
+                valueText = String.format(Locale.US, "%d%%", batteryFloorPct),
+                valueColor = colorScheme.primary,
+                canDecrement = rootAvailable && batteryFloorPct > 10,
+                canIncrement = rootAvailable && batteryFloorPct < 50,
+                onDecrement = { stateHolder.updateBatteryFloorPct((batteryFloorPct - 5).coerceIn(10, 50)) },
+                onIncrement = { stateHolder.updateBatteryFloorPct((batteryFloorPct + 5).coerceIn(10, 50)) }
+            )
+
+            HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(MaterialTheme.shapes.medium)
+                    .toggleable(
+                        value = isThermalDisabled,
+                        enabled = rootAvailable,
+                        role = Role.Switch,
+                        onValueChange = onThermalToggle
+                    )
+                    .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Disable Thermal", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colorScheme.onSurface)
                     Text(
-                        text = "Safety Guard Limits",
-                        fontSize = 13.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onSurface
-                    )
-
-                    SafetyLimitStepperRow(
-                        label = "Battery Floor",
-                        subtitle = "Restores charging at or below limit",
-                        valueText = String.format(Locale.US, "%d%%", batteryFloorPct),
-                        valueColor = colorScheme.primary,
-                        canDecrement = rootAvailable && batteryFloorPct > 10,
-                        canIncrement = rootAvailable && batteryFloorPct < 50,
-                        onDecrement = { onUpdateBatteryFloor((batteryFloorPct - 5).coerceIn(10, 50)) },
-                        onIncrement = { onUpdateBatteryFloor((batteryFloorPct + 5).coerceIn(10, 50)) }
-                    )
-
-                    HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
-
-                    SafetyLimitStepperRow(
-                        label = "Battery Thermal Cutoff",
-                        subtitle = batCutoffSubtitle,
-                        subtitleColor = if (batCutoffC >= 51) batCutoffColor else null,
-                        valueText = String.format(Locale.US, "%d°C", batCutoffC),
-                        valueColor = batCutoffColor,
-                        canDecrement = rootAvailable && batCutoffC > 45,
-                        canIncrement = rootAvailable && batCutoffC < 55,
-                        onDecrement = { onUpdateBatteryCutoff(((batCutoffC - 1).coerceIn(45, 55)) * 10) },
-                        onIncrement = { onUpdateBatteryCutoff(((batCutoffC + 1).coerceIn(45, 55)) * 10) }
-                    )
-
-                    HorizontalDivider(color = colorScheme.outlineVariant, thickness = 0.5.dp)
-
-                    SafetyLimitStepperRow(
-                        label = "SoC Thermal Cutoff",
-                        subtitle = socCutoffSubtitle,
-                        subtitleColor = if (socCutoffC >= 90) socCutoffColor else null,
-                        valueText = String.format(Locale.US, "%d°C", socCutoffC),
-                        valueColor = socCutoffColor,
-                        canDecrement = rootAvailable && socCutoffC > 78,
-                        canIncrement = rootAvailable && socCutoffC < 95,
-                        onDecrement = { onUpdateSocCutoff(((socCutoffC - 1).coerceIn(78, 95)) * 1000) },
-                        onIncrement = { onUpdateSocCutoff(((socCutoffC + 1).coerceIn(78, 95)) * 1000) }
+                        text = if (isThermalDisabled) "Thermal throttling disabled (no auto heat cutoff)" else "Stock thermal throttling active",
+                        fontSize = 10.sp,
+                        color = if (isThermalDisabled && rootAvailable) M3StatusAmber else colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(modifier = Modifier.width(8.dp))
+                Switch(
+                    checked = isThermalDisabled,
+                    enabled = rootAvailable,
+                    onCheckedChange = null,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = colorScheme.onPrimary,
+                        checkedTrackColor = colorScheme.primary,
+                        uncheckedThumbColor = colorScheme.outline,
+                        uncheckedTrackColor = colorScheme.surfaceContainerHighest
+                    )
+                )
             }
         }
     }
@@ -422,7 +420,6 @@ private fun SafetyLimitStepperRow(
     onIncrement: () -> Unit
 ) {
     val colorScheme = MaterialTheme.colorScheme
-    val haptic = LocalHapticFeedback.current
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -430,12 +427,7 @@ private fun SafetyLimitStepperRow(
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = label,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colorScheme.onSurface
-            )
+            Text(label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = colorScheme.onSurface)
             Text(
                 text = subtitle,
                 fontSize = 10.sp,
@@ -445,38 +437,8 @@ private fun SafetyLimitStepperRow(
             )
         }
         Spacer(modifier = Modifier.width(6.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = canDecrement, role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onDecrement()
-                    }
-                    .semantics { contentDescription = "Decrease $label" },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    modifier = Modifier.size(30.dp),
-                    shape = CircleShape,
-                    color = if (canDecrement) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "−",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (canDecrement) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        )
-                    }
-                }
-            }
-
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            StepperCircleButton("−", "Decrease $label", canDecrement, onDecrement)
             Text(
                 text = valueText,
                 fontSize = 12.sp,
@@ -488,33 +450,44 @@ private fun SafetyLimitStepperRow(
                     .width(46.dp)
                     .semantics { stateDescription = "$label $valueText" }
             )
+            StepperCircleButton("+", "Increase $label", canIncrement, onIncrement)
+        }
+    }
+}
 
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = canIncrement, role = Role.Button) {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onIncrement()
-                    }
-                    .semantics { contentDescription = "Increase $label" },
-                contentAlignment = Alignment.Center
-            ) {
-                Surface(
-                    modifier = Modifier.size(30.dp),
-                    shape = CircleShape,
-                    color = if (canIncrement) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
-                    border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = "+",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (canIncrement) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
-                        )
-                    }
-                }
+@Composable
+private fun StepperCircleButton(
+    symbol: String,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button) {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onClick()
+            }
+            .semantics { contentDescription = description },
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.size(30.dp),
+            shape = CircleShape,
+            color = if (enabled) colorScheme.surfaceContainerHigh else colorScheme.surfaceContainerLow,
+            border = BorderStroke(0.6.dp, colorScheme.outlineVariant)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Text(
+                    text = symbol,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (enabled) colorScheme.onSurface else colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                )
             }
         }
     }

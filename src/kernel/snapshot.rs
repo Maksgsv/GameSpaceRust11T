@@ -100,16 +100,8 @@ fn stock_default_for_path(path: &str) -> Option<&'static str> {
 }
 
 fn is_strict_signed_int(s: &str) -> bool {
-    let bytes = s.as_bytes();
-    if bytes.is_empty() {
-        return false;
-    }
-    let digits = if bytes[0] == b'-' {
-        &bytes[1..]
-    } else {
-        bytes
-    };
-    !digits.is_empty() && digits.iter().all(|b| b.is_ascii_digit())
+    let digits = s.strip_prefix('-').unwrap_or(s);
+    !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
 fn shell_single_quote(s: &str) -> String {
@@ -135,8 +127,6 @@ impl KernelSnapshot {
         {
             return id;
         }
-        // Per-process unique fallback so unreadable boot_id never matches across reboots,
-        // while remaining consistent within the same process instance.
         FALLBACK_BOOT_ID
             .get_or_init(|| {
                 let nanos = std::time::SystemTime::now()
@@ -161,11 +151,8 @@ impl KernelSnapshot {
         let current_boot_id = Self::read_boot_id();
         let raw = fs::read_to_string(&snapshot_path).ok()?;
         let existing = serde_json::from_str::<KernelSnapshot>(&raw).ok()?;
-        if existing.boot_id != LEGACY_UNKNOWN_BOOT_ID && existing.boot_id == current_boot_id {
-            Some(existing)
-        } else {
-            None
-        }
+        (existing.boot_id != LEGACY_UNKNOWN_BOOT_ID && existing.boot_id == current_boot_id)
+            .then_some(existing)
     }
 
     pub fn load_or_capture(dir: &Path) -> Result<Self> {
@@ -254,7 +241,6 @@ impl KernelSnapshot {
     fn probe_scalar_node(path: &str, stock_default: &str, use_live_if_clean: bool) -> NodeEntry {
         let existed = node_exists(path);
         let (mode, uid, gid) = Self::stat_node(path);
-
         if !existed {
             return NodeEntry {
                 path: path.to_string(),
@@ -304,13 +290,10 @@ impl KernelSnapshot {
             if let Ok(meta) = fs::metadata(path) {
                 return (meta.mode() & 0o777, Some(meta.uid()), Some(meta.gid()));
             }
-            (0, None, None)
         }
         #[cfg(not(unix))]
-        {
-            let _ = path;
-            (0, None, None)
-        }
+        let _ = path;
+        (0, None, None)
     }
 
     pub fn save_to_dir(&self, dir: &Path) -> Result<()> {
@@ -385,14 +368,10 @@ impl KernelSnapshot {
     pub fn revert_all(&self) -> Result<()> {
         let mut first_err = None;
         for entry in self.scalar_nodes.values() {
-            if !entry.existed {
-                continue;
-            }
-            if !Self::is_allowed_snapshot_path(&entry.path) {
-                log::warn!(
-                    "Ignoring non-allowlisted path in baseline.json: {}",
-                    entry.path
-                );
+            if !entry.existed || !Self::is_allowed_snapshot_path(&entry.path) {
+                if entry.existed {
+                    log::warn!("Ignoring non-allowlisted path in baseline.json: {}", entry.path);
+                }
                 continue;
             }
             let val = Self::safe_revert_value(entry);
@@ -455,8 +434,7 @@ impl KernelSnapshot {
             snap.map(|s| s.fg_uclamp_min.as_str()),
             STOCK_FG_MIN,
         );
-        let state_dir_raw = dir.to_string_lossy();
-        let state_dir_quoted = shell_single_quote(&state_dir_raw);
+        let state_dir_quoted = shell_single_quote(&dir.to_string_lossy());
 
         let content = format!(
             "#!/system/bin/sh\n\
@@ -471,6 +449,14 @@ for c in 0 1 2; do\n\
   [ -e \"{ppm_min}\" ] && printf \"$c -1\\n\" > \"{ppm_min}\"\n\
   [ -e \"{ppm_max}\" ] && printf \"$c -1\\n\" > \"{ppm_max}\"\n\
 done\n\
+if [ ! -e \"{ppm_min}\" ]; then\n\
+  for d in /sys/devices/system/cpu/cpufreq/policy*; do\n\
+    [ -f \"$d/cpuinfo_min_freq\" ] && [ -f \"$d/scaling_min_freq\" ] && cat \"$d/cpuinfo_min_freq\" > \"$d/scaling_min_freq\"\n\
+    [ -f \"$d/cpuinfo_max_freq\" ] && [ -f \"$d/scaling_max_freq\" ] && cat \"$d/cpuinfo_max_freq\" > \"$d/scaling_max_freq\"\n\
+    [ -f \"$d/scaling_governor\" ] && printf \"schedutil\\n\" > \"$d/scaling_governor\" 2>/dev/null\n\
+  done\n\
+fi\n\
+[ -e \"{ppm_pol}\" ] && grep -qE '^\\[1\\] PPM_POLICY_(PWR_THRO|THERMAL)' \"{ppm_pol}\" 2>/dev/null && printf \"1 1\\n\" > \"{ppm_pol}\" && printf \"2 1\\n\" > \"{ppm_pol}\"\n\
 for p in 3 4 5 6; do\n\
   [ -e \"{ppm_pol}\" ] && printf \"$p 1\\n\" > \"{ppm_pol}\"\n\
 done\n\

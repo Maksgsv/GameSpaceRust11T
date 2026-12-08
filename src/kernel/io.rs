@@ -8,8 +8,11 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 #[cfg(unix)]
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+
+use serde::Serialize;
 
 use crate::error::{GameSpaceError, Result};
 
@@ -17,6 +20,8 @@ static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 const ANDROID_APP_UID_START: u32 = 10_000;
+const MIN_VALID_TEMP_C: f64 = -40.0;
+const MAX_VALID_TEMP_C: f64 = 150.0;
 
 fn map_io_error(path: &str, err: std::io::Error) -> GameSpaceError {
     match err.kind() {
@@ -85,14 +90,8 @@ pub fn ensure_secure_dir(dir: &Path) -> Result<()> {
             return Err(map_io_error(&dir_display, err));
         }
         let rc = unsafe { libc::fchmod(fd, 0o700 as libc::mode_t) };
-        let chmod_err = if rc != 0 {
-            Some(std::io::Error::last_os_error())
-        } else {
-            None
-        };
-        unsafe {
-            libc::close(fd);
-        }
+        let chmod_err = (rc != 0).then(std::io::Error::last_os_error);
+        unsafe { libc::close(fd) };
         if let Some(err) = chmod_err {
             return Err(map_io_error(&dir_display, err));
         }
@@ -106,10 +105,7 @@ pub fn write_atomic_secure(path: &Path, content: &str, mode: u32) -> Result<()> 
             ensure_secure_dir(parent)?;
         }
     }
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("state");
+    let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("state");
     let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp_path = path.with_file_name(format!(".{}.tmp.{}.{}", file_name, std::process::id(), seq));
     let tmp_display = tmp_path.to_string_lossy().into_owned();
@@ -118,10 +114,8 @@ pub fn write_atomic_secure(path: &Path, content: &str, mode: u32) -> Result<()> 
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
-    {
-        opts.mode(masked_mode)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
-    }
+    opts.mode(masked_mode)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
 
     let mut file = opts
         .open(&tmp_path)
@@ -130,29 +124,21 @@ pub fn write_atomic_secure(path: &Path, content: &str, mode: u32) -> Result<()> 
     let write_res = (|| -> Result<()> {
         file.write_all(content.as_bytes())
             .map_err(|e| map_io_error(&tmp_display, e))?;
-
         #[cfg(unix)]
-        {
-            let rc = unsafe { libc::fchmod(file.as_raw_fd(), masked_mode as libc::mode_t) };
-            if rc != 0 {
-                let err = std::io::Error::last_os_error();
-                return Err(map_io_error(&tmp_display, err));
-            }
+        if unsafe { libc::fchmod(file.as_raw_fd(), masked_mode as libc::mode_t) } != 0 {
+            return Err(map_io_error(&tmp_display, std::io::Error::last_os_error()));
         }
         #[cfg(not(unix))]
         let _ = masked_mode;
-
         file.sync_all().map_err(|e| map_io_error(&tmp_display, e))?;
         Ok(())
     })();
 
     drop(file);
-
     if let Err(e) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
     }
-
     if let Err(e) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
         return Err(map_io_error(&path.to_string_lossy(), e));
@@ -186,6 +172,38 @@ pub fn write_if_exists(path: &str, value: &str) -> Result<bool> {
 
 pub fn write_node(path: &str, value: &str) -> Result<()> {
     fs::write(path, value).map_err(|e| map_io_error(path, e))
+}
+
+/// Returns the first existing sysfs/procfs path from `candidates`.
+pub fn probe_first_node<'a>(candidates: &[&'a str]) -> Option<&'a str> {
+    candidates.iter().copied().find(|p| node_exists(p))
+}
+
+/// Caches the first existing path from `candidates` in `cache`.
+pub fn cached_first_node(
+    cache: &OnceLock<Option<&'static str>>,
+    candidates: &'static [&'static str],
+) -> Option<&'static str> {
+    *cache.get_or_init(|| probe_first_node(candidates))
+}
+
+/// Reads the first readable path from `candidates`, returning NodeNotFound if none exist.
+pub fn read_first_node(candidates: &[&str]) -> Result<String> {
+    let mut last_err = None;
+    for path in candidates {
+        match read_node(path) {
+            Ok(val) => return Ok(val),
+            Err(GameSpaceError::NodeNotFound(_)) => continue,
+            Err(e) => last_err = Some(e),
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        GameSpaceError::NodeNotFound(candidates.first().copied().unwrap_or("").to_string())
+    }))
+}
+
+pub fn read_u64_node(path: &str) -> Option<u64> {
+    read_node(path).ok()?.trim().parse::<u64>().ok()
 }
 
 pub fn set_mode_and_owner(
@@ -240,18 +258,15 @@ pub fn set_mode_and_owner(
             if uid.is_some() || gid.is_some() {
                 let raw_uid = uid.map(|u| u as libc::uid_t).unwrap_or(!0 as libc::uid_t);
                 let raw_gid = gid.map(|g| g as libc::gid_t).unwrap_or(!0 as libc::gid_t);
-                let rc = unsafe { libc::fchown(fd, raw_uid, raw_gid) };
-                if rc != 0 {
+                if unsafe { libc::fchown(fd, raw_uid, raw_gid) } != 0 {
                     let err = std::io::Error::last_os_error();
                     log::warn!("fchown({}, {:?}:{:?}) failed: {}", path, uid, gid, err);
                     return Err(map_io_error(path, err));
                 }
             }
-
             if let Some(m) = mode {
                 let masked = m & 0o777;
-                let rc = unsafe { libc::fchmod(fd, masked as libc::mode_t) };
-                if rc != 0 {
+                if unsafe { libc::fchmod(fd, masked as libc::mode_t) } != 0 {
                     let err = std::io::Error::last_os_error();
                     log::warn!("fchmod({}, {:o}) failed: {}", path, masked, err);
                     return Err(map_io_error(path, err));
@@ -260,9 +275,7 @@ pub fn set_mode_and_owner(
             Ok(())
         })();
 
-        unsafe {
-            libc::close(fd);
-        }
+        unsafe { libc::close(fd) };
         res
     }
     #[cfg(not(unix))]
@@ -274,7 +287,7 @@ pub fn set_mode_and_owner(
 
 pub fn parse_proc_stat_state_and_starttime(stat: &str) -> Option<(char, u64)> {
     let close_paren = stat.rfind(')')?;
-    let rest = stat.get(close_paren + 1..)?;
+    let rest = close_paren.checked_add(1).and_then(|i| stat.get(i..))?;
     let mut parts = rest.split_whitespace();
     let state = parts.next()?.chars().next()?;
     // After field 3 (state), field 22 (starttime) is 19 tokens later (0-based index 18).
@@ -349,10 +362,11 @@ impl ProcessIdentity {
                 if is_zombie_or_dead_state(state) {
                     return false;
                 }
-                if let Some(expected_start) = self.starttime {
-                    if current_start != expected_start {
-                        return false;
-                    }
+                if self
+                    .starttime
+                    .is_some_and(|expected_start| current_start != expected_start)
+                {
+                    return false;
                 }
             } else if self.starttime.is_some() {
                 return false;
@@ -367,7 +381,6 @@ impl ProcessIdentity {
                 _ => return false,
             }
         }
-
         true
     }
 
@@ -382,20 +395,32 @@ impl ProcessIdentity {
 }
 
 pub fn is_cli_subcommand_pid_alive(pid: i32, subcommand: &str) -> bool {
-    if !is_pid_alive(pid) {
-        return false;
-    }
-    fs::read(format!("/proc/{pid}/cmdline"))
-        .map(|bytes| cmdline_matches_cli_subcommand(&bytes, subcommand))
-        .unwrap_or(false)
+    is_pid_alive(pid)
+        && fs::read(format!("/proc/{pid}/cmdline"))
+            .map(|bytes| cmdline_matches_cli_subcommand(&bytes, subcommand))
+            .unwrap_or(false)
+}
+
+fn iter_proc_pids() -> impl Iterator<Item = (i32, PathBuf)> {
+    fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let fname = entry.file_name();
+            let pid_str = fname.to_str()?;
+            if !pid_str.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let pid = pid_str.parse::<i32>().ok()?;
+            (pid > 1).then(|| (pid, entry.path()))
+        })
 }
 
 #[cfg(unix)]
 fn process_matches_name(pid: i32, target_name: &str) -> bool {
-    let cmd_path = format!("/proc/{}/cmdline", pid);
-    if let Ok(bytes) = fs::read(&cmd_path) {
-        let first_arg = bytes.split(|&b| b == 0).next().unwrap_or(&[]);
-        if !first_arg.is_empty() {
+    if let Ok(bytes) = fs::read(format!("/proc/{pid}/cmdline")) {
+        if let Some(first_arg) = bytes.split(|&b| b == 0).next().filter(|a| !a.is_empty()) {
             let arg_str = String::from_utf8_lossy(first_arg);
             return Path::new(arg_str.as_ref())
                 .file_name()
@@ -403,23 +428,16 @@ fn process_matches_name(pid: i32, target_name: &str) -> bool {
                 == Some(target_name);
         }
     }
-
-    let exe_path = format!("/proc/{}/exe", pid);
-    if let Ok(target) = fs::read_link(&exe_path) {
+    if let Ok(target) = fs::read_link(format!("/proc/{pid}/exe")) {
         if target.file_name().and_then(|s| s.to_str()) == Some(target_name) {
             return true;
         }
     }
-
     // Linux truncates /proc/<pid>/comm to 15 bytes (TASK_COMM_LEN - 1).
-    if target_name.len() <= 15 {
-        let comm_path = format!("/proc/{}/comm", pid);
-        if let Ok(comm) = fs::read_to_string(&comm_path) {
-            return comm.trim() == target_name;
-        }
-    }
-
-    false
+    target_name.len() <= 15
+        && fs::read_to_string(format!("/proc/{pid}/comm"))
+            .map(|comm| comm.trim() == target_name)
+            .unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -429,60 +447,25 @@ fn is_system_uid_process(pid: i32) -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(unix)]
-fn signal_matching_processes(target_name: &str, signal: i32, require_system_uid: bool) -> usize {
-    let mut signaled = 0usize;
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return 0;
-    };
-
-    for entry in entries.flatten() {
-        let fname = entry.file_name();
-        let Some(pid_str) = fname.to_str() else {
-            continue;
-        };
-        let Ok(pid) = pid_str.parse::<i32>() else {
-            continue;
-        };
-        if pid <= 1 {
-            continue;
-        }
-        if require_system_uid && !is_system_uid_process(pid) {
-            continue;
-        }
-        if process_matches_name(pid, target_name) {
-            let rc = unsafe { libc::kill(pid as libc::pid_t, signal as libc::c_int) };
-            if rc == 0 {
-                signaled += 1;
-            } else {
-                log::debug!(
-                    "kill({}, {}) returned error: {}",
-                    pid,
-                    signal,
-                    std::io::Error::last_os_error()
-                );
-            }
-        }
-    }
-    signaled
-}
-
-pub fn signal_processes_by_name(target_name: &str, signal: i32) -> usize {
-    #[cfg(unix)]
-    {
-        signal_matching_processes(target_name, signal, false)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = (target_name, signal);
-        0
-    }
-}
-
 pub fn signal_system_processes_by_name(target_name: &str, signal: i32) -> usize {
     #[cfg(unix)]
     {
-        signal_matching_processes(target_name, signal, true)
+        let mut signaled = 0usize;
+        for (pid, _) in iter_proc_pids() {
+            if is_system_uid_process(pid) && process_matches_name(pid, target_name) {
+                if unsafe { libc::kill(pid as libc::pid_t, signal as libc::c_int) } == 0 {
+                    signaled += 1;
+                } else {
+                    log::debug!(
+                        "kill({}, {}) returned error: {}",
+                        pid,
+                        signal,
+                        std::io::Error::last_os_error()
+                    );
+                }
+            }
+        }
+        signaled
     }
     #[cfg(not(unix))]
     {
@@ -494,21 +477,11 @@ pub fn signal_system_processes_by_name(target_name: &str, signal: i32) -> usize 
 pub fn is_system_process_stopped(target_name: &str) -> bool {
     #[cfg(unix)]
     {
-        let Ok(entries) = fs::read_dir("/proc") else {
-            return false;
-        };
-        for entry in entries.flatten() {
-            let fname = entry.file_name();
-            let Some(pid_str) = fname.to_str() else {
-                continue;
-            };
-            let Ok(pid) = pid_str.parse::<i32>() else {
-                continue;
-            };
-            if pid <= 1 || !is_system_uid_process(pid) || !process_matches_name(pid, target_name) {
+        for (pid, proc_dir) in iter_proc_pids() {
+            if !is_system_uid_process(pid) || !process_matches_name(pid, target_name) {
                 continue;
             }
-            if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat")) {
+            if let Ok(stat) = fs::read_to_string(proc_dir.join("stat")) {
                 if let Some((state, _)) = parse_proc_stat_state_and_starttime(&stat) {
                     if matches!(state, 'T' | 't') {
                         return true;
@@ -527,10 +500,7 @@ pub fn is_system_process_stopped(target_name: &str) -> bool {
 
 pub fn cmdline_matches_cli_subcommand(cmdline_bytes: &[u8], subcommand: &str) -> bool {
     let mut parts = cmdline_bytes.split(|&b| b == 0).filter(|p| !p.is_empty());
-    let Some(argv0) = parts.next() else {
-        return false;
-    };
-    let Some(argv1) = parts.next() else {
+    let (Some(argv0), Some(argv1)) = (parts.next(), parts.next()) else {
         return false;
     };
     let argv0_str = String::from_utf8_lossy(argv0);
@@ -551,9 +521,16 @@ pub fn cmdline_matches_package(cmdline_bytes: &[u8], package_name: &str) -> bool
     };
     let pkg_bytes = trimmed.as_bytes();
     argv0 == pkg_bytes
-        || (argv0.len() > pkg_bytes.len()
-            && argv0.starts_with(pkg_bytes)
-            && argv0[pkg_bytes.len()] == b':')
+        || argv0
+            .strip_prefix(pkg_bytes)
+            .is_some_and(|rest| rest.starts_with(b":"))
+}
+
+fn is_proc_dir_dead(proc_dir: &Path) -> bool {
+    fs::read_to_string(proc_dir.join("stat"))
+        .ok()
+        .and_then(|stat| parse_proc_stat_state_and_starttime(&stat))
+        .is_some_and(|(state, _)| is_zombie_or_dead_state(state))
 }
 
 pub fn is_package_process_alive(package_name: &str) -> bool {
@@ -561,33 +538,9 @@ pub fn is_package_process_alive(package_name: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return false;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if !name_str.bytes().all(|b| b.is_ascii_digit()) {
-            continue;
-        }
-        let Ok(pid) = name_str.parse::<i32>() else {
-            continue;
-        };
-        if pid <= 1 {
-            continue;
-        }
-        let cmdline_path = entry.path().join("cmdline");
-        if let Ok(cmdline) = std::fs::read(&cmdline_path) {
-            if cmdline_matches_package(&cmdline, trimmed) {
-                if let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) {
-                    if let Some((state, _)) = parse_proc_stat_state_and_starttime(&stat) {
-                        if is_zombie_or_dead_state(state) {
-                            continue;
-                        }
-                    }
-                }
+    for (_, proc_dir) in iter_proc_pids() {
+        if let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) {
+            if cmdline_matches_package(&cmdline, trimmed) && !is_proc_dir_dead(&proc_dir) {
                 return true;
             }
         }
@@ -595,13 +548,94 @@ pub fn is_package_process_alive(package_name: &str) -> bool {
     false
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct ProcCheckResult {
+    pub alive: Vec<String>,
+    pub foreground: Option<String>,
+}
+
+pub fn is_cgroup_top_app(cgroup_raw: &str) -> bool {
+    cgroup_raw.lines().any(|line| {
+        let Some(path) = line.rsplit(':').next() else {
+            return false;
+        };
+        path == "/top-app"
+            || path.starts_with("/top-app/")
+            || path.contains("/top-app/")
+            || path.ends_with("/top-app")
+    })
+}
+
+/// Picks the best foreground candidate from `(pkg_idx, in_top_app, oom_score_adj)`.
+/// Only processes in `top-app` cgroup or with `oom_score_adj <= 0` qualify as foreground.
+pub fn select_foreground_package(
+    candidates: &[(usize, bool, Option<i32>)],
+    packages: &[String],
+) -> Option<String> {
+    candidates
+        .iter()
+        .filter(|(_, in_top_app, oom_adj)| *in_top_app || oom_adj.is_some_and(|adj| adj <= 0))
+        .min_by_key(|(idx, in_top_app, oom_adj)| (!*in_top_app, oom_adj.unwrap_or(i32::MAX), *idx))
+        .and_then(|(idx, _, _)| packages.get(*idx).cloned())
+}
+
+/// Scans `/proc` for `packages`, returning alive packages and the foreground package (if any).
+pub fn scan_packages_status(packages: &[String]) -> ProcCheckResult {
+    let mut targets: Vec<String> = Vec::new();
+    for raw in packages {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && !targets.iter().any(|p| p == trimmed) {
+            targets.push(trimmed.to_string());
+        }
+    }
+    if targets.is_empty() {
+        return ProcCheckResult::default();
+    }
+
+    let mut alive_flags = vec![false; targets.len()];
+    let mut fg_candidates: Vec<(usize, bool, Option<i32>)> = Vec::new();
+
+    for (_, proc_dir) in iter_proc_pids() {
+        let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) else {
+            continue;
+        };
+        if cmdline.is_empty() {
+            continue;
+        }
+        let Some(pkg_idx) = targets
+            .iter()
+            .position(|pkg| cmdline_matches_package(&cmdline, pkg))
+        else {
+            continue;
+        };
+        if is_proc_dir_dead(&proc_dir) {
+            continue;
+        }
+        if let Some(flag) = alive_flags.get_mut(pkg_idx) {
+            *flag = true;
+        }
+        let oom_adj = fs::read_to_string(proc_dir.join("oom_score_adj"))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<i32>().ok());
+        let in_top_app = fs::read_to_string(proc_dir.join("cgroup"))
+            .map(|cg| is_cgroup_top_app(&cg))
+            .unwrap_or(false);
+        fg_candidates.push((pkg_idx, in_top_app, oom_adj));
+    }
+
+    let alive = targets
+        .iter()
+        .zip(alive_flags.iter())
+        .filter(|&(_, &is_alive)| is_alive)
+        .map(|(pkg, _)| pkg.clone())
+        .collect();
+    let foreground = select_foreground_package(&fg_candidates, &targets);
+    ProcCheckResult { alive, foreground }
+}
+
 pub fn compute_lowered_oom_score_adj(current: i32, target: i32) -> Option<i32> {
     let clamped = target.clamp(-1000, 1000);
-    if current > clamped {
-        Some(clamped)
-    } else {
-        None
-    }
+    (current > clamped).then_some(clamped)
 }
 
 pub fn set_process_oom_score_adj(pid: i32, score_adj: i32) -> bool {
@@ -609,14 +643,15 @@ pub fn set_process_oom_score_adj(pid: i32, score_adj: i32) -> bool {
         return false;
     }
     let path = format!("/proc/{pid}/oom_score_adj");
-    let Ok(current_raw) = std::fs::read_to_string(&path) else {
-        return false;
-    };
-    let Ok(current) = current_raw.trim().parse::<i32>() else {
+    let Ok(current) = fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<i32>().ok())
+        .ok_or(())
+    else {
         return false;
     };
     match compute_lowered_oom_score_adj(current, score_adj) {
-        Some(next) => std::fs::write(&path, next.to_string()).is_ok(),
+        Some(next) => fs::write(&path, next.to_string()).is_ok(),
         None => true,
     }
 }
@@ -626,28 +661,15 @@ pub fn signal_cli_subcommand(subcommand: &str, signal: i32) -> usize {
     {
         let self_pid = std::process::id() as i32;
         let mut signaled = 0usize;
-        let Ok(entries) = fs::read_dir("/proc") else {
-            return 0;
-        };
-
-        for entry in entries.flatten() {
-            let fname = entry.file_name();
-            let Some(pid_str) = fname.to_str() else {
-                continue;
-            };
-            let Ok(pid) = pid_str.parse::<i32>() else {
-                continue;
-            };
-            if pid <= 1 || pid == self_pid {
+        for (pid, proc_dir) in iter_proc_pids() {
+            if pid == self_pid {
                 continue;
             }
-            let cmd_path = format!("/proc/{}/cmdline", pid);
-            if let Ok(bytes) = fs::read(&cmd_path) {
-                if cmdline_matches_cli_subcommand(&bytes, subcommand) {
-                    let rc = unsafe { libc::kill(pid as libc::pid_t, signal as libc::c_int) };
-                    if rc == 0 {
-                        signaled += 1;
-                    }
+            if let Ok(bytes) = fs::read(proc_dir.join("cmdline")) {
+                if cmdline_matches_cli_subcommand(&bytes, subcommand)
+                    && unsafe { libc::kill(pid as libc::pid_t, signal as libc::c_int) } == 0
+                {
+                    signaled += 1;
                 }
             }
         }
@@ -660,56 +682,79 @@ pub fn signal_cli_subcommand(subcommand: &str, signal: i32) -> usize {
     }
 }
 
-const MIN_VALID_TEMP_C: f64 = -40.0;
-const MAX_VALID_TEMP_C: f64 = 150.0;
-
-pub fn parse_thermal_zone_temp_c(raw_str: &str) -> Result<f32> {
+fn parse_scaled_temp_c(raw_str: &str, divisor: f64, label: &str) -> Result<f32> {
     let trimmed = raw_str.trim();
     let raw = trimmed
         .parse::<f64>()
-        .map_err(|e| GameSpaceError::Parse(format!("thermal temp '{}': {}", trimmed, e)))?;
+        .map_err(|e| GameSpaceError::Parse(format!("{} temp '{}': {}", label, trimmed, e)))?;
     if !raw.is_finite() {
         return Err(GameSpaceError::Parse(format!(
-            "thermal temp non-finite '{}'",
-            trimmed
+            "{} temp non-finite '{}'",
+            label, trimmed
         )));
     }
-    // Linux thermal_zone*/temp reports signed millidegrees Celsius (e.g. 900 -> 0.9C, -5000 -> -5.0C).
-    let celsius = raw / 1000.0;
+    let celsius = raw / divisor;
     if !(MIN_VALID_TEMP_C..=MAX_VALID_TEMP_C).contains(&celsius) {
         return Err(GameSpaceError::Parse(format!(
-            "thermal temp out of range '{}': {:.3}C",
-            trimmed, celsius
+            "{} temp out of range '{}': {:.3}C",
+            label, trimmed, celsius
         )));
     }
     Ok(celsius as f32)
 }
 
+pub fn parse_thermal_zone_temp_c(raw_str: &str) -> Result<f32> {
+    // Linux thermal_zone*/temp reports signed millidegrees Celsius (e.g. 900 -> 0.9C, -5000 -> -5.0C).
+    parse_scaled_temp_c(raw_str, 1000.0, "thermal")
+}
+
 pub fn parse_battery_temp_c(raw_str: &str) -> Result<f32> {
-    let trimmed = raw_str.trim();
-    let raw = trimmed
-        .parse::<f64>()
-        .map_err(|e| GameSpaceError::Parse(format!("battery temp '{}': {}", trimmed, e)))?;
-    if !raw.is_finite() {
-        return Err(GameSpaceError::Parse(format!(
-            "battery temp non-finite '{}'",
-            trimmed
-        )));
-    }
-    let celsius = raw / 10.0;
-    if !(MIN_VALID_TEMP_C..=MAX_VALID_TEMP_C).contains(&celsius) {
-        return Err(GameSpaceError::Parse(format!(
-            "battery temp out of range '{}': {:.1}C",
-            trimmed, celsius
-        )));
-    }
-    Ok(celsius as f32)
+    parse_scaled_temp_c(raw_str, 10.0, "battery")
 }
 
 #[derive(Debug, Clone, Default)]
 pub struct ThermalZones {
     pub cpu_zone_temp_path: Option<String>,
     pub ap_zone_temp_path: Option<String>,
+}
+
+fn classify_cpu_zone_priority(ztype: &str) -> Option<u8> {
+    if ztype == "mtktscpu" {
+        return Some(0);
+    }
+    let lower = ztype.to_ascii_lowercase();
+    if lower.starts_with("mtktscpu") {
+        Some(1)
+    } else if lower.contains("cpu_big") || lower.contains("cpu-big") || lower.starts_with("big") {
+        Some(2)
+    } else if lower.contains("cpu_little")
+        || lower.contains("cpu-little")
+        || lower.starts_with("little")
+    {
+        Some(3)
+    } else if lower == "cpu-thermal" || lower.starts_with("soc") || lower.starts_with("ts_cpu") {
+        Some(4)
+    } else if lower.starts_with("gpu") || lower.starts_with("mtktsgpu") {
+        Some(5)
+    } else {
+        None
+    }
+}
+
+fn classify_ap_zone_priority(ztype: &str) -> Option<u8> {
+    if ztype == "mtktsAP" {
+        return Some(0);
+    }
+    let lower = ztype.to_ascii_lowercase();
+    if lower.starts_with("mtktsap") {
+        Some(1)
+    } else if lower == "vtskin-max" {
+        Some(2)
+    } else if lower == "quiet_therm" || lower.starts_with("ap-") || lower == "ap_therm" {
+        Some(3)
+    } else {
+        None
+    }
 }
 
 impl ThermalZones {
@@ -759,27 +804,35 @@ impl ThermalZones {
         let Ok(entries) = fs::read_dir("/sys/class/thermal") else {
             return zones;
         };
+        let mut best_cpu: Option<(u8, String)> = None;
+        let mut best_ap: Option<(u8, String)> = None;
 
         for entry in entries.flatten() {
             let name = entry.file_name();
-            let Some(name_str) = name.to_str() else {
-                continue;
-            };
-            if !name_str.starts_with("thermal_zone") {
+            if !name
+                .to_str()
+                .is_some_and(|s| s.starts_with("thermal_zone"))
+            {
                 continue;
             }
-            let type_path = entry.path().join("type");
-            let temp_path = entry.path().join("temp");
-            if let Ok(ztype) = fs::read_to_string(&type_path) {
-                let ztype = ztype.trim();
-                let temp_str = temp_path.to_string_lossy().into_owned();
-                if ztype == "mtktscpu" {
-                    zones.cpu_zone_temp_path = Some(temp_str);
-                } else if ztype == "mtktsAP" {
-                    zones.ap_zone_temp_path = Some(temp_str);
+            let Ok(ztype) = fs::read_to_string(entry.path().join("type")) else {
+                continue;
+            };
+            let ztype = ztype.trim();
+            let temp_str = entry.path().join("temp").to_string_lossy().into_owned();
+            if let Some(prio) = classify_cpu_zone_priority(ztype) {
+                if best_cpu.as_ref().is_none_or(|(p, _)| prio < *p) {
+                    best_cpu = Some((prio, temp_str.clone()));
+                }
+            }
+            if let Some(prio) = classify_ap_zone_priority(ztype) {
+                if best_ap.as_ref().is_none_or(|(p, _)| prio < *p) {
+                    best_ap = Some((prio, temp_str));
                 }
             }
         }
+        zones.cpu_zone_temp_path = best_cpu.map(|(_, p)| p);
+        zones.ap_zone_temp_path = best_ap.map(|(_, p)| p);
         zones
     }
 
@@ -799,5 +852,59 @@ impl ThermalZones {
             }
         }
         max_temp
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_proc_check_foreground_and_cgroup_selection() {
+        let pkgs = vec!["com.game.one".to_string(), "com.game.two".to_string()];
+
+        assert!(is_cgroup_top_app("2:cpuset:/top-app\n1:blkio:/\n"));
+        assert!(is_cgroup_top_app("0::/uid_10123/top-app/pid_456\n"));
+        assert!(!is_cgroup_top_app("2:cpuset:/background\n"));
+        assert!(!is_cgroup_top_app("2:cpuset:/top-app-extra\n"));
+
+        // Backgrounded process (oom 900, not top-app) must NOT be treated as foreground
+        assert_eq!(select_foreground_package(&[(0, false, Some(900))], &pkgs), None);
+        assert_eq!(select_foreground_package(&[(0, false, Some(100))], &pkgs), None);
+
+        // Foreground oom <= 0 or top-app qualifies
+        assert_eq!(
+            select_foreground_package(&[(0, false, Some(0))], &pkgs).as_deref(),
+            Some("com.game.one")
+        );
+        // top-app beats non-top-app even if oom_score_adj is higher
+        assert_eq!(
+            select_foreground_package(&[(0, false, Some(0)), (1, true, Some(0))], &pkgs).as_deref(),
+            Some("com.game.two")
+        );
+        // Among top-app matches, lowest oom_score_adj wins
+        assert_eq!(
+            select_foreground_package(&[(0, true, Some(100)), (1, true, Some(0))], &pkgs).as_deref(),
+            Some("com.game.two")
+        );
+        // Empty input safe
+        assert_eq!(
+            scan_packages_status(&[]),
+            ProcCheckResult {
+                alive: Vec::new(),
+                foreground: None
+            }
+        );
+    }
+
+    #[test]
+    fn test_thermal_zone_classifiers() {
+        assert_eq!(classify_cpu_zone_priority("mtktscpu"), Some(0));
+        assert_eq!(classify_cpu_zone_priority("cpu_big0"), Some(2));
+        assert_eq!(classify_cpu_zone_priority("cpu_little"), Some(3));
+        assert_eq!(classify_cpu_zone_priority("gpu_ts"), Some(5));
+        assert_eq!(classify_cpu_zone_priority("mtktsbattery"), None);
+        assert_eq!(classify_ap_zone_priority("mtktsAP"), Some(0));
+        assert_eq!(classify_ap_zone_priority("vtskin-max"), Some(2));
     }
 }

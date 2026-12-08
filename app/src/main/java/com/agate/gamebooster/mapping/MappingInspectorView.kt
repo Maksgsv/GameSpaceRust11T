@@ -24,17 +24,35 @@ import kotlin.math.roundToInt
 @SuppressLint("SetTextI18n")
 object MappingEditorUi {
 
+    private const val COL_MINT = 0xFF98F5C8.toInt()
+    private const val COL_AMBER = 0xFFFFCA28.toInt()
+    private const val COL_DARK_TEXT = 0xFF082115.toInt()
+    private const val COL_TEXT_PRIMARY = 0xFFF0F7F3.toInt()
+    private const val COL_TEXT_SOFT = 0xFFE4F2EA.toInt()
+    private const val COL_TEXT_MUTED = 0xFFC5D6CD.toInt()
+    private const val COL_HINT = 0xFF687A70.toInt()
+    private const val COL_SURFACE = 0xF5111814.toInt()
+    private const val COL_PANEL_BG = 0xFC111814.toInt()
+    private const val COL_BTN_DARK = 0xFF1B241F.toInt()
+    private const val COL_BTN_ACCENT = 0xFF1E3327.toInt()
+    private const val COL_INPUT_BG = 0xFF19231E.toInt()
+    private const val COL_DANGER_BG = 0xFF2E1718.toInt()
+    private const val COL_DANGER_FG = 0xFFFFB4AB.toInt()
+    private const val COL_DANGER_STROKE = 0x66FF8A80
+    private const val COL_STROKE_DEFAULT = 0x44A8D8B9
+    private const val COL_STROKE_MINT = 0x7798F5C8
+
     private class MaxHeightScrollView(
         context: Context,
         private val maxHeightPx: Int
     ) : ScrollView(context) {
         override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-            val cappedHeightSpec = if (maxHeightPx > 0) {
+            val capped = if (maxHeightPx > 0) {
                 MeasureSpec.makeMeasureSpec(maxHeightPx, MeasureSpec.AT_MOST)
             } else {
                 heightMeasureSpec
             }
-            super.onMeasure(widthMeasureSpec, cappedHeightSpec)
+            super.onMeasure(widthMeasureSpec, capped)
         }
     }
 
@@ -58,28 +76,77 @@ object MappingEditorUi {
             .coerceIn(0L, (boundPx - 1).coerceAtLeast(0).toLong())
             .toInt()
 
+    private fun normToCoordPx(norm: Float, boundPx: Int): Int =
+        clampCoordPx((safeFinite(norm, 0.5f).coerceIn(0f, 1f) * boundPx).roundToInt(), boundPx)
+
+    private fun parseCoordField(field: EditText, fallback: Int, boundPx: Int): Int =
+        clampCoordPx(field.text.toString().toIntOrNull() ?: fallback, boundPx)
+
     private fun EditText.setTextIfChanged(value: String) {
-        if (text?.toString() != value) {
-            setText(value)
-        }
+        if (text?.toString() != value) setText(value)
     }
 
     private fun TextView.setLabelIfChanged(value: String) {
-        if (text?.toString() != value) {
-            text = value
-        }
+        if (text?.toString() != value) text = value
     }
 
     private fun dp(context: Context, value: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, context.resources.displayMetrics).toInt()
 
-    private fun roundedBg(fillColor: Int, strokeColor: Int, radiusDp: Float, context: Context): GradientDrawable {
-        return GradientDrawable().apply {
+    private fun roundedBg(fillColor: Int, strokeColor: Int, radiusDp: Float, context: Context): GradientDrawable =
+        GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(context, radiusDp).toFloat()
             setColor(fillColor)
             setStroke(dp(context, 1f), strokeColor)
         }
+
+    private fun linear(
+        context: Context,
+        vertical: Boolean = false,
+        gravity: Int = Gravity.NO_GRAVITY,
+        padHDp: Float = 0f,
+        padVDp: Float = 0f,
+        bg: GradientDrawable? = null
+    ): LinearLayout = LinearLayout(context).apply {
+        orientation = if (vertical) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
+        if (gravity != Gravity.NO_GRAVITY) this.gravity = gravity
+        if (padHDp > 0f || padVDp > 0f) {
+            val ph = dp(context, padHDp)
+            val pv = dp(context, padVDp)
+            setPadding(ph, pv, ph, pv)
+        }
+        if (bg != null) background = bg
+    }
+
+    private fun lp(
+        context: Context,
+        w: Int = LinearLayout.LayoutParams.WRAP_CONTENT,
+        h: Int = LinearLayout.LayoutParams.WRAP_CONTENT,
+        weight: Float = 0f,
+        leftDp: Float = 0f,
+        topDp: Float = 0f,
+        rightDp: Float = 0f,
+        bottomDp: Float = 0f,
+        gravity: Int = -1
+    ): LinearLayout.LayoutParams = LinearLayout.LayoutParams(w, h, weight).apply {
+        setMargins(dp(context, leftDp), dp(context, topDp), dp(context, rightDp), dp(context, bottomDp))
+        if (gravity != -1) this.gravity = gravity
+    }
+
+    private fun makeText(
+        context: Context,
+        text: String,
+        color: Int,
+        sp: Float,
+        bold: Boolean = false,
+        mono: Boolean = false
+    ): TextView = TextView(context).apply {
+        this.text = text
+        setTextColor(color)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
+        if (bold) setTypeface(Typeface.DEFAULT_BOLD)
+        if (mono) typeface = Typeface.MONOSPACE
     }
 
     private fun makePillButton(
@@ -87,18 +154,14 @@ object MappingEditorUi {
         text: String,
         fillColor: Int,
         textColor: Int,
-        strokeColor: Int = Color.parseColor("#44A8D8B9"),
+        strokeColor: Int = COL_STROKE_DEFAULT,
         horizontalPadDp: Float = 10f,
         verticalPadDp: Float = 6f,
         onClick: () -> Unit
     ): TextView {
         val padH = dp(context, horizontalPadDp)
         val padV = dp(context, verticalPadDp)
-        return TextView(context).apply {
-            this.text = text
-            setTextColor(textColor)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            setTypeface(Typeface.DEFAULT_BOLD)
+        return makeText(context, text, textColor, 11f, bold = true).apply {
             setPadding(padH, padV, padH, padV)
             gravity = Gravity.CENTER
             background = roundedBg(fillColor, strokeColor, 12f, context)
@@ -112,26 +175,25 @@ object MappingEditorUi {
         hintText: String,
         widthDp: Float = 46f,
         allowSigned: Boolean = false
-    ): EditText {
-        return EditText(context).apply {
-            setText(initialValue.toString())
-            hint = hintText
-            setHintTextColor(Color.parseColor("#FF687A70"))
-            setTextColor(Color.parseColor("#FFF0F7F3"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
-            typeface = Typeface.MONOSPACE
-            inputType = if (allowSigned) {
-                InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
-            } else {
-                InputType.TYPE_CLASS_NUMBER
-            }
-            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
-            gravity = Gravity.CENTER
-            isSingleLine = true
-            setPadding(dp(context, 4f), dp(context, 4f), dp(context, 4f), dp(context, 4f))
-            background = roundedBg(Color.parseColor("#FF19231E"), Color.parseColor("#55A8D8B9"), 8f, context)
-            layoutParams = LinearLayout.LayoutParams(dp(context, widthDp), dp(context, 28f))
+    ): EditText = EditText(context).apply {
+        setText(initialValue.toString())
+        hint = hintText
+        setHintTextColor(COL_HINT)
+        setTextColor(COL_TEXT_PRIMARY)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        typeface = Typeface.MONOSPACE
+        inputType = if (allowSigned) {
+            InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_SIGNED
+        } else {
+            InputType.TYPE_CLASS_NUMBER
         }
+        imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
+        gravity = Gravity.CENTER
+        isSingleLine = true
+        val p = dp(context, 4f)
+        setPadding(p, p, p, p)
+        background = roundedBg(COL_INPUT_BG, 0x55A8D8B9, 8f, context)
+        layoutParams = LinearLayout.LayoutParams(dp(context, widthDp), dp(context, 28f))
     }
 
     fun buildTopEditToolbar(
@@ -142,83 +204,48 @@ object MappingEditorUi {
         onClearAll: () -> Unit,
         onDoneEdit: () -> Unit
     ): LinearLayout {
-        val wrapper = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
+        val wrapper = linear(context, vertical = true, gravity = Gravity.CENTER_HORIZONTAL).apply {
             elevation = dp(context, 24f).toFloat()
         }
+        val bar = linear(
+            context,
+            gravity = Gravity.CENTER_VERTICAL,
+            padHDp = 10f,
+            padVDp = 6f,
+            bg = roundedBg(COL_SURFACE, COL_STROKE_MINT, 20f, context)
+        ).apply { elevation = dp(context, 24f).toFloat() }
 
-        val bar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(context, 10f), dp(context, 6f), dp(context, 10f), dp(context, 6f))
-            background = roundedBg(
-                fillColor = Color.parseColor("#F5111814"),
-                strokeColor = Color.parseColor("#7798F5C8"),
-                radiusDp = 20f,
-                context = context
-            )
-            elevation = dp(context, 24f).toFloat()
-        }
-
-        val addPalette = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val addPalette = linear(
+            context,
+            gravity = Gravity.CENTER_VERTICAL,
+            padHDp = 8f,
+            padVDp = 6f,
+            bg = roundedBg(COL_SURFACE, 0x6698F5C8, 16f, context)
+        ).apply {
             visibility = View.GONE
-            setPadding(dp(context, 8f), dp(context, 6f), dp(context, 8f), dp(context, 6f))
-            background = roundedBg(
-                fillColor = Color.parseColor("#F5111814"),
-                strokeColor = Color.parseColor("#6698F5C8"),
-                radiusDp = 16f,
-                context = context
-            )
             elevation = dp(context, 24f).toFloat()
         }
 
-        val gap = dp(context, 6f)
-        for ((i, mode) in ActionMode.entries.withIndex()) {
-            val modeChip = makePillButton(
-                context = context,
-                text = "+ ${mode.shortLabel}",
-                fillColor = Color.parseColor("#FF1C2721"),
-                textColor = Color.parseColor("#FFE4F2EA")
-            ) {
+        ActionMode.entries.forEachIndexed { i, mode ->
+            val chip = makePillButton(context, "+ ${mode.shortLabel}", 0xFF1C2721.toInt(), COL_TEXT_SOFT) {
                 addPalette.visibility = View.GONE
                 onAddMode(mode)
             }
-            addPalette.addView(
-                modeChip,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.WRAP_CONTENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { if (i > 0) setMargins(gap, 0, 0, 0) }
-            )
+            addPalette.addView(chip, lp(context, leftDp = if (i > 0) 6f else 0f))
         }
 
         val previewBtn = makePillButton(
-            context = context,
-            text = if (targetPreviewInPlay) "Targets: On" else "Targets: Off",
-            fillColor = if (targetPreviewInPlay) Color.parseColor("#FF20382C") else Color.parseColor("#FF19221D"),
-            textColor = if (targetPreviewInPlay) Color.parseColor("#FF98F5C8") else Color.parseColor("#FFB9C9C0")
+            context,
+            if (targetPreviewInPlay) "Targets: On" else "Targets: Off",
+            if (targetPreviewInPlay) 0xFF20382C.toInt() else 0xFF19221D.toInt(),
+            if (targetPreviewInPlay) COL_MINT else 0xFFB9C9C0.toInt()
         ) { onToggleTargetPreview() }
         bar.addView(previewBtn)
 
-        val addToggleBtn = makePillButton(
-            context = context,
-            text = "+ Add",
-            fillColor = Color.parseColor("#FF1E3327"),
-            textColor = Color.parseColor("#FF98F5C8"),
-            strokeColor = Color.parseColor("#7798F5C8")
-        ) {
+        val addToggleBtn = makePillButton(context, "+ Add", COL_BTN_ACCENT, COL_MINT, COL_STROKE_MINT) {
             addPalette.visibility = if (addPalette.visibility == View.VISIBLE) View.GONE else View.VISIBLE
         }
-        bar.addView(
-            addToggleBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(gap, 0, gap, 0) }
-        )
+        bar.addView(addToggleBtn, lp(context, leftDp = 6f, rightDp = 6f))
 
         var clearConfirmPending = false
         lateinit var clearBtn: TextView
@@ -226,13 +253,7 @@ object MappingEditorUi {
             clearConfirmPending = false
             clearBtn.text = "Clear"
         }
-        clearBtn = makePillButton(
-            context = context,
-            text = "Clear",
-            fillColor = Color.parseColor("#FF2E1718"),
-            textColor = Color.parseColor("#FFFFB4AB"),
-            strokeColor = Color.parseColor("#66FF8A80")
-        ) {
+        clearBtn = makePillButton(context, "Clear", COL_DANGER_BG, COL_DANGER_FG, COL_DANGER_STROKE) {
             if (!clearConfirmPending) {
                 clearConfirmPending = true
                 clearBtn.text = "Confirm?"
@@ -253,42 +274,11 @@ object MappingEditorUi {
                 clearBtn.text = "Clear"
             }
         })
-        bar.addView(
-            clearBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, gap, 0) }
-        )
+        bar.addView(clearBtn, lp(context, rightDp = 6f))
+        bar.addView(makePillButton(context, "Done", COL_MINT, COL_DARK_TEXT, COL_MINT) { onDoneEdit() })
 
-        val doneBtn = makePillButton(
-            context = context,
-            text = "Done",
-            fillColor = Color.parseColor("#FF98F5C8"),
-            textColor = Color.parseColor("#FF082115"),
-            strokeColor = Color.parseColor("#FF98F5C8")
-        ) { onDoneEdit() }
-        bar.addView(doneBtn)
-
-        wrapper.addView(
-            bar,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-            }
-        )
-        wrapper.addView(
-            addPalette,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                gravity = Gravity.CENTER_HORIZONTAL
-                topMargin = dp(context, 6f)
-            }
-        )
+        wrapper.addView(bar, lp(context, gravity = Gravity.CENTER_HORIZONTAL))
+        wrapper.addView(addPalette, lp(context, topDp = 6f, gravity = Gravity.CENTER_HORIZONTAL))
         return wrapper
     }
 
@@ -313,26 +303,17 @@ object MappingEditorUi {
         val isMacro = node.mode == ActionMode.MULTI_TOUCH_MACRO
         val safeProfileW = profileW.coerceAtLeast(1)
         val safeProfileH = profileH.coerceAtLeast(1)
-        val panelWidthDp = if (isMacro) 338f else 284f
-        val panelWidthPx = dp(context, panelWidthDp).coerceAtMost((screenW - dp(context, 16f)).coerceAtLeast(dp(context, 220f)))
+        val panelWidthPx = dp(context, if (isMacro) 338f else 284f)
+            .coerceAtMost((screenW - dp(context, 16f)).coerceAtLeast(dp(context, 220f)))
         val maxBodyHeightPx = (screenH - dp(context, 130f)).coerceAtLeast(dp(context, 210f))
 
-        val container = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
+        val container = linear(context, vertical = true, bg = roundedBg(COL_PANEL_BG, 0xAA98F5C8.toInt(), 18f, context)).apply {
             val pad = dp(context, 12f)
             setPadding(pad, dp(context, 10f), pad, pad)
-            background = roundedBg(
-                fillColor = Color.parseColor("#FC111814"),
-                strokeColor = Color.parseColor("#AA98F5C8"),
-                radiusDp = 18f,
-                context = context
-            )
             elevation = dp(context, 10f).toFloat()
         }
 
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val headerRow = linear(context, gravity = Gravity.CENTER_VERTICAL).apply {
             setPadding(0, 0, 0, dp(context, 8f))
         }
         val clampedPickX = clampCoordPx(pickCoordPx.first, safeProfileW)
@@ -342,145 +323,96 @@ object MappingEditorUi {
         } else {
             "${node.label} · ${node.mode.displayName}"
         }
-        val headerLabel = TextView(context).apply {
-            text = titleText
-            setTextColor(Color.parseColor("#FFF0F7F3"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(Typeface.DEFAULT_BOLD)
-        }
+        val headerLabel = makeText(context, titleText, COL_TEXT_PRIMARY, 12.5f, bold = true)
+        headerRow.addView(headerLabel, lp(context, 0, weight = 1f))
+
+        val doneColor = if (isMacro) COL_AMBER else COL_MINT
         headerRow.addView(
-            headerLabel,
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            makePillButton(context, "Done", doneColor, 0xFF101814.toInt(), doneColor, 14f, 5f) { onDonePanel() }
+        )
+        container.addView(headerRow)
+        container.addView(
+            View(context).apply { setBackgroundColor(0x2A98F5C8) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(context, 1f))
         )
 
-        val doneColor = if (isMacro) Color.parseColor("#FFFFCA28") else Color.parseColor("#FF98F5C8")
-        val doneBtn = makePillButton(
-            context = context,
-            text = "Done",
-            fillColor = doneColor,
-            textColor = Color.parseColor("#FF101814"),
-            strokeColor = doneColor,
-            horizontalPadDp = 14f,
-            verticalPadDp = 5f
-        ) { onDonePanel() }
-        headerRow.addView(doneBtn)
-        container.addView(headerRow)
-
-        val divider = View(context).apply {
-            setBackgroundColor(Color.parseColor("#2A98F5C8"))
-        }
-        container.addView(divider, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(context, 1f)))
-
-        val bodyLayout = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(context, 8f), 0, 0)
-        }
-
+        val bodyLayout = linear(context, vertical = true).apply { setPadding(0, dp(context, 8f), 0, 0) }
         val nodeId = node.id
-        fun formatTargetCoord(t: TargetPoint?): String {
-            val txPx = clampCoordPx((safeFinite(t?.x ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW)
-            val tyPx = clampCoordPx((safeFinite(t?.y ?: 0.5f, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH)
-            return String.format(Locale.US, "Target Coordinate: X:%d Y:%d", txPx, tyPx)
+
+        fun formatTargetCoord(t: TargetPoint?): String = String.format(
+            Locale.US,
+            "Target Coordinate: X:%d Y:%d",
+            normToCoordPx(t?.x ?: 0.5f, screenW),
+            normToCoordPx(t?.y ?: 0.5f, screenH)
+        )
+
+        fun addLiveTargetLine() {
+            val line = makeInfoLine(context, formatTargetCoord(node.targets.firstOrNull()))
+            bodyLayout.addView(line)
+            onNodeCoordsUpdaterReady?.invoke { live -> line.setLabelIfChanged(formatTargetCoord(live.targets.firstOrNull())) }
         }
 
         when (node.mode) {
-            ActionMode.TOUCH_REMAP -> {
-                val targetLine = makeInfoLine(context, formatTargetCoord(node.targets.firstOrNull()))
-                bodyLayout.addView(targetLine)
-                onNodeCoordsUpdaterReady?.invoke { live ->
-                    targetLine.setLabelIfChanged(formatTargetCoord(live.targets.firstOrNull()))
-                }
-            }
+            ActionMode.TOUCH_REMAP -> addLiveTargetLine()
 
             ActionMode.MULTIPLY -> {
-                val targetLine = makeInfoLine(context, formatTargetCoord(node.targets.firstOrNull()))
-                bodyLayout.addView(targetLine)
-                onNodeCoordsUpdaterReady?.invoke { live ->
-                    targetLine.setLabelIfChanged(formatTargetCoord(live.targets.firstOrNull()))
-                }
+                addLiveTargetLine()
                 bodyLayout.addView(
                     buildTimingStepperRow(
                         context = context,
                         label = String.format(Locale.US, "Repeat Interval: %d ms", node.rapidFireIntervalMs),
-                        stepMinus = {
-                            onUpdateNode(nodeId) { cur ->
-                                cur.copy(
-                                    rapidFireIntervalMs = (cur.rapidFireIntervalMs - 20L).coerceIn(
-                                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
-                                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
-                                    )
-                                )
-                            }
-                        },
-                        stepPlus = {
-                            onUpdateNode(nodeId) { cur ->
-                                cur.copy(
-                                    rapidFireIntervalMs = (cur.rapidFireIntervalMs + 20L).coerceIn(
-                                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
-                                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
-                                    )
-                                )
-                            }
-                        },
-                        presets = listOf(40L, 80L, 140L, 250L),
                         currentValue = node.rapidFireIntervalMs,
-                        onPreset = { ms ->
-                            onUpdateNode(nodeId) { cur -> cur.copy(rapidFireIntervalMs = ms) }
-                        }
+                        presets = listOf(40L, 80L, 140L, 250L),
+                        onDelta = { delta ->
+                            onUpdateNode(nodeId) { cur ->
+                                cur.copy(
+                                    rapidFireIntervalMs = (cur.rapidFireIntervalMs + delta).coerceIn(
+                                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
+                                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
+                                    )
+                                )
+                            }
+                        },
+                        stepDelta = 20L,
+                        onPreset = { ms -> onUpdateNode(nodeId) { it.copy(rapidFireIntervalMs = ms) } }
                     )
                 )
             }
 
             ActionMode.SWIPE -> {
                 fun formatSwipePath(n: MappingNodeConfig): String? {
-                    val start = n.targets.getOrNull(0) ?: return null
-                    val end = n.targets.getOrNull(1) ?: return null
+                    val s = n.targets.getOrNull(0) ?: return null
+                    val e = n.targets.getOrNull(1) ?: return null
                     return String.format(
                         Locale.US,
                         "Path: (%d, %d) -> (%d, %d)",
-                        clampCoordPx((safeFinite(start.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW),
-                        clampCoordPx((safeFinite(start.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH),
-                        clampCoordPx((safeFinite(end.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW),
-                        clampCoordPx((safeFinite(end.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH)
+                        normToCoordPx(s.x, screenW), normToCoordPx(s.y, screenH),
+                        normToCoordPx(e.x, screenW), normToCoordPx(e.y, screenH)
                     )
                 }
-                val initialPath = formatSwipePath(node)
-                val pathLine = initialPath?.let { makeInfoLine(context, it) }
-                if (pathLine != null) {
+                formatSwipePath(node)?.let { initialPath ->
+                    val pathLine = makeInfoLine(context, initialPath)
                     bodyLayout.addView(pathLine)
-                    onNodeCoordsUpdaterReady?.invoke { live ->
-                        formatSwipePath(live)?.let { pathLine.setLabelIfChanged(it) }
-                    }
+                    onNodeCoordsUpdaterReady?.invoke { live -> formatSwipePath(live)?.let { pathLine.setLabelIfChanged(it) } }
                 }
                 bodyLayout.addView(
                     buildTimingStepperRow(
                         context = context,
                         label = String.format(Locale.US, "Swipe Duration: %d ms", node.swipeDurationMs),
-                        stepMinus = {
-                            onUpdateNode(nodeId) { cur ->
-                                cur.copy(
-                                    swipeDurationMs = (cur.swipeDurationMs - 30L).coerceIn(
-                                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
-                                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
-                                    )
-                                )
-                            }
-                        },
-                        stepPlus = {
-                            onUpdateNode(nodeId) { cur ->
-                                cur.copy(
-                                    swipeDurationMs = (cur.swipeDurationMs + 30L).coerceIn(
-                                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
-                                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
-                                    )
-                                )
-                            }
-                        },
-                        presets = listOf(100L, 180L, 300L, 500L),
                         currentValue = node.swipeDurationMs,
-                        onPreset = { ms ->
-                            onUpdateNode(nodeId) { cur -> cur.copy(swipeDurationMs = ms) }
-                        }
+                        presets = listOf(100L, 180L, 300L, 500L),
+                        onDelta = { delta ->
+                            onUpdateNode(nodeId) { cur ->
+                                cur.copy(
+                                    swipeDurationMs = (cur.swipeDurationMs + delta).coerceIn(
+                                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
+                                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
+                                    )
+                                )
+                            }
+                        },
+                        stepDelta = 30L,
+                        onPreset = { ms -> onUpdateNode(nodeId) { it.copy(swipeDurationMs = ms) } }
                     )
                 )
             }
@@ -492,10 +424,9 @@ object MappingEditorUi {
             }
 
             ActionMode.MULTI_TOUCH_MACRO -> {
-                val scriptText = liveMacroTextOverride ?: node.macroScript
                 val (macroSection, updateMacroPickFields) = buildMacroTextEditorSection(
                     context = context,
-                    initialScript = scriptText,
+                    initialScript = liveMacroTextOverride ?: node.macroScript,
                     profileW = safeProfileW,
                     profileH = safeProfileH,
                     pickCoordPx = clampedPickX to clampedPickY,
@@ -511,53 +442,29 @@ object MappingEditorUi {
             }
         }
 
-        val sizingBlock = buildTriggerSizingBlock(context, node, onUpdateNode)
         bodyLayout.addView(
-            sizingBlock,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                if (node.mode != ActionMode.TOUCH_REMAP) {
-                    topMargin = dp(context, 8f)
-                }
-            }
+            buildTriggerSizingBlock(context, node, onUpdateNode),
+            lp(
+                context,
+                w = LinearLayout.LayoutParams.MATCH_PARENT,
+                topDp = if (node.mode != ActionMode.TOUCH_REMAP) 8f else 0f
+            )
         )
 
-        val footerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END
-            setPadding(0, dp(context, 10f), 0, 0)
-        }
+        val footerRow = linear(context, gravity = Gravity.END).apply { setPadding(0, dp(context, 10f), 0, 0) }
         footerRow.addView(
-            makePillButton(
-                context = context,
-                text = "Delete Node",
-                fillColor = Color.parseColor("#FF2E1718"),
-                textColor = Color.parseColor("#FFFFB4AB"),
-                strokeColor = Color.parseColor("#66FF8A80"),
-                horizontalPadDp = 10f,
-                verticalPadDp = 4f
-            ) { onDeleteNode(nodeId) }
+            makePillButton(context, "Delete Node", COL_DANGER_BG, COL_DANGER_FG, COL_DANGER_STROKE, 10f, 4f) {
+                onDeleteNode(nodeId)
+            }
         )
         bodyLayout.addView(footerRow)
 
-        val scrollMaxHeightPx = if (isMacro) {
-            maxBodyHeightPx.coerceAtMost(dp(context, 286f))
-        } else {
-            maxBodyHeightPx
-        }
+        val scrollMaxHeightPx = if (isMacro) maxBodyHeightPx.coerceAtMost(dp(context, 286f)) else maxBodyHeightPx
         val scroll = MaxHeightScrollView(context, scrollMaxHeightPx).apply {
             isVerticalScrollBarEnabled = true
             addView(bodyLayout)
         }
-        container.addView(
-            scroll,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        container.addView(scroll, lp(context, LinearLayout.LayoutParams.MATCH_PARENT))
 
         var downRawX = 0f
         var downRawY = 0f
@@ -579,10 +486,8 @@ object MappingEditorUi {
                     if (!ev.rawX.isFinite() || !ev.rawY.isFinite()) return@setOnTouchListener true
                     val curW = container.width.takeIf { it > 0 } ?: panelWidthPx
                     val curH = container.height.takeIf { it > 0 } ?: dp(context, 220f)
-                    val maxLeft = (screenW - curW).coerceAtLeast(0)
-                    val maxTop = (screenH - curH).coerceAtLeast(minTopPx)
-                    val nextLeft = (startLeft + (ev.rawX - downRawX).roundToInt()).coerceIn(0, maxLeft)
-                    val nextTop = (startTop + (ev.rawY - downRawY).roundToInt()).coerceIn(minTopPx, maxTop)
+                    val nextLeft = (startLeft + (ev.rawX - downRawX).roundToInt()).coerceIn(0, (screenW - curW).coerceAtLeast(0))
+                    val nextTop = (startTop + (ev.rawY - downRawY).roundToInt()).coerceIn(minTopPx, (screenH - curH).coerceAtLeast(minTopPx))
                     lp.leftMargin = nextLeft
                     lp.topMargin = nextTop
                     container.layoutParams = lp
@@ -598,15 +503,8 @@ object MappingEditorUi {
         return container
     }
 
-    private fun makeInfoLine(context: Context, text: String): TextView {
-        return TextView(context).apply {
-            this.text = text
-            setTextColor(Color.parseColor("#FFC5D6CD"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.MONOSPACE
-            setPadding(0, 0, 0, dp(context, 6f))
-        }
-    }
+    private fun makeInfoLine(context: Context, text: String): TextView =
+        makeText(context, text, COL_TEXT_MUTED, 11f, mono = true).apply { setPadding(0, 0, 0, dp(context, 6f)) }
 
     private fun buildTriggerSizingBlock(
         context: Context,
@@ -618,123 +516,69 @@ object MappingEditorUi {
             .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
         val safeOpacity = safeFinite(node.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
             .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(context, 4f), 0, 0)
+
+        val row = linear(context, gravity = Gravity.CENTER_VERTICAL).apply { setPadding(0, dp(context, 4f), 0, 0) }
+        val info = makeText(
+            context,
+            String.format(Locale.US, "Size %ddp · Alpha %d%%", safeSizeDp.toInt(), (safeOpacity * 100f).roundToInt()),
+            COL_TEXT_SOFT,
+            11f
+        )
+        row.addView(info, lp(context, 0, weight = 1f))
+
+        fun addAdjust(label: String, leftDp: Float, rightDp: Float, transform: (MappingNodeConfig) -> MappingNodeConfig) {
+            val btn = makePillButton(context, label, COL_BTN_DARK, Color.WHITE, horizontalPadDp = 7f) {
+                onUpdateNode(nodeId, transform)
+            }
+            row.addView(btn, lp(context, leftDp = leftDp, rightDp = rightDp))
         }
-        val info = TextView(context).apply {
-            text = String.format(
-                Locale.US,
-                "Size %ddp · Alpha %d%%",
-                safeSizeDp.toInt(),
-                (safeOpacity * 100f).roundToInt()
+        fun adjustSize(delta: Float): (MappingNodeConfig) -> MappingNodeConfig = { cur ->
+            cur.copy(
+                triggerSizeDp = (safeFinite(cur.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP) + delta)
+                    .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
             )
-            setTextColor(Color.parseColor("#FFE4F2EA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         }
-        row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(makePillButton(context, "S-", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-            onUpdateNode(nodeId) { cur ->
-                val curSize = safeFinite(cur.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP)
-                cur.copy(
-                    triggerSizeDp = (curSize - 6f)
-                        .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
-                )
-            }
-        })
-        row.addView(
-            makePillButton(context, "S+", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-                onUpdateNode(nodeId) { cur ->
-                    val curSize = safeFinite(cur.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP)
-                    cur.copy(
-                        triggerSizeDp = (curSize + 6f)
-                            .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
-                    )
-                }
-            },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(context, 4f), 0, dp(context, 6f), 0) }
-        )
-        row.addView(makePillButton(context, "A-", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-            onUpdateNode(nodeId) { cur ->
-                val curAlpha = safeFinite(cur.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
-                cur.copy(
-                    triggerOpacity = (curAlpha - 0.15f)
-                        .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
-                )
-            }
-        })
-        row.addView(
-            makePillButton(context, "A+", Color.parseColor("#FF1B241F"), Color.WHITE, horizontalPadDp = 7f) {
-                onUpdateNode(nodeId) { cur ->
-                    val curAlpha = safeFinite(cur.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
-                    cur.copy(
-                        triggerOpacity = (curAlpha + 0.15f)
-                            .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
-                    )
-                }
-            },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(context, 4f), 0, 0, 0) }
-        )
+        fun adjustAlpha(delta: Float): (MappingNodeConfig) -> MappingNodeConfig = { cur ->
+            cur.copy(
+                triggerOpacity = (safeFinite(cur.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY) + delta)
+                    .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
+            )
+        }
+
+        addAdjust("S-", 0f, 0f, adjustSize(-6f))
+        addAdjust("S+", 4f, 6f, adjustSize(6f))
+        addAdjust("A-", 0f, 0f, adjustAlpha(-0.15f))
+        addAdjust("A+", 4f, 0f, adjustAlpha(0.15f))
         return row
     }
 
     private fun buildTimingStepperRow(
         context: Context,
         label: String,
-        stepMinus: () -> Unit,
-        stepPlus: () -> Unit,
-        presets: List<Long>,
         currentValue: Long,
+        presets: List<Long>,
+        stepDelta: Long,
+        onDelta: (Long) -> Unit,
         onPreset: (Long) -> Unit
     ): LinearLayout {
-        val wrap = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val top = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val lbl = TextView(context).apply {
-            text = label
-            setTextColor(Color.parseColor("#FFE4F2EA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTypeface(Typeface.DEFAULT_BOLD)
-        }
-        top.addView(lbl, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-        top.addView(makePillButton(context, "-", Color.parseColor("#FF1B241F"), Color.WHITE, onClick = stepMinus))
-        top.addView(
-            makePillButton(context, "+", Color.parseColor("#FF1B241F"), Color.WHITE, onClick = stepPlus),
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(context, 6f), 0, 0, 0) }
-        )
+        val wrap = linear(context, vertical = true)
+        val top = linear(context, gravity = Gravity.CENTER_VERTICAL)
+        top.addView(makeText(context, label, COL_TEXT_SOFT, 11.5f, bold = true), lp(context, 0, weight = 1f))
+        top.addView(makePillButton(context, "-", COL_BTN_DARK, Color.WHITE) { onDelta(-stepDelta) })
+        top.addView(makePillButton(context, "+", COL_BTN_DARK, Color.WHITE) { onDelta(stepDelta) }, lp(context, leftDp = 6f))
         wrap.addView(top)
 
-        val presetRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(context, 8f), 0, 0)
-        }
-        for ((i, ms) in presets.withIndex()) {
+        val presetRow = linear(context).apply { setPadding(0, dp(context, 8f), 0, 0) }
+        presets.forEachIndexed { i, ms ->
             val active = currentValue == ms
             val chip = makePillButton(
-                context = context,
-                text = String.format(Locale.US, "%dms", ms),
-                fillColor = if (active) Color.parseColor("#FF98F5C8") else Color.parseColor("#FF18221D"),
-                textColor = if (active) Color.parseColor("#FF082115") else Color.parseColor("#FFC5D6CD"),
+                context,
+                String.format(Locale.US, "%dms", ms),
+                if (active) COL_MINT else 0xFF18221D.toInt(),
+                if (active) COL_DARK_TEXT else COL_TEXT_MUTED,
                 horizontalPadDp = 6f
             ) { onPreset(ms) }
-            presetRow.addView(
-                chip,
-                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (i > 0) setMargins(dp(context, 4f), 0, 0, 0)
-                }
-            )
+            presetRow.addView(chip, lp(context, 0, weight = 1f, leftDp = if (i > 0) 4f else 0f))
         }
         wrap.addView(presetRow)
         return wrap
@@ -748,40 +592,27 @@ object MappingEditorUi {
         onUpdateNode: (nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) -> Unit
     ): Pair<LinearLayout, (MappingNodeConfig) -> Unit> {
         val nodeId = node.id
-        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val info = TextView(context).apply {
-            text = String.format(Locale.US, "Order Steps: %d", node.targets.size)
-            setTextColor(Color.parseColor("#FFE4F2EA"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
-            setTypeface(Typeface.DEFAULT_BOLD)
-        }
-        row.addView(info, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        val col = linear(context, vertical = true)
+        val row = linear(context, gravity = Gravity.CENTER_VERTICAL)
         row.addView(
-            makePillButton(context, "- Point", Color.parseColor("#FF291D1E"), Color.parseColor("#FFFFB4AB")) {
-                onUpdateNode(nodeId) { cur ->
-                    if (cur.targets.size > 1) cur.copy(targets = cur.targets.dropLast(1)) else cur
-                }
-            },
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, dp(context, 6f), 0) }
+            makeText(context, String.format(Locale.US, "Order Steps: %d", node.targets.size), COL_TEXT_SOFT, 11.5f, bold = true),
+            lp(context, 0, weight = 1f)
         )
         row.addView(
-            makePillButton(context, "+ Point", Color.parseColor("#FF1E3529"), Color.parseColor("#FF98F5C8")) {
+            makePillButton(context, "- Point", 0xFF291D1E.toInt(), COL_DANGER_FG) {
+                onUpdateNode(nodeId) { cur -> if (cur.targets.size > 1) cur.copy(targets = cur.targets.dropLast(1)) else cur }
+            },
+            lp(context, rightDp = 6f)
+        )
+        row.addView(
+            makePillButton(context, "+ Point", 0xFF1E3529.toInt(), COL_MINT) {
                 onUpdateNode(nodeId) { cur ->
                     if (cur.targets.size < 8) {
                         val last = cur.targets.lastOrNull()
                         val nx = (safeFinite(last?.x ?: cur.triggerX, 0.5f) + 0.08f).coerceIn(0.08f, 0.92f)
                         val ny = (safeFinite(last?.y ?: cur.triggerY, 0.5f) + 0.06f).coerceIn(0.10f, 0.90f)
                         cur.copy(targets = cur.targets + TargetPoint(x = nx, y = ny))
-                    } else {
-                        cur
-                    }
+                    } else cur
                 }
             }
         )
@@ -791,24 +622,18 @@ object MappingEditorUi {
             Locale.US,
             "  #%d -> (%d, %d)",
             idx + 1,
-            clampCoordPx((safeFinite(t.x, 0.5f).coerceIn(0f, 1f) * screenW).roundToInt(), screenW),
-            clampCoordPx((safeFinite(t.y, 0.5f).coerceIn(0f, 1f) * screenH).roundToInt(), screenH)
+            normToCoordPx(t.x, screenW),
+            normToCoordPx(t.y, screenH)
         )
 
-        val stepLines = mutableListOf<TextView>()
-        for ((idx, t) in node.targets.withIndex()) {
-            val tv = makeInfoLine(context, formatStepLine(idx, t))
-            stepLines.add(tv)
-            col.addView(tv)
+        val stepLines = node.targets.mapIndexed { idx, t ->
+            makeInfoLine(context, formatStepLine(idx, t)).also { col.addView(it) }
         }
-
-        val updater: (MappingNodeConfig) -> Unit = { live ->
-            val count = minOf(stepLines.size, live.targets.size)
-            for (idx in 0 until count) {
+        return col to { live ->
+            for (idx in 0 until minOf(stepLines.size, live.targets.size)) {
                 stepLines[idx].setLabelIfChanged(formatStepLine(idx, live.targets[idx]))
             }
         }
-        return col to updater
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -820,13 +645,13 @@ object MappingEditorUi {
         pickCoordPx: Pair<Int, Int>,
         onScriptChanged: (String, ParsedMacroProgram) -> Unit
     ): Pair<LinearLayout, (Int, Int) -> Unit> {
-        val col = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val col = linear(context, vertical = true)
 
         val scriptBox = EditText(context).apply {
             setText(initialScript)
             hint = "# Comments\nOne command per line"
-            setHintTextColor(Color.parseColor("#FF687A70"))
-            setTextColor(Color.parseColor("#FFEAF5EE"))
+            setHintTextColor(COL_HINT)
+            setTextColor(0xFFEAF5EE.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
             typeface = Typeface.MONOSPACE
             gravity = Gravity.TOP or Gravity.START
@@ -838,12 +663,7 @@ object MappingEditorUi {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
             imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
             setPadding(dp(context, 10f), dp(context, 8f), dp(context, 10f), dp(context, 8f))
-            background = roundedBg(
-                fillColor = Color.parseColor("#FF0B110E"),
-                strokeColor = Color.parseColor("#6698F5C8"),
-                radiusDp = 12f,
-                context = context
-            )
+            background = roundedBg(0xFF0B110E.toInt(), 0x6698F5C8, 12f, context)
             setOnTouchListener { v, event ->
                 if (v.canScrollVertically(-1) || v.canScrollVertically(1)) {
                     v.parent?.requestDisallowInterceptTouchEvent(true)
@@ -855,21 +675,17 @@ object MappingEditorUi {
             }
         }
 
-        val statusBadge = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+        val statusBadge = makeText(context, "", 0xFF80CFA9.toInt(), 9.5f).apply {
             setPadding(0, dp(context, 3f), 0, dp(context, 5f))
         }
-        fun refreshValidationLabel(text: String): ParsedMacroProgram {
-            val parsed = MacroScriptParser.parse(text)
+        fun refreshValidationLabel(text: String): ParsedMacroProgram = MacroScriptParser.parse(text).also { parsed ->
             if (parsed.errors.isEmpty()) {
-                val opCount = parsed.pressOps.size + parsed.releaseOps.size
-                statusBadge.text = String.format(Locale.US, "%d commands ready", opCount)
-                statusBadge.setTextColor(Color.parseColor("#FF80CFA9"))
+                statusBadge.text = String.format(Locale.US, "%d commands ready", parsed.pressOps.size + parsed.releaseOps.size)
+                statusBadge.setTextColor(0xFF80CFA9.toInt())
             } else {
                 statusBadge.text = parsed.errors.first()
-                statusBadge.setTextColor(Color.parseColor("#FFFFB4AB"))
+                statusBadge.setTextColor(COL_DANGER_FG)
             }
-            return parsed
         }
         refreshValidationLabel(initialScript)
 
@@ -878,264 +694,145 @@ object MappingEditorUi {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
             override fun afterTextChanged(s: Editable?) {
                 val cur = s?.toString() ?: ""
-                val parsed = refreshValidationLabel(cur)
-                onScriptChanged(cur, parsed)
+                onScriptChanged(cur, refreshValidationLabel(cur))
             }
         })
 
         fun appendCommandLine(line: String) {
             val cur = scriptBox.text?.toString() ?: ""
             val cleanedBase = if (cur.trim() == "# Comments\n# One command per line") "" else cur.trimEnd()
-            val updated = if (cleanedBase.isEmpty()) line else "$cleanedBase\n$line"
-            scriptBox.setText(updated)
+            scriptBox.setText(if (cleanedBase.isEmpty()) line else "$cleanedBase\n$line")
             scriptBox.setSelection(scriptBox.text?.length ?: 0)
         }
 
-        col.addView(
-            scriptBox,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        )
+        col.addView(scriptBox, lp(context, LinearLayout.LayoutParams.MATCH_PARENT))
         col.addView(statusBadge)
 
-        val helpBox = TextView(context).apply {
-            text = "click x y | multiclick x1 y1 x2 y2 | slide x1 y1 x2 y2 ms | delay ms | loop N/-1/-2 ... endloop | release"
-            setTextColor(Color.parseColor("#FFA8D8F0"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            typeface = Typeface.MONOSPACE
+        val helpBox = makeText(
+            context,
+            "click x y | multiclick x1 y1 x2 y2 | slide x1 y1 x2 y2 ms | delay ms | loop N/-1/-2 ... endloop | release",
+            0xFFA8D8F0.toInt(),
+            9.5f,
+            mono = true
+        ).apply {
             visibility = View.GONE
             setPadding(dp(context, 8f), dp(context, 6f), dp(context, 8f), dp(context, 6f))
-            background = roundedBg(Color.parseColor("#FF142129"), Color.parseColor("#554FC3F7"), 8f, context)
+            background = roundedBg(0xFF142129.toInt(), 0x554FC3F7, 8f, context)
         }
 
-        val cmdHeader = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val cmdHeader = linear(context, gravity = Gravity.CENTER_VERTICAL).apply {
             setPadding(0, dp(context, 2f), 0, dp(context, 6f))
         }
-        val cmdTitle = TextView(context).apply {
-            text = "Command list"
-            setTextColor(Color.parseColor("#FFF0F7F3"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(Typeface.DEFAULT_BOLD)
-        }
-        val infoBtn = makePillButton(
-            context = context,
-            text = "i",
-            fillColor = Color.parseColor("#FF1976D2"),
-            textColor = Color.WHITE,
-            strokeColor = Color.parseColor("#FF4FC3F7"),
-            horizontalPadDp = 7f,
-            verticalPadDp = 1f
-        ) {
-            helpBox.visibility = if (helpBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-        }
-        cmdHeader.addView(cmdTitle)
+        cmdHeader.addView(makeText(context, "Command list", COL_TEXT_PRIMARY, 12f, bold = true))
         cmdHeader.addView(
-            infoBtn,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(dp(context, 8f), 0, 0, 0) }
+            makePillButton(context, "i", 0xFF1976D2.toInt(), Color.WHITE, 0xFF4FC3F7.toInt(), 7f, 1f) {
+                helpBox.visibility = if (helpBox.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            },
+            lp(context, leftDp = 8f)
         )
         col.addView(cmdHeader)
-        col.addView(
-            helpBox,
-            LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(context, 6f) }
-        )
+        col.addView(helpBox, lp(context, LinearLayout.LayoutParams.MATCH_PARENT, bottomDp = 6f))
 
         var defX = clampCoordPx(pickCoordPx.first, profileW)
         var defY = clampCoordPx(pickCoordPx.second, profileH)
 
         val clickX = makeNumericInput(context, defX, "X")
         val clickY = makeNumericInput(context, defY, "Y")
-        col.addView(
-            buildCommandRow(context, "click", listOf(clickX, clickY)) {
-                val x = clampCoordPx(clickX.text.toString().toIntOrNull() ?: defX, profileW)
-                val y = clampCoordPx(clickY.text.toString().toIntOrNull() ?: defY, profileH)
-                appendCommandLine(String.format(Locale.US, "click %d %d", x, y))
-            }
-        )
-
         val mX1 = makeNumericInput(context, defX, "X1", 40f)
         val mY1 = makeNumericInput(context, defY, "Y1", 40f)
         val mX2 = makeNumericInput(context, offsetCoordPx(defX, 160, profileW), "X2", 40f)
         val mY2 = makeNumericInput(context, defY, "Y2", 40f)
-        col.addView(
-            buildCommandRow(context, "multiclick", listOf(mX1, mY1, mX2, mY2)) {
-                val x1 = clampCoordPx(mX1.text.toString().toIntOrNull() ?: defX, profileW)
-                val y1 = clampCoordPx(mY1.text.toString().toIntOrNull() ?: defY, profileH)
-                val x2 = clampCoordPx(mX2.text.toString().toIntOrNull() ?: offsetCoordPx(defX, 160, profileW), profileW)
-                val y2 = clampCoordPx(mY2.text.toString().toIntOrNull() ?: defY, profileH)
-                appendCommandLine(String.format(Locale.US, "multiclick %d %d %d %d", x1, y1, x2, y2))
-            }
-        )
-
         val sX1 = makeNumericInput(context, defX, "X1", 44f)
         val sY1 = makeNumericInput(context, defY, "Y1", 44f)
         val sX2 = makeNumericInput(context, offsetCoordPx(defX, 200, profileW), "X2", 44f)
         val sY2 = makeNumericInput(context, offsetCoordPx(defY, -120, profileH), "Y2", 44f)
         val sMs = makeNumericInput(context, 400, "ms", 48f)
-        col.addView(
-            buildSlideCommandRow(context, sX1, sY1, sX2, sY2, sMs) {
-                val x1 = clampCoordPx(sX1.text.toString().toIntOrNull() ?: defX, profileW)
-                val y1 = clampCoordPx(sY1.text.toString().toIntOrNull() ?: defY, profileH)
-                val x2 = clampCoordPx(sX2.text.toString().toIntOrNull() ?: offsetCoordPx(defX, 200, profileW), profileW)
-                val y2 = clampCoordPx(sY2.text.toString().toIntOrNull() ?: offsetCoordPx(defY, -120, profileH), profileH)
-                val ms = sMs.text.toString().toLongOrNull()?.coerceIn(20L, 5000L) ?: 400L
-                appendCommandLine(String.format(Locale.US, "slide %d %d %d %d %d", x1, y1, x2, y2, ms))
-            }
-        )
-
         val delayMs = makeNumericInput(context, 100, "ms", 62f)
-        col.addView(
-            buildCommandRow(context, "delay", listOf(delayMs)) {
-                val ms = delayMs.text.toString().toLongOrNull()?.coerceIn(10L, 15000L) ?: 100L
-                appendCommandLine(String.format(Locale.US, "delay %d", ms))
-            }
-        )
-
         val loopCount = makeNumericInput(context, -1, "N", 46f, allowSigned = true)
-        val loopRow = buildCommandRow(context, "loop", listOf(loopCount)) {
+
+        col.addView(buildCommandRow(context, "click", listOf(listOf(clickX, clickY))) {
+            appendCommandLine(String.format(Locale.US, "click %d %d", parseCoordField(clickX, defX, profileW), parseCoordField(clickY, defY, profileH)))
+        })
+        col.addView(buildCommandRow(context, "multiclick", listOf(listOf(mX1, mY1, mX2, mY2))) {
+            val x1 = parseCoordField(mX1, defX, profileW)
+            val y1 = parseCoordField(mY1, defY, profileH)
+            val x2 = parseCoordField(mX2, offsetCoordPx(defX, 160, profileW), profileW)
+            val y2 = parseCoordField(mY2, defY, profileH)
+            appendCommandLine(String.format(Locale.US, "multiclick %d %d %d %d", x1, y1, x2, y2))
+        })
+        col.addView(buildCommandRow(context, "slide", listOf(listOf(sX1, sY1), listOf(sX2, sY2, sMs))) {
+            val x1 = parseCoordField(sX1, defX, profileW)
+            val y1 = parseCoordField(sY1, defY, profileH)
+            val x2 = parseCoordField(sX2, offsetCoordPx(defX, 200, profileW), profileW)
+            val y2 = parseCoordField(sY2, offsetCoordPx(defY, -120, profileH), profileH)
+            val ms = sMs.text.toString().toLongOrNull()?.coerceIn(20L, 5000L) ?: 400L
+            appendCommandLine(String.format(Locale.US, "slide %d %d %d %d %d", x1, y1, x2, y2, ms))
+        })
+        col.addView(buildCommandRow(context, "delay", listOf(listOf(delayMs))) {
+            val ms = delayMs.text.toString().toLongOrNull()?.coerceIn(10L, 15000L) ?: 100L
+            appendCommandLine(String.format(Locale.US, "delay %d", ms))
+        })
+        col.addView(buildCommandRow(context, "loop", listOf(listOf(loopCount))) {
             val n = sanitizeLoopCount(loopCount.text?.toString())
             loopCount.setTextIfChanged(n.toString())
             appendCommandLine(String.format(Locale.US, "loop %d\nclick %d %d\ndelay 80\nendloop", n, defX, defY))
-        }
-        col.addView(loopRow)
-
-        col.addView(
-            buildCommandRow(context, "release", emptyList()) {
-                appendCommandLine("release")
-            }
-        )
+        })
+        col.addView(buildCommandRow(context, "release", emptyList()) { appendCommandLine("release") })
 
         val updatePickFields: (Int, Int) -> Unit = { nextX, nextY ->
-            val cx = clampCoordPx(nextX, profileW)
-            val cy = clampCoordPx(nextY, profileH)
-            defX = cx
-            defY = cy
-            val cxStr = cx.toString()
-            val cyStr = cy.toString()
-            val mX2Str = offsetCoordPx(cx, 160, profileW).toString()
-            val sX2Str = offsetCoordPx(cx, 200, profileW).toString()
-            val sY2Str = offsetCoordPx(cy, -120, profileH).toString()
+            defX = clampCoordPx(nextX, profileW)
+            defY = clampCoordPx(nextY, profileH)
+            val cxStr = defX.toString()
+            val cyStr = defY.toString()
             clickX.setTextIfChanged(cxStr)
             clickY.setTextIfChanged(cyStr)
             mX1.setTextIfChanged(cxStr)
             mY1.setTextIfChanged(cyStr)
-            mX2.setTextIfChanged(mX2Str)
+            mX2.setTextIfChanged(offsetCoordPx(defX, 160, profileW).toString())
             mY2.setTextIfChanged(cyStr)
             sX1.setTextIfChanged(cxStr)
             sY1.setTextIfChanged(cyStr)
-            sX2.setTextIfChanged(sX2Str)
-            sY2.setTextIfChanged(sY2Str)
+            sX2.setTextIfChanged(offsetCoordPx(defX, 200, profileW).toString())
+            sY2.setTextIfChanged(offsetCoordPx(defY, -120, profileH).toString())
         }
-
         return col to updatePickFields
     }
 
     private fun buildCommandRow(
         context: Context,
         cmdName: String,
-        inputs: List<EditText>,
+        inputRows: List<List<EditText>>,
         onAppend: () -> Unit
     ): LinearLayout {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val row = linear(context, gravity = Gravity.CENTER_VERTICAL).apply {
             setPadding(0, dp(context, 4f), 0, dp(context, 4f))
         }
-        val nameLbl = TextView(context).apply {
-            text = cmdName
-            setTextColor(Color.parseColor("#FFD8E6DF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.MONOSPACE
+        val nameLbl = makeText(context, cmdName, 0xFFD8E6DF.toInt(), 11f, mono = true).apply {
             layoutParams = LinearLayout.LayoutParams(dp(context, 74f), LinearLayout.LayoutParams.WRAP_CONTENT)
         }
         row.addView(nameLbl)
 
-        val fieldWrap = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        fun buildFieldRow(fields: List<EditText>, topPadDp: Float = 0f): LinearLayout =
+            linear(context, gravity = Gravity.CENTER_VERTICAL).apply {
+                if (topPadDp > 0f) setPadding(0, dp(context, topPadDp), 0, 0)
+                fields.forEachIndexed { i, field ->
+                    val fieldLp = field.layoutParams as LinearLayout.LayoutParams
+                    if (i > 0) fieldLp.leftMargin = dp(context, 4f)
+                    addView(field, fieldLp)
+                }
+            }
+
+        val contentWrap = if (inputRows.size <= 1) {
+            buildFieldRow(inputRows.firstOrNull().orEmpty())
+        } else {
+            linear(context, vertical = true).apply {
+                inputRows.forEachIndexed { rIdx, fields ->
+                    addView(buildFieldRow(fields, if (rIdx > 0) 3f else 0f))
+                }
+            }
         }
-        for ((i, field) in inputs.withIndex()) {
-            val lp = field.layoutParams as LinearLayout.LayoutParams
-            if (i > 0) lp.leftMargin = dp(context, 4f)
-            fieldWrap.addView(field, lp)
-        }
-        row.addView(fieldWrap, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        row.addView(
-            makePillButton(
-                context = context,
-                text = "+",
-                fillColor = Color.parseColor("#FF1E3327"),
-                textColor = Color.parseColor("#FF98F5C8"),
-                horizontalPadDp = 9f,
-                verticalPadDp = 4f,
-                onClick = onAppend
-            )
-        )
-        return row
-    }
-
-    private fun buildSlideCommandRow(
-        context: Context,
-        x1: EditText,
-        y1: EditText,
-        x2: EditText,
-        y2: EditText,
-        ms: EditText,
-        onAppend: () -> Unit
-    ): LinearLayout {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(context, 4f), 0, dp(context, 4f))
-        }
-        val nameLbl = TextView(context).apply {
-            text = "slide"
-            setTextColor(Color.parseColor("#FFD8E6DF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            typeface = Typeface.MONOSPACE
-            layoutParams = LinearLayout.LayoutParams(dp(context, 74f), LinearLayout.LayoutParams.WRAP_CONTENT)
-        }
-        row.addView(nameLbl)
-
-        val stacked = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        val r1 = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        r1.addView(x1)
-        r1.addView(y1, (y1.layoutParams as LinearLayout.LayoutParams).apply { leftMargin = dp(context, 4f) })
-
-        val r2 = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(context, 3f), 0, 0)
-        }
-        r2.addView(x2)
-        r2.addView(y2, (y2.layoutParams as LinearLayout.LayoutParams).apply { leftMargin = dp(context, 4f) })
-        r2.addView(ms, (ms.layoutParams as LinearLayout.LayoutParams).apply { leftMargin = dp(context, 4f) })
-
-        stacked.addView(r1)
-        stacked.addView(r2)
-        row.addView(stacked, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-
-        row.addView(
-            makePillButton(
-                context = context,
-                text = "+",
-                fillColor = Color.parseColor("#FF1E3327"),
-                textColor = Color.parseColor("#FF98F5C8"),
-                horizontalPadDp = 9f,
-                verticalPadDp = 4f,
-                onClick = onAppend
-            )
-        )
+        row.addView(contentWrap, lp(context, 0, weight = 1f))
+        row.addView(makePillButton(context, "+", COL_BTN_ACCENT, COL_MINT, horizontalPadDp = 9f, verticalPadDp = 4f, onClick = onAppend))
         return row
     }
 }

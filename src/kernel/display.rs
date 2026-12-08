@@ -1,9 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 
 use crate::error::{GameSpaceError, Result};
-use crate::kernel::io::{ensure_secure_dir, write_atomic_secure};
+use crate::kernel::io::{cached_first_node, ensure_secure_dir, read_u64_node, write_atomic_secure};
 use crate::kernel::snapshot::DEFAULT_AGATE_DIR;
 
 pub const MIN_RR_BASELINE_NAME: &str = "display_min_rr.baseline";
@@ -17,6 +18,48 @@ pub const ALL_BASELINE_NAMES: [&str; 4] = [
     PEAK_RR_BASELINE_NAME,
     USER_RR_BASELINE_NAME,
     EXTREME_RR_BASELINE_NAME,
+];
+
+const DYNAMIC_FPS_CANDIDATES: &[&str] = &[
+    "/sys/devices/virtual/mi_display/disp_feature/disp-DSI-0/dynamic_fps",
+    "/sys/class/mi_display/disp_feature/disp-DSI-0/dynamic_fps",
+    "/sys/devices/virtual/mi_display/disp_feature/dynamic_fps",
+    "/sys/class/mi_display/disp_feature/dynamic_fps",
+];
+static PROBED_DYNAMIC_FPS: OnceLock<Option<&'static str>> = OnceLock::new();
+
+struct SettingSpec {
+    file_name: &'static str,
+    key: &'static str,
+    allowed: Option<&'static [&'static str]>,
+    require_int: bool,
+}
+
+const RESTORE_SPECS: [SettingSpec; 4] = [
+    SettingSpec {
+        file_name: MIN_RR_BASELINE_NAME,
+        key: "min_refresh_rate",
+        allowed: None,
+        require_int: false,
+    },
+    SettingSpec {
+        file_name: PEAK_RR_BASELINE_NAME,
+        key: "peak_refresh_rate",
+        allowed: None,
+        require_int: false,
+    },
+    SettingSpec {
+        file_name: USER_RR_BASELINE_NAME,
+        key: "user_refresh_rate",
+        allowed: None,
+        require_int: true,
+    },
+    SettingSpec {
+        file_name: EXTREME_RR_BASELINE_NAME,
+        key: "extreme_refresh_rate",
+        allowed: Some(&["0", "1"]),
+        require_int: false,
+    },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,6 +133,11 @@ impl DisplayController {
             .any(|name| Self::baseline_path(state_dir, name).exists())
     }
 
+    pub fn read_current_fps() -> Option<u64> {
+        let node = cached_first_node(&PROBED_DYNAMIC_FPS, DYNAMIC_FPS_CANDIDATES)?;
+        read_u64_node(node)
+    }
+
     fn read_system_setting(key: &str) -> Result<Option<String>> {
         let out = Command::new("/system/bin/settings")
             .args(["get", "system", key])
@@ -106,44 +154,29 @@ impl DisplayController {
             )));
         }
         let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if val.is_empty() || val == "null" {
-            Ok(None)
-        } else {
-            Ok(Some(val))
-        }
+        Ok((!val.is_empty() && val != "null").then_some(val))
     }
 
-    /// Captures a baseline value if not already stored.
-    /// Returns `Ok(true)` if a new baseline file was created, `Ok(false)` if one already existed.
-    fn capture_baseline_once(
-        state_dir: &Path,
-        file_name: &str,
-        setting_key: &str,
-        allowed: Option<&[&str]>,
-        require_int: bool,
-    ) -> Result<bool> {
-        let path = Self::baseline_path(state_dir, file_name);
+    fn capture_baseline_once(state_dir: &Path, spec: &SettingSpec) -> Result<bool> {
+        let path = Self::baseline_path(state_dir, spec.file_name);
         if path.exists() {
             return Ok(false);
         }
-        match Self::read_system_setting(setting_key)? {
-            Some(val) => {
-                if !is_valid_refresh_setting_value(&val, allowed, require_int) {
+        let val = match Self::read_system_setting(spec.key)? {
+            Some(v) => {
+                if !is_valid_refresh_setting_value(&v, spec.allowed, spec.require_int) {
                     return Err(GameSpaceError::Parse(format!(
                         "Unexpected display setting {}='{}'; refusing to overwrite without valid baseline",
-                        setting_key, val
+                        spec.key, v
                     )));
                 }
-                ensure_secure_dir(state_dir)?;
-                write_atomic_secure(&path, &val, 0o600)?;
-                Ok(true)
+                v
             }
-            None => {
-                ensure_secure_dir(state_dir)?;
-                write_atomic_secure(&path, UNSET_SENTINEL, 0o600)?;
-                Ok(true)
-            }
-        }
+            None => UNSET_SENTINEL.to_string(),
+        };
+        ensure_secure_dir(state_dir)?;
+        write_atomic_secure(&path, &val, 0o600)?;
+        Ok(true)
     }
 
     fn run_settings(args: &[&str]) -> Result<()> {
@@ -177,95 +210,64 @@ impl DisplayController {
             )));
         }
 
+        let min_spec = &RESTORE_SPECS[0];
+        let peak_spec = &RESTORE_SPECS[1];
+        let user_spec = &RESTORE_SPECS[2];
+        let extreme_spec = &RESTORE_SPECS[3];
+
         // Capture mandatory baselines before writing any key; abort on read failure so
         // we never overwrite a refresh rate we cannot later restore.
-        let min_created = Self::capture_baseline_once(
-            state_dir,
-            MIN_RR_BASELINE_NAME,
-            "min_refresh_rate",
-            None,
-            false,
-        )?;
-        let peak_created = match Self::capture_baseline_once(
-            state_dir,
-            PEAK_RR_BASELINE_NAME,
-            "peak_refresh_rate",
-            None,
-            false,
-        ) {
+        let min_created = Self::capture_baseline_once(state_dir, min_spec)?;
+        let peak_created = match Self::capture_baseline_once(state_dir, peak_spec) {
             Ok(created) => created,
             Err(e) => {
                 if min_created {
-                    let _ = fs::remove_file(Self::baseline_path(state_dir, MIN_RR_BASELINE_NAME));
+                    let _ = fs::remove_file(Self::baseline_path(state_dir, min_spec.file_name));
                 }
                 return Err(e);
             }
         };
 
         let rate_str = format!("{}.0", hz);
-        if let Err(e) = Self::run_settings(&["put", "system", "min_refresh_rate", &rate_str]) {
+        if let Err(e) = Self::run_settings(&["put", "system", min_spec.key, &rate_str]) {
             if min_created {
-                let _ = fs::remove_file(Self::baseline_path(state_dir, MIN_RR_BASELINE_NAME));
+                let _ = fs::remove_file(Self::baseline_path(state_dir, min_spec.file_name));
             }
             if peak_created {
-                let _ = fs::remove_file(Self::baseline_path(state_dir, PEAK_RR_BASELINE_NAME));
+                let _ = fs::remove_file(Self::baseline_path(state_dir, peak_spec.file_name));
             }
             return Err(e);
         }
 
-        if let Err(e) = Self::run_settings(&["put", "system", "peak_refresh_rate", &rate_str]) {
-            let _ = Self::restore_setting_from_baseline(
-                state_dir,
-                MIN_RR_BASELINE_NAME,
-                "min_refresh_rate",
-                None,
-                false,
-            );
+        if let Err(e) = Self::run_settings(&["put", "system", peak_spec.key, &rate_str]) {
+            let _ = Self::restore_setting_from_baseline(state_dir, min_spec);
             if peak_created {
-                let _ = fs::remove_file(Self::baseline_path(state_dir, PEAK_RR_BASELINE_NAME));
+                let _ = fs::remove_file(Self::baseline_path(state_dir, peak_spec.file_name));
             }
             return Err(e);
         }
 
-        match Self::capture_baseline_once(
-            state_dir,
-            USER_RR_BASELINE_NAME,
-            "user_refresh_rate",
-            None,
-            true,
-        ) {
+        match Self::capture_baseline_once(state_dir, user_spec) {
             Ok(user_created) => {
-                if Self::run_settings(&["put", "system", "user_refresh_rate", &hz.to_string()])
-                    .is_err()
+                if Self::run_settings(&["put", "system", user_spec.key, &hz.to_string()]).is_err()
                     && user_created
                 {
-                    let _ = fs::remove_file(Self::baseline_path(state_dir, USER_RR_BASELINE_NAME));
+                    let _ = fs::remove_file(Self::baseline_path(state_dir, user_spec.file_name));
                 }
             }
             Err(e) => log::debug!("Skipping optional user_refresh_rate baseline: {}", e),
         }
 
-        match Self::capture_baseline_once(
-            state_dir,
-            EXTREME_RR_BASELINE_NAME,
-            "extreme_refresh_rate",
-            Some(&["0", "1"]),
-            false,
-        ) {
+        match Self::capture_baseline_once(state_dir, extreme_spec) {
             Ok(extreme_created) => {
-                let extreme_path = Self::baseline_path(state_dir, EXTREME_RR_BASELINE_NAME);
+                let extreme_path = Self::baseline_path(state_dir, extreme_spec.file_name);
                 let mut wrote_extreme = false;
                 if let Ok(saved) = fs::read_to_string(&extreme_path) {
                     let trimmed = saved.trim();
                     if trimmed == "0" || trimmed == "1" {
-                        let extreme_flag = if hz >= 120 { "1" } else { "0" };
-                        wrote_extreme = Self::run_settings(&[
-                            "put",
-                            "system",
-                            "extreme_refresh_rate",
-                            extreme_flag,
-                        ])
-                        .is_ok();
+                        let flag = if hz >= 120 { "1" } else { "0" };
+                        wrote_extreme =
+                            Self::run_settings(&["put", "system", extreme_spec.key, flag]).is_ok();
                     }
                 }
                 if !wrote_extreme && extreme_created {
@@ -279,23 +281,16 @@ impl DisplayController {
         Ok(())
     }
 
-    fn restore_setting_from_baseline(
-        state_dir: &Path,
-        file_name: &str,
-        setting_key: &str,
-        allowed: Option<&[&str]>,
-        require_int: bool,
-    ) -> Result<()> {
-        let path = Self::baseline_path(state_dir, file_name);
+    fn restore_setting_from_baseline(state_dir: &Path, spec: &SettingSpec) -> Result<()> {
+        let path = Self::baseline_path(state_dir, spec.file_name);
         let saved = fs::read_to_string(&path).ok();
-        let action = parse_baseline_action(saved.as_deref(), allowed, require_int);
-        match action {
+        match parse_baseline_action(saved.as_deref(), spec.allowed, spec.require_int) {
             BaselineRestoreAction::RestoreValue(val) => {
-                Self::run_settings(&["put", "system", setting_key, &val])?;
+                Self::run_settings(&["put", "system", spec.key, &val])?;
                 let _ = fs::remove_file(&path);
             }
             BaselineRestoreAction::DeleteKey => {
-                Self::run_settings(&["delete", "system", setting_key])?;
+                Self::run_settings(&["delete", "system", spec.key])?;
                 let _ = fs::remove_file(&path);
             }
             BaselineRestoreAction::NoOp => {
@@ -312,40 +307,9 @@ impl DisplayController {
     }
 
     pub fn restore_default_refresh_rate_in(state_dir: &Path) -> Result<()> {
-        let results = [
-            Self::restore_setting_from_baseline(
-                state_dir,
-                MIN_RR_BASELINE_NAME,
-                "min_refresh_rate",
-                None,
-                false,
-            ),
-            Self::restore_setting_from_baseline(
-                state_dir,
-                PEAK_RR_BASELINE_NAME,
-                "peak_refresh_rate",
-                None,
-                false,
-            ),
-            Self::restore_setting_from_baseline(
-                state_dir,
-                USER_RR_BASELINE_NAME,
-                "user_refresh_rate",
-                None,
-                true,
-            ),
-            Self::restore_setting_from_baseline(
-                state_dir,
-                EXTREME_RR_BASELINE_NAME,
-                "extreme_refresh_rate",
-                Some(&["0", "1"]),
-                false,
-            ),
-        ];
-
         let mut first_err = None;
-        for res in results {
-            if let Err(e) = res {
+        for spec in &RESTORE_SPECS {
+            if let Err(e) = Self::restore_setting_from_baseline(state_dir, spec) {
                 log::warn!("Display refresh restore warning: {}", e);
                 if first_err.is_none() {
                     first_err = Some(e);

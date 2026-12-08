@@ -9,6 +9,7 @@ import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
+import com.agate.gamebooster.service.LiveLogger
 import com.agate.gamebooster.ui.components.clearAppIconBitmapCache
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -22,6 +23,7 @@ class GameBoosterApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        LiveLogger.init(this)
         Log.i(TAG, "Initializing Agate Game Booster")
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
         KernelTuner.setAppContext(this)
@@ -47,6 +49,7 @@ class GameBoosterApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        LiveLogger.w(TAG, "onTrimMemory level=$level")
         if (level >= TRIM_MEMORY_UI_HIDDEN) {
             clearAppIconBitmapCache()
         }
@@ -54,6 +57,7 @@ class GameBoosterApp : Application() {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        LiveLogger.w(TAG, "onLowMemory")
         clearAppIconBitmapCache()
     }
 

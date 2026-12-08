@@ -13,6 +13,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 
 object JsonProfileManager {
@@ -41,20 +42,14 @@ object JsonProfileManager {
 
     private fun generateShortId(): String = UUID.randomUUID().toString().take(8)
 
-    private fun sanitizeFinite(value: Float, fallback: Float, min: Float, max: Float): Float {
-        return if (value.isFinite()) value.coerceIn(min, max) else fallback
-    }
+    private fun clampDim(px: Int): Int = px.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX)
 
-    private fun optFiniteFloat(
-        obj: JSONObject,
-        key: String,
-        fallback: Float,
-        min: Float,
-        max: Float
-    ): Float {
+    private fun sanitizeFinite(value: Float, fallback: Float, min: Float = 0f, max: Float = 1f): Float =
+        if (value.isFinite()) value.coerceIn(min, max) else fallback
+
+    private fun optFiniteFloat(obj: JSONObject, key: String, fallback: Float, min: Float = 0f, max: Float = 1f): Float {
         if (!obj.has(key) || obj.isNull(key)) return fallback
-        val raw = obj.optDouble(key, fallback.toDouble()).toFloat()
-        return sanitizeFinite(raw, fallback, min, max)
+        return sanitizeFinite(obj.optDouble(key, fallback.toDouble()).toFloat(), fallback, min, max)
     }
 
     private fun optStringOrFallback(obj: JSONObject, key: String, fallback: String): String {
@@ -63,35 +58,19 @@ object JsonProfileManager {
         return if (value === JSONObject.NULL) fallback else value.toString()
     }
 
-    private fun optBoundedInt(obj: JSONObject, key: String, fallback: Int, min: Int, max: Int): Int {
-        if (!obj.has(key) || obj.isNull(key)) return fallback
-        return obj.optInt(key, fallback).coerceIn(min, max)
-    }
+    private fun optBoundedInt(obj: JSONObject, key: String, fallback: Int, min: Int, max: Int): Int =
+        if (!obj.has(key) || obj.isNull(key)) fallback else obj.optInt(key, fallback).coerceIn(min, max)
 
-    private fun optBoundedLong(obj: JSONObject, key: String, fallback: Long, min: Long, max: Long): Long {
-        if (!obj.has(key) || obj.isNull(key)) return fallback
-        return obj.optLong(key, fallback).coerceIn(min, max)
-    }
-
-    private fun shortSha256Hex(input: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
-        val sb = StringBuilder(12)
-        for (i in 0 until 6) {
-            val b = digest[i].toInt() and 0xFF
-            sb.append("0123456789abcdef"[b ushr 4])
-            sb.append("0123456789abcdef"[b and 0x0F])
-        }
-        return sb.toString()
-    }
+    private fun optBoundedLong(obj: JSONObject, key: String, fallback: Long, min: Long, max: Long): Long =
+        if (!obj.has(key) || obj.isNull(key)) fallback else obj.optLong(key, fallback).coerceIn(min, max)
 
     private fun uniqueId(candidate: String, seen: MutableSet<String>, fallback: String): String {
         val base = candidate.trim().take(MAX_ID_LENGTH).ifBlank { fallback.take(MAX_ID_LENGTH) }
         if (seen.add(base)) return base
         var suffix = 2
         while (true) {
-            val suffixStr = "_$suffix"
-            val trimmedBase = base.take((MAX_ID_LENGTH - suffixStr.length).coerceAtLeast(1))
-            val next = "$trimmedBase$suffixStr"
+            val tag = "_$suffix"
+            val next = "${base.take((MAX_ID_LENGTH - tag.length).coerceAtLeast(1))}$tag"
             if (seen.add(next)) return next
             suffix++
         }
@@ -113,17 +92,19 @@ object JsonProfileManager {
     private fun mappingsDir(context: Context): File =
         File(context.applicationContext.filesDir, MAPPINGS_DIR)
 
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
     internal fun sanitizePackageFilename(packageName: String): String {
         var safePkg = packageName.replace(UNSAFE_FILENAME_REGEX, "_")
-        while (safePkg.contains("..")) {
-            safePkg = safePkg.replace("..", "_")
-        }
+        while (safePkg.contains("..")) safePkg = safePkg.replace("..", "_")
         safePkg = safePkg.trimStart('.')
-        if (safePkg.isBlank()) {
-            return "global"
-        }
+        if (safePkg.isBlank()) return "global"
         if (safePkg.length > MAX_FILENAME_STEM_LENGTH) {
-            val hash = shortSha256Hex(packageName)
+            val hash = MessageDigest.getInstance("SHA-256")
+                .digest(packageName.toByteArray(Charsets.UTF_8))
+                .take(6)
+                .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and 0xFF) }
             val prefixLen = (MAX_FILENAME_STEM_LENGTH - hash.length - 1).coerceAtLeast(1)
             safePkg = "${safePkg.take(prefixLen)}_$hash"
         }
@@ -131,14 +112,9 @@ object JsonProfileManager {
     }
 
     internal fun profileFileInDir(dir: File, packageName: String, createDir: Boolean = false): File {
-        if (createDir && !dir.exists()) {
-            dir.mkdirs()
-        }
-        val safePkg = sanitizePackageFilename(packageName)
-        val candidate = File(dir, "$safePkg.json")
-        val canonicalDir = dir.canonicalFile
-        val canonicalCandidate = candidate.canonicalFile
-        if (canonicalCandidate.parentFile != canonicalDir) {
+        if (createDir && !dir.exists()) dir.mkdirs()
+        val candidate = File(dir, "${sanitizePackageFilename(packageName)}.json")
+        if (candidate.canonicalFile.parentFile != dir.canonicalFile) {
             throw SecurityException("Resolved profile path escaped mappings directory")
         }
         return candidate
@@ -148,21 +124,33 @@ object JsonProfileManager {
         if (file.length() > maxBytes.toLong()) {
             throw IOException("Profile file exceeds maximum size of $maxBytes bytes")
         }
-        val buffer = ByteArray(8192)
+        val buf = ByteArray(8192)
         val out = ByteArrayOutputStream()
         FileInputStream(file).use { fis ->
             var total = 0
             while (true) {
-                val read = fis.read(buffer)
-                if (read <= 0) break
-                total += read
-                if (total > maxBytes) {
-                    throw IOException("Profile file exceeds maximum size of $maxBytes bytes")
-                }
-                out.write(buffer, 0, read)
+                val n = fis.read(buf)
+                if (n <= 0) break
+                total += n
+                if (total > maxBytes) throw IOException("Profile file exceeds maximum size of $maxBytes bytes")
+                out.write(buf, 0, n)
             }
         }
         return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun moveFile(src: File, dst: File, replaceExisting: Boolean): Boolean {
+        val opts = if (replaceExisting) {
+            arrayOf(StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } else {
+            arrayOf(StandardCopyOption.ATOMIC_MOVE)
+        }
+        return try {
+            Files.move(src.toPath(), dst.toPath(), *opts)
+            true
+        } catch (_: AtomicMoveNotSupportedException) {
+            src.renameTo(dst)
+        }
     }
 
     private fun backupCorruptFile(file: File): File? {
@@ -176,15 +164,7 @@ object JsonProfileManager {
             attempt++
         }
         return try {
-            try {
-                Files.move(
-                    file.toPath(),
-                    backup.toPath(),
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-            } catch (_: AtomicMoveNotSupportedException) {
-                if (!file.renameTo(backup)) return null
-            }
+            if (!moveFile(file, backup, replaceExisting = false)) return null
             Log.w(TAG, "Backed up corrupt profile file to ${backup.name}")
             backup
         } catch (e: Exception) {
@@ -203,33 +183,23 @@ object JsonProfileManager {
         }
     }
 
-    fun hasSavedStore(context: Context, packageName: String): Boolean {
-        return hasSavedStoreInDir(mappingsDir(context), packageName)
-    }
+    fun hasSavedStore(context: Context, packageName: String): Boolean =
+        hasSavedStoreInDir(mappingsDir(context), packageName)
 
-    fun isMappingEnabledForGame(context: Context, packageName: String): Boolean {
-        if (packageName.isBlank()) return false
-        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        return prefs.getBoolean(KEY_MAPPING_ENABLED_PREFIX + packageName, false)
-    }
+    fun isMappingEnabledForGame(context: Context, packageName: String): Boolean =
+        packageName.isNotBlank() && prefs(context).getBoolean(KEY_MAPPING_ENABLED_PREFIX + packageName, false)
 
     fun setMappingEnabledForGame(context: Context, packageName: String, enabled: Boolean) {
         if (packageName.isBlank()) return
-        val prefs = context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putBoolean(KEY_MAPPING_ENABLED_PREFIX + packageName, enabled).apply()
+        prefs(context).edit().putBoolean(KEY_MAPPING_ENABLED_PREFIX + packageName, enabled).apply()
     }
 
-    fun loadStore(context: Context, packageName: String): GameMappingStore {
-        return loadStoreFromDir(mappingsDir(context), packageName)
-    }
+    fun loadStore(context: Context, packageName: String): GameMappingStore =
+        loadStoreFromDir(mappingsDir(context), packageName)
 
     internal fun loadStoreFromDir(dir: File, packageName: String): GameMappingStore {
-        if (packageName.isBlank()) {
-            return createDefaultStore("global")
-        }
-        synchronized(storeLock) {
-            return loadStoreLocked(dir, packageName)
-        }
+        if (packageName.isBlank()) return createDefaultStore("global")
+        return synchronized(storeLock) { loadStoreLocked(dir, packageName) }
     }
 
     private fun loadStoreLocked(dir: File, packageName: String): GameMappingStore {
@@ -241,8 +211,7 @@ object JsonProfileManager {
         }
         if (file.exists()) {
             try {
-                val jsonText = readBoundedUtf8(file, MAX_STORE_BYTES)
-                return deserializeStore(jsonText, packageName)
+                return deserializeStore(readBoundedUtf8(file, MAX_STORE_BYTES), packageName)
             } catch (e: Exception) {
                 Log.e(TAG, "Failed parsing store JSON for $packageName: ${e.message}")
                 backupCorruptFile(file)
@@ -251,15 +220,12 @@ object JsonProfileManager {
         return createDefaultStore(packageName)
     }
 
-    fun saveStore(context: Context, store: GameMappingStore): Boolean {
-        return saveStoreToDir(mappingsDir(context), store)
-    }
+    fun saveStore(context: Context, store: GameMappingStore): Boolean =
+        saveStoreToDir(mappingsDir(context), store)
 
     internal fun saveStoreToDir(dir: File, store: GameMappingStore): Boolean {
         if (store.packageName.isBlank()) return false
-        synchronized(storeLock) {
-            return saveStoreLocked(dir, store)
-        }
+        return synchronized(storeLock) { saveStoreLocked(dir, store) }
     }
 
     private fun saveStoreLocked(dir: File, store: GameMappingStore): Boolean {
@@ -283,26 +249,29 @@ object JsonProfileManager {
                 fos.flush()
                 fos.fd.sync()
             }
-            val moved = try {
-                Files.move(
-                    tmp.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE
-                )
-                true
-            } catch (_: AtomicMoveNotSupportedException) {
-                tmp.renameTo(target)
+            moveFile(tmp, target, replaceExisting = true).also { moved ->
+                if (!moved) {
+                    tmp.delete()
+                    Log.e(TAG, "Atomic rename failed saving store JSON for ${store.packageName}")
+                }
             }
-            if (!moved) {
-                tmp.delete()
-                Log.e(TAG, "Atomic rename failed saving store JSON for ${store.packageName}")
-            }
-            moved
         } catch (e: Exception) {
             tmp.delete()
             Log.e(TAG, "Failed saving store JSON for ${store.packageName}: ${e.message}")
             false
+        }
+    }
+
+    private inline fun mutateStoreInDir(
+        dir: File,
+        packageName: String,
+        transform: (GameMappingStore) -> GameMappingStore?
+    ): GameMappingStore {
+        if (packageName.isBlank()) return createDefaultStore("global")
+        synchronized(storeLock) {
+            val current = loadStoreLocked(dir, packageName)
+            val updated = transform(current) ?: return current
+            return if (saveStoreLocked(dir, updated)) updated else current
         }
     }
 
@@ -314,13 +283,9 @@ object JsonProfileManager {
         baseH: Int,
         activateProfile: Boolean = false
     ): GameMappingStore {
-        val safeW = baseW.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX)
-        val safeH = baseH.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX)
-        val boundedNodes = if (nodes.size > MAX_NODES_PER_PROFILE) {
-            nodes.take(MAX_NODES_PER_PROFILE)
-        } else {
-            nodes
-        }
+        val safeW = clampDim(baseW)
+        val safeH = clampDim(baseH)
+        val boundedNodes = nodes.take(MAX_NODES_PER_PROFILE)
 
         if (current.profiles.isEmpty()) {
             val createdId = profileId.trim().take(MAX_ID_LENGTH).ifBlank { generateShortId() }
@@ -343,11 +308,8 @@ object JsonProfileManager {
             else -> current.profiles.first().id
         }
         val updatedProfiles = current.profiles.map { prof ->
-            if (prof.id == targetId) {
-                prof.copy(nodes = boundedNodes, baseWidthPx = safeW, baseHeightPx = safeH)
-            } else {
-                prof
-            }
+            if (prof.id == targetId) prof.copy(nodes = boundedNodes, baseWidthPx = safeW, baseHeightPx = safeH)
+            else prof
         }
         val nextActive = if (activateProfile || !hasCurrentActive) targetId else current.activeProfileId
         return current.copy(activeProfileId = nextActive, profiles = updatedProfiles)
@@ -360,16 +322,9 @@ object JsonProfileManager {
         nodes: List<MappingNodeConfig>,
         baseWidthPx: Int,
         baseHeightPx: Int
-    ): Boolean {
-        return saveNodesToProfileStatusInDir(
-            dir = mappingsDir(context),
-            packageName = packageName,
-            profileId = profileId,
-            nodes = nodes,
-            baseWidthPx = baseWidthPx,
-            baseHeightPx = baseHeightPx
-        )
-    }
+    ): Boolean = saveNodesToProfileStatusInDir(
+        mappingsDir(context), packageName, profileId, nodes, baseWidthPx, baseHeightPx
+    )
 
     internal fun saveNodesToProfileStatusInDir(
         dir: File,
@@ -380,17 +335,10 @@ object JsonProfileManager {
         baseHeightPx: Int
     ): Boolean {
         if (packageName.isBlank()) return false
-        synchronized(storeLock) {
+        return synchronized(storeLock) {
             val current = loadStoreLocked(dir, packageName)
-            val updated = updateProfileNodesInStore(
-                current = current,
-                profileId = profileId,
-                nodes = nodes,
-                baseW = baseWidthPx,
-                baseH = baseHeightPx,
-                activateProfile = false
-            )
-            return saveStoreLocked(dir, updated)
+            val updated = updateProfileNodesInStore(current, profileId, nodes, baseWidthPx, baseHeightPx, activateProfile = false)
+            saveStoreLocked(dir, updated)
         }
     }
 
@@ -402,17 +350,9 @@ object JsonProfileManager {
         baseW: Int,
         baseH: Int,
         activateProfile: Boolean
-    ): GameMappingStore {
-        return saveNodesToProfileInDir(
-            dir = mappingsDir(context),
-            packageName = packageName,
-            profileId = profileId,
-            nodes = nodes,
-            baseW = baseW,
-            baseH = baseH,
-            activateProfile = activateProfile
-        )
-    }
+    ): GameMappingStore = saveNodesToProfileInDir(
+        mappingsDir(context), packageName, profileId, nodes, baseW, baseH, activateProfile
+    )
 
     internal fun saveNodesToProfileInDir(
         dir: File,
@@ -422,20 +362,8 @@ object JsonProfileManager {
         baseW: Int,
         baseH: Int,
         activateProfile: Boolean
-    ): GameMappingStore {
-        if (packageName.isBlank()) return createDefaultStore("global")
-        synchronized(storeLock) {
-            val current = loadStoreLocked(dir, packageName)
-            val updated = updateProfileNodesInStore(
-                current = current,
-                profileId = profileId,
-                nodes = nodes,
-                baseW = baseW,
-                baseH = baseH,
-                activateProfile = activateProfile
-            )
-            return if (saveStoreLocked(dir, updated)) updated else current
-        }
+    ): GameMappingStore = mutateStoreInDir(dir, packageName) { current ->
+        updateProfileNodesInStore(current, profileId, nodes, baseW, baseH, activateProfile)
     }
 
     fun saveNodesToActiveProfile(
@@ -444,9 +372,7 @@ object JsonProfileManager {
         nodes: List<MappingNodeConfig>,
         baseW: Int,
         baseH: Int
-    ): GameMappingStore {
-        return saveNodesToActiveProfileInDir(mappingsDir(context), packageName, nodes, baseW, baseH)
-    }
+    ): GameMappingStore = saveNodesToActiveProfileInDir(mappingsDir(context), packageName, nodes, baseW, baseH)
 
     internal fun saveNodesToActiveProfileInDir(
         dir: File,
@@ -454,20 +380,8 @@ object JsonProfileManager {
         nodes: List<MappingNodeConfig>,
         baseW: Int,
         baseH: Int
-    ): GameMappingStore {
-        if (packageName.isBlank()) return createDefaultStore("global")
-        synchronized(storeLock) {
-            val current = loadStoreLocked(dir, packageName)
-            val updated = updateProfileNodesInStore(
-                current = current,
-                profileId = current.activeProfileId,
-                nodes = nodes,
-                baseW = baseW,
-                baseH = baseH,
-                activateProfile = false
-            )
-            return if (saveStoreLocked(dir, updated)) updated else current
-        }
+    ): GameMappingStore = mutateStoreInDir(dir, packageName) { current ->
+        updateProfileNodesInStore(current, current.activeProfileId, nodes, baseW, baseH, activateProfile = false)
     }
 
     fun createProfile(
@@ -476,32 +390,18 @@ object JsonProfileManager {
         name: String,
         baseWidthPx: Int = DEFAULT_BASE_WIDTH_PX,
         baseHeightPx: Int = DEFAULT_BASE_HEIGHT_PX
-    ): GameMappingStore {
-        return createProfileInDir(
-            dir = mappingsDir(context),
-            packageName = packageName,
-            name = name,
-            baseWidthPx = baseWidthPx,
-            baseHeightPx = baseHeightPx,
-            initialNodes = emptyList()
-        )
-    }
+    ): GameMappingStore = createProfileInDir(
+        mappingsDir(context), packageName, name, baseWidthPx, baseHeightPx, emptyList()
+    )
 
     fun createProfile(
         context: Context,
         packageName: String,
         name: String,
         initialNodes: List<MappingNodeConfig>
-    ): GameMappingStore {
-        return createProfileInDir(
-            dir = mappingsDir(context),
-            packageName = packageName,
-            name = name,
-            baseWidthPx = DEFAULT_BASE_WIDTH_PX,
-            baseHeightPx = DEFAULT_BASE_HEIGHT_PX,
-            initialNodes = initialNodes
-        )
-    }
+    ): GameMappingStore = createProfileInDir(
+        mappingsDir(context), packageName, name, DEFAULT_BASE_WIDTH_PX, DEFAULT_BASE_HEIGHT_PX, initialNodes
+    )
 
     internal fun createProfileInDir(
         dir: File,
@@ -510,197 +410,115 @@ object JsonProfileManager {
         baseWidthPx: Int = DEFAULT_BASE_WIDTH_PX,
         baseHeightPx: Int = DEFAULT_BASE_HEIGHT_PX,
         initialNodes: List<MappingNodeConfig> = emptyList()
-    ): GameMappingStore {
-        if (packageName.isBlank()) return createDefaultStore("global")
-        synchronized(storeLock) {
-            val current = loadStoreLocked(dir, packageName)
-            if (current.profiles.size >= MAX_PROFILES_PER_GAME) {
-                Log.w(TAG, "Profile cap ($MAX_PROFILES_PER_GAME) reached for $packageName")
-                return current
-            }
-            val cleanName = name.trim().take(MAX_NAME_LENGTH)
-                .ifEmpty { "Profile ${current.profiles.size + 1}" }
-            val existingIds = current.profiles.mapTo(HashSet()) { it.id }
-            val newId = uniqueId(generateShortId(), existingIds, "p${current.profiles.size + 1}")
-            val newProf = NamedMappingProfile(
-                id = newId,
-                name = cleanName,
-                baseWidthPx = baseWidthPx.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
-                baseHeightPx = baseHeightPx.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
-                nodes = initialNodes.take(MAX_NODES_PER_PROFILE)
-            )
-            val updated = current.copy(
-                activeProfileId = newProf.id,
-                profiles = current.profiles + newProf
-            )
-            return if (saveStoreLocked(dir, updated)) updated else current
+    ): GameMappingStore = mutateStoreInDir(dir, packageName) { current ->
+        if (current.profiles.size >= MAX_PROFILES_PER_GAME) {
+            Log.w(TAG, "Profile cap ($MAX_PROFILES_PER_GAME) reached for $packageName")
+            return@mutateStoreInDir null
         }
+        val cleanName = name.trim().take(MAX_NAME_LENGTH).ifEmpty { "Profile ${current.profiles.size + 1}" }
+        val newId = uniqueId(generateShortId(), current.profiles.mapTo(HashSet()) { it.id }, "p${current.profiles.size + 1}")
+        val newProf = NamedMappingProfile(
+            id = newId,
+            name = cleanName,
+            baseWidthPx = clampDim(baseWidthPx),
+            baseHeightPx = clampDim(baseHeightPx),
+            nodes = initialNodes.take(MAX_NODES_PER_PROFILE)
+        )
+        current.copy(activeProfileId = newProf.id, profiles = current.profiles + newProf)
     }
 
-    fun renameProfile(
-        context: Context,
-        packageName: String,
-        profileId: String,
-        newName: String
-    ): GameMappingStore {
-        return renameProfileInDir(mappingsDir(context), packageName, profileId, newName)
-    }
+    fun renameProfile(context: Context, packageName: String, profileId: String, newName: String): GameMappingStore =
+        renameProfileInDir(mappingsDir(context), packageName, profileId, newName)
 
     internal fun renameProfileInDir(
         dir: File,
         packageName: String,
         profileId: String,
         newName: String
-    ): GameMappingStore {
-        if (packageName.isBlank()) return createDefaultStore("global")
-        synchronized(storeLock) {
-            val current = loadStoreLocked(dir, packageName)
-            val cleanName = newName.trim().take(MAX_NAME_LENGTH)
-            if (cleanName.isEmpty() || current.profiles.none { it.id == profileId }) return current
-            val updated = current.copy(
-                profiles = current.profiles.map {
-                    if (it.id == profileId) it.copy(name = cleanName) else it
-                }
-            )
-            return if (saveStoreLocked(dir, updated)) updated else current
-        }
+    ): GameMappingStore = mutateStoreInDir(dir, packageName) { current ->
+        val cleanName = newName.trim().take(MAX_NAME_LENGTH)
+        if (cleanName.isEmpty() || current.profiles.none { it.id == profileId }) return@mutateStoreInDir null
+        current.copy(profiles = current.profiles.map { if (it.id == profileId) it.copy(name = cleanName) else it })
     }
 
-    fun selectActiveProfile(
-        context: Context,
-        packageName: String,
-        profileId: String
-    ): GameMappingStore {
-        return selectActiveProfileInDir(mappingsDir(context), packageName, profileId)
-    }
+    fun selectActiveProfile(context: Context, packageName: String, profileId: String): GameMappingStore =
+        selectActiveProfileInDir(mappingsDir(context), packageName, profileId)
 
     internal fun selectActiveProfileInDir(
         dir: File,
         packageName: String,
         profileId: String
-    ): GameMappingStore {
-        if (packageName.isBlank()) return createDefaultStore("global")
-        synchronized(storeLock) {
-            val current = loadStoreLocked(dir, packageName)
-            if (current.profiles.none { it.id == profileId }) return current
-            val updated = current.copy(activeProfileId = profileId)
-            return if (saveStoreLocked(dir, updated)) updated else current
-        }
+    ): GameMappingStore = mutateStoreInDir(dir, packageName) { current ->
+        if (current.profiles.none { it.id == profileId }) null else current.copy(activeProfileId = profileId)
     }
 
-    fun deleteProfile(
-        context: Context,
-        packageName: String,
-        profileId: String
-    ): GameMappingStore {
-        return deleteProfileInDir(mappingsDir(context), packageName, profileId)
-    }
+    fun deleteProfile(context: Context, packageName: String, profileId: String): GameMappingStore =
+        deleteProfileInDir(mappingsDir(context), packageName, profileId)
 
     internal fun deleteProfileInDir(
         dir: File,
         packageName: String,
         profileId: String
-    ): GameMappingStore {
-        if (packageName.isBlank()) return createDefaultStore("global")
-        synchronized(storeLock) {
-            val current = loadStoreLocked(dir, packageName)
-            if (current.profiles.size <= 1) return current
-            val remaining = current.profiles.filterNot { it.id == profileId }
-            if (remaining.isEmpty() || remaining.size == current.profiles.size) return current
-            val nextActive = if (current.activeProfileId == profileId) {
-                remaining.first().id
-            } else {
-                current.activeProfileId
-            }
-            val updated = current.copy(activeProfileId = nextActive, profiles = remaining)
-            return if (saveStoreLocked(dir, updated)) updated else current
-        }
+    ): GameMappingStore = mutateStoreInDir(dir, packageName) { current ->
+        if (current.profiles.size <= 1) return@mutateStoreInDir null
+        val remaining = current.profiles.filterNot { it.id == profileId }
+        if (remaining.isEmpty() || remaining.size == current.profiles.size) return@mutateStoreInDir null
+        val nextActive = if (current.activeProfileId == profileId) remaining.first().id else current.activeProfileId
+        current.copy(activeProfileId = nextActive, profiles = remaining)
     }
 
     fun serializeStore(store: GameMappingStore): String {
         val seenProfileIds = HashSet<String>()
-        val root = JSONObject().apply {
+        val profilesArr = JSONArray()
+        for ((idx, prof) in store.profiles.take(MAX_PROFILES_PER_GAME).withIndex()) {
+            profilesArr.put(
+                JSONObject().apply {
+                    put("id", uniqueId(prof.id, seenProfileIds, "p${idx + 1}"))
+                    put("name", prof.name.trim().take(MAX_NAME_LENGTH).ifEmpty { "Profile ${idx + 1}" })
+                    put("baseWidthPx", clampDim(prof.baseWidthPx))
+                    put("baseHeightPx", clampDim(prof.baseHeightPx))
+                    put("nodes", serializeNodes(prof.nodes))
+                }
+            )
+        }
+        return JSONObject().apply {
             put("packageName", store.packageName)
             put("version", 2)
             put("activeProfileId", store.activeProfileId)
-            val profilesArr = JSONArray()
-            for ((idx, prof) in store.profiles.take(MAX_PROFILES_PER_GAME).withIndex()) {
-                val safeProfId = uniqueId(prof.id, seenProfileIds, "p${idx + 1}")
-                profilesArr.put(
-                    JSONObject().apply {
-                        put("id", safeProfId)
-                        put("name", prof.name.trim().take(MAX_NAME_LENGTH).ifEmpty { "Profile ${idx + 1}" })
-                        put("baseWidthPx", prof.baseWidthPx.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX))
-                        put("baseHeightPx", prof.baseHeightPx.coerceIn(MIN_BASE_DIM_PX, MAX_BASE_DIM_PX))
-                        put("nodes", serializeNodes(prof.nodes))
-                    }
-                )
-            }
             put("profiles", profilesArr)
-        }
-        return root.toString(2)
+        }.toString(2)
     }
 
     private fun serializeNodes(nodes: List<MappingNodeConfig>): JSONArray {
         val arr = JSONArray()
         val seenNodeIds = HashSet<String>()
         for ((idx, node) in nodes.take(MAX_NODES_PER_PROFILE).withIndex()) {
-            val safeNodeId = uniqueId(node.id, seenNodeIds, "n$idx")
-            val obj = JSONObject().apply {
-                put("id", safeNodeId)
-                put("label", node.label.take(MAX_LABEL_LENGTH))
-                put("mode", node.mode.name)
-                put("triggerX", sanitizeFinite(node.triggerX, 0.2f, 0f, 1f).toDouble())
-                put("triggerY", sanitizeFinite(node.triggerY, 0.35f, 0f, 1f).toDouble())
-                put(
-                    "triggerSizeDp",
-                    sanitizeFinite(
-                        node.triggerSizeDp,
-                        MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP,
-                        MappingNodeConfig.MIN_TRIGGER_SIZE_DP,
-                        MappingNodeConfig.MAX_TRIGGER_SIZE_DP
-                    ).toDouble()
+            val targetsArr = JSONArray()
+            val seenTargetIds = HashSet<String>()
+            for ((ti, t) in node.targets.take(MAX_TARGETS_PER_NODE).withIndex()) {
+                targetsArr.put(
+                    JSONObject().apply {
+                        put("id", uniqueId(t.id, seenTargetIds, "t$ti"))
+                        put("x", sanitizeFinite(t.x, 0.5f).toDouble())
+                        put("y", sanitizeFinite(t.y, 0.5f).toDouble())
+                    }
                 )
-                put(
-                    "triggerOpacity",
-                    sanitizeFinite(
-                        node.triggerOpacity,
-                        MappingNodeConfig.DEFAULT_TRIGGER_OPACITY,
-                        MappingNodeConfig.MIN_TRIGGER_OPACITY,
-                        MappingNodeConfig.MAX_TRIGGER_OPACITY
-                    ).toDouble()
-                )
-                put(
-                    "rapidFireIntervalMs",
-                    node.rapidFireIntervalMs.coerceIn(
-                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
-                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
-                    )
-                )
-                put(
-                    "swipeDurationMs",
-                    node.swipeDurationMs.coerceIn(
-                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
-                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
-                    )
-                )
-                put("macroScript", node.macroScript.take(MAX_MACRO_SCRIPT_CHARS))
-
-                val targetsArr = JSONArray()
-                val seenTargetIds = HashSet<String>()
-                for ((ti, t) in node.targets.take(MAX_TARGETS_PER_NODE).withIndex()) {
-                    val safeTargetId = uniqueId(t.id, seenTargetIds, "t$ti")
-                    targetsArr.put(
-                        JSONObject().apply {
-                            put("id", safeTargetId)
-                            put("x", sanitizeFinite(t.x, 0.5f, 0f, 1f).toDouble())
-                            put("y", sanitizeFinite(t.y, 0.5f, 0f, 1f).toDouble())
-                        }
-                    )
-                }
-                put("targets", targetsArr)
             }
-            arr.put(obj)
+            arr.put(
+                JSONObject().apply {
+                    put("id", uniqueId(node.id, seenNodeIds, "n$idx"))
+                    put("label", node.label.take(MAX_LABEL_LENGTH))
+                    put("mode", node.mode.name)
+                    put("triggerX", sanitizeFinite(node.triggerX, 0.2f).toDouble())
+                    put("triggerY", sanitizeFinite(node.triggerY, 0.35f).toDouble())
+                    put("triggerSizeDp", sanitizeFinite(node.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP, MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP).toDouble())
+                    put("triggerOpacity", sanitizeFinite(node.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY, MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY).toDouble())
+                    put("rapidFireIntervalMs", node.rapidFireIntervalMs.coerceIn(MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS, MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS))
+                    put("swipeDurationMs", node.swipeDurationMs.coerceIn(MappingNodeConfig.MIN_SWIPE_DURATION_MS, MappingNodeConfig.MAX_SWIPE_DURATION_MS))
+                    put("macroScript", node.macroScript.take(MAX_MACRO_SCRIPT_CHARS))
+                    put("targets", targetsArr)
+                }
+            )
         }
         return arr
     }
@@ -711,14 +529,11 @@ object JsonProfileManager {
 
         val profilesArr = root.optJSONArray("profiles")
         if (profilesArr == null) {
-            val legacyNodes = deserializeNodes(root.optJSONArray("nodes") ?: JSONArray())
-            val legacyBaseW = optBoundedInt(root, "baseWidthPx", DEFAULT_BASE_WIDTH_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX)
-            val legacyBaseH = optBoundedInt(root, "baseHeightPx", DEFAULT_BASE_HEIGHT_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX)
             val migrated = NamedMappingProfile(
                 name = "Profile 1",
-                baseWidthPx = legacyBaseW,
-                baseHeightPx = legacyBaseH,
-                nodes = legacyNodes
+                baseWidthPx = optBoundedInt(root, "baseWidthPx", DEFAULT_BASE_WIDTH_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
+                baseHeightPx = optBoundedInt(root, "baseHeightPx", DEFAULT_BASE_HEIGHT_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
+                nodes = deserializeNodes(root.optJSONArray("nodes") ?: JSONArray())
             )
             return GameMappingStore(packageName = pkg, activeProfileId = migrated.id, profiles = listOf(migrated))
         }
@@ -728,25 +543,20 @@ object JsonProfileManager {
         val count = profilesArr.length().coerceAtMost(MAX_PROFILES_PER_GAME)
         for (i in 0 until count) {
             val pObj = profilesArr.optJSONObject(i) ?: continue
-            val rawId = optStringOrFallback(pObj, "id", "")
-            val dedupId = uniqueId(rawId, seenProfileIds, generateShortId())
-            val rawName = optStringOrFallback(pObj, "name", "Profile ${i + 1}")
-                .trim()
-                .take(MAX_NAME_LENGTH)
-                .ifBlank { "Profile ${i + 1}" }
-            val prof = NamedMappingProfile(
-                id = dedupId,
-                name = rawName,
-                baseWidthPx = optBoundedInt(pObj, "baseWidthPx", DEFAULT_BASE_WIDTH_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
-                baseHeightPx = optBoundedInt(pObj, "baseHeightPx", DEFAULT_BASE_HEIGHT_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
-                nodes = deserializeNodes(pObj.optJSONArray("nodes") ?: JSONArray())
+            val profId = uniqueId(optStringOrFallback(pObj, "id", ""), seenProfileIds, generateShortId())
+            val profName = optStringOrFallback(pObj, "name", "Profile ${i + 1}")
+                .trim().take(MAX_NAME_LENGTH).ifBlank { "Profile ${i + 1}" }
+            list.add(
+                NamedMappingProfile(
+                    id = profId,
+                    name = profName,
+                    baseWidthPx = optBoundedInt(pObj, "baseWidthPx", DEFAULT_BASE_WIDTH_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
+                    baseHeightPx = optBoundedInt(pObj, "baseHeightPx", DEFAULT_BASE_HEIGHT_PX, MIN_BASE_DIM_PX, MAX_BASE_DIM_PX),
+                    nodes = deserializeNodes(pObj.optJSONArray("nodes") ?: JSONArray())
+                )
             )
-            list.add(prof)
         }
-
-        if (list.isEmpty()) {
-            return createDefaultStore(pkg)
-        }
+        if (list.isEmpty()) return createDefaultStore(pkg)
 
         val activeId = optStringOrFallback(root, "activeProfileId", list.first().id)
         val validActive = if (list.any { it.id == activeId }) activeId else list.first().id
@@ -768,61 +578,28 @@ object JsonProfileManager {
             val targetCount = targetsArr.length().coerceAtMost(MAX_TARGETS_PER_NODE)
             for (ti in 0 until targetCount) {
                 val tObj = targetsArr.optJSONObject(ti) ?: continue
-                val rawTargetId = optStringOrFallback(tObj, "id", "")
                 targets.add(
                     TargetPoint(
-                        id = uniqueId(rawTargetId, seenTargetIds, "t$ti"),
-                        x = optFiniteFloat(tObj, "x", 0.5f, 0f, 1f),
-                        y = optFiniteFloat(tObj, "y", 0.5f, 0f, 1f)
+                        id = uniqueId(optStringOrFallback(tObj, "id", ""), seenTargetIds, "t$ti"),
+                        x = optFiniteFloat(tObj, "x", 0.5f),
+                        y = optFiniteFloat(tObj, "y", 0.5f)
                     )
                 )
             }
 
-            val rawNodeId = optStringOrFallback(nObj, "id", "")
-            val rawLabel = optStringOrFallback(nObj, "label", "K${i + 1}")
-                .take(MAX_LABEL_LENGTH)
-                .ifBlank { "K${i + 1}" }
             parsedNodes.add(
                 MappingNodeConfig(
-                    id = uniqueId(rawNodeId, seenNodeIds, "n$i"),
-                    label = rawLabel,
+                    id = uniqueId(optStringOrFallback(nObj, "id", ""), seenNodeIds, "n$i"),
+                    label = optStringOrFallback(nObj, "label", "K${i + 1}").take(MAX_LABEL_LENGTH).ifBlank { "K${i + 1}" },
                     mode = mode,
-                    triggerX = optFiniteFloat(nObj, "triggerX", 0.2f, 0f, 1f),
-                    triggerY = optFiniteFloat(nObj, "triggerY", 0.35f, 0f, 1f),
-                    triggerSizeDp = optFiniteFloat(
-                        nObj,
-                        "triggerSizeDp",
-                        MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP,
-                        MappingNodeConfig.MIN_TRIGGER_SIZE_DP,
-                        MappingNodeConfig.MAX_TRIGGER_SIZE_DP
-                    ),
-                    triggerOpacity = optFiniteFloat(
-                        nObj,
-                        "triggerOpacity",
-                        MappingNodeConfig.DEFAULT_TRIGGER_OPACITY,
-                        MappingNodeConfig.MIN_TRIGGER_OPACITY,
-                        MappingNodeConfig.MAX_TRIGGER_OPACITY
-                    ),
+                    triggerX = optFiniteFloat(nObj, "triggerX", 0.2f),
+                    triggerY = optFiniteFloat(nObj, "triggerY", 0.35f),
+                    triggerSizeDp = optFiniteFloat(nObj, "triggerSizeDp", MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP, MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP),
+                    triggerOpacity = optFiniteFloat(nObj, "triggerOpacity", MappingNodeConfig.DEFAULT_TRIGGER_OPACITY, MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY),
                     targets = targets,
-                    rapidFireIntervalMs = optBoundedLong(
-                        nObj,
-                        "rapidFireIntervalMs",
-                        80L,
-                        MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
-                        MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
-                    ),
-                    swipeDurationMs = optBoundedLong(
-                        nObj,
-                        "swipeDurationMs",
-                        180L,
-                        MappingNodeConfig.MIN_SWIPE_DURATION_MS,
-                        MappingNodeConfig.MAX_SWIPE_DURATION_MS
-                    ),
-                    macroScript = optStringOrFallback(
-                        nObj,
-                        "macroScript",
-                        MappingNodeConfig.DEFAULT_MACRO_SCRIPT
-                    ).take(MAX_MACRO_SCRIPT_CHARS)
+                    rapidFireIntervalMs = optBoundedLong(nObj, "rapidFireIntervalMs", 80L, MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS, MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS),
+                    swipeDurationMs = optBoundedLong(nObj, "swipeDurationMs", 180L, MappingNodeConfig.MIN_SWIPE_DURATION_MS, MappingNodeConfig.MAX_SWIPE_DURATION_MS),
+                    macroScript = optStringOrFallback(nObj, "macroScript", MappingNodeConfig.DEFAULT_MACRO_SCRIPT).take(MAX_MACRO_SCRIPT_CHARS)
                 )
             )
         }

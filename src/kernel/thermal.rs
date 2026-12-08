@@ -31,7 +31,13 @@ const SIGSTOP: i32 = 19;
 const SIGCONT: i32 = 18;
 
 pub fn sanitize_sspm_value(raw: Option<&str>) -> &str {
-    match raw.map(str::trim) {
+    // Kernel /proc/driver/thermal/sspm_thermal_throttle prints "tscpu_sspm_thermal_throttle:%d\n".
+    let trimmed = raw.map(str::trim);
+    let val = trimmed
+        .and_then(|s| s.strip_prefix("tscpu_sspm_thermal_throttle:"))
+        .map(str::trim)
+        .or(trimmed);
+    match val {
         Some("0") => "0",
         Some("1") => "1",
         _ => STOCK_SSPM_THERMAL_THROTTLE,
@@ -41,14 +47,12 @@ pub fn sanitize_sspm_value(raw: Option<&str>) -> &str {
 pub fn parse_clabcct_target_mc(content: &str) -> Option<i32> {
     let first_line = content.lines().next()?;
     let mut tokens = first_line.split_whitespace();
-    let first = tokens.next();
-    let second = tokens.next();
-    if let Some(v) = first.and_then(|t| t.parse::<i32>().ok()) {
-        if v >= 10_000 {
-            return Some(v);
-        }
+    let first = tokens.next().and_then(|t| t.parse::<i32>().ok());
+    if let Some(v) = first.filter(|&v| v >= 10_000) {
+        return Some(v);
     }
-    second
+    tokens
+        .next()
         .and_then(|t| t.parse::<i32>().ok())
         .filter(|&v| v >= 10_000)
 }
@@ -56,30 +60,29 @@ pub fn parse_clabcct_target_mc(content: &str) -> Option<i32> {
 pub struct ThermalController;
 
 impl ThermalController {
-    pub fn pause_thermal_daemons() {
+    fn signal_daemons(signal: i32, action: &str) {
         for daemon in THERMAL_DAEMONS {
-            let count = signal_system_processes_by_name(daemon, SIGSTOP);
+            let count = signal_system_processes_by_name(daemon, signal);
             if count > 0 {
-                log::debug!("Paused {} ({} process(es))", daemon, count);
+                log::debug!("{} {} ({} process(es))", action, daemon, count);
             }
         }
     }
 
+    pub fn pause_thermal_daemons() {
+        Self::signal_daemons(SIGSTOP, "Paused");
+    }
+
     pub fn resume_thermal_daemons() {
-        for daemon in THERMAL_DAEMONS {
-            let count = signal_system_processes_by_name(daemon, SIGCONT);
-            if count > 0 {
-                log::debug!("Resumed {} ({} process(es))", daemon, count);
-            }
-        }
+        Self::signal_daemons(SIGCONT, "Resumed");
     }
 
     pub fn is_bypass_active_live() -> bool {
         if let Ok(content) = read_node(CLABCCT) {
-            if let Some(target_mc) = parse_clabcct_target_mc(&content) {
-                if target_mc >= CLABCCT_BYPASS_THRESHOLD_MC {
-                    return true;
-                }
+            if parse_clabcct_target_mc(&content)
+                .is_some_and(|mc| mc >= CLABCCT_BYPASS_THRESHOLD_MC)
+            {
+                return true;
             }
         }
         THERMAL_DAEMONS
@@ -94,11 +97,15 @@ impl ThermalController {
     pub fn disable_thermal_throttling_with_sspm(sspm_stock: Option<&str>) -> Result<()> {
         Self::pause_thermal_daemons();
         let res = (|| -> Result<()> {
-            write_if_exists(SSPM_THERMAL_THROTTLE, "0\n")?;
-            write_if_exists(CLBCCT, &format!("{}\n", BYPASS_CLBCCT))?;
-            write_if_exists(CLABCCT, &format!("{}\n", BYPASS_CLABCCT))?;
-            write_if_exists(CLABCCT_LCMOFF, &format!("{}\n", BYPASS_CLABCCT_LCMOFF))?;
-            write_if_exists(PPM_THERMAL_LIMIT, "0\n")?;
+            for (path, val) in [
+                (SSPM_THERMAL_THROTTLE, "0"),
+                (CLBCCT, BYPASS_CLBCCT),
+                (CLABCCT, BYPASS_CLABCCT),
+                (CLABCCT_LCMOFF, BYPASS_CLABCCT_LCMOFF),
+                (PPM_THERMAL_LIMIT, "0"),
+            ] {
+                write_if_exists(path, &format!("{}\n", val))?;
+            }
             Ok(())
         })();
         if res.is_err() {
@@ -115,52 +122,44 @@ impl ThermalController {
 
     pub fn restore_thermal_defaults_with_sspm(sspm_stock: Option<&str>) -> Result<()> {
         let sspm_val = sanitize_sspm_value(sspm_stock);
-
-        // Always restore all kernel thermal procfs nodes BEFORE sending SIGCONT so
-        // resumed daemons never observe stale 99000 mC bypass values or have their
-        // newly computed throttle budgets overwritten by idle stock defaults.
-        let results = [
-            write_if_exists(SSPM_THERMAL_THROTTLE, &format!("{}\n", sspm_val)),
-            write_if_exists(CLBCCT, &format!("{}\n", STOCK_CLBCCT)),
-            write_if_exists(CLABCCT, &format!("{}\n", STOCK_CLABCCT)),
-            write_if_exists(CLABCCT_LCMOFF, &format!("{}\n", STOCK_CLABCCT_LCMOFF)),
-            write_if_exists(PPM_THERMAL_LIMIT, &format!("{}\n", STOCK_PPM_THERMAL_LIMIT)),
-        ];
-
-        Self::verify_clabcct_target(48000);
-
-        // Unconditionally resume thermal daemons even if one of the node writes failed.
-        Self::resume_thermal_daemons();
-
         let mut first_err = None;
-        for res in results {
-            if let Err(e) = res {
-                log::warn!("Thermal restore node write warning: {}", e);
+
+        // Restore all thermal procfs nodes BEFORE sending SIGCONT so resumed daemons
+        // never observe stale 99000 mC bypass values.
+        for (path, val) in [
+            (SSPM_THERMAL_THROTTLE, sspm_val),
+            (CLBCCT, STOCK_CLBCCT),
+            (CLABCCT, STOCK_CLABCCT),
+            (CLABCCT_LCMOFF, STOCK_CLABCCT_LCMOFF),
+            (PPM_THERMAL_LIMIT, STOCK_PPM_THERMAL_LIMIT),
+        ] {
+            if let Err(e) = write_if_exists(path, &format!("{}\n", val)) {
+                log::warn!("Thermal restore node write warning at {}: {}", path, e);
                 if first_err.is_none() {
                     first_err = Some(e);
                 }
             }
         }
 
+        if let Ok(content) = read_node(CLABCCT) {
+            if let Some(actual) = parse_clabcct_target_mc(&content) {
+                if actual != 48_000 {
+                    log::warn!(
+                        "clabcct target_temp readback mismatch: got {}, expected 48000",
+                        actual
+                    );
+                }
+            }
+        }
+
+        // Unconditionally resume thermal daemons even if one of the node writes failed.
+        Self::resume_thermal_daemons();
+
         match first_err {
             Some(e) => Err(e),
             None => {
                 log::info!("Restored stock kernel thermal parameters");
                 Ok(())
-            }
-        }
-    }
-
-    fn verify_clabcct_target(expected_temp_mc: i32) {
-        if let Ok(content) = read_node(CLABCCT) {
-            if let Some(actual) = parse_clabcct_target_mc(&content) {
-                if actual != expected_temp_mc {
-                    log::warn!(
-                        "clabcct target_temp readback mismatch: got {}, expected {}",
-                        actual,
-                        expected_temp_mc
-                    );
-                }
             }
         }
     }
