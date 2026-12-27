@@ -1,0 +1,44 @@
+{
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/",
+  "files": 1,
+  "fingerprint": "a5dc26d3096ba1c3",
+  "file_sha256": {
+    "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt": "292104a546fad0fd03863d3e9fea43c7da40fbfa81cb9fc2e0d1b2d912568fc4"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": null
+  },
+  "cases": 3497,
+  "cases_hash": "9bbeee6a1a6a952a",
+  "generated": 3561,
+  "dropped": 0,
+  "inapplicable": 64,
+  "explored": [],
+  "sources": true,
+  "runtime": {
+    "program": "java",
+    "version": "openjdk version \"17.0.21\" 2026-10-20 LTS"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "c:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\telemetry-detector-rs",
+      "--inputs",
+      "C:\\Users\\Administrator\\.gemini\\antigravity\\brain\\adb77221-df4b-4006-bdda-9e564c8e9f4d\\scratch\\telemetry_detector_inputs.jsonl"
+    ],
+    "cwd": "../../.."
+  }
+}

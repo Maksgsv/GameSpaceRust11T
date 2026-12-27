@@ -1,0 +1,44 @@
+{
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/mapping/",
+  "files": 1,
+  "fingerprint": "46b20f6f546ac1bf",
+  "file_sha256": {
+    "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt": "62b2b5a8bec46cedf646e3bf4f8491c856408da45cbfcc602f0c14800db6d980"
+  },
+  "closure": 2,
+  "loosened": {
+    "float_tolerance": null,
+    "ignore_key_order": false,
+    "messages": false,
+    "no_messages": false
+  },
+  "time_zone": {
+    "TZ": null
+  },
+  "locale": {
+    "LC_ALL": null,
+    "LC_CTYPE": null,
+    "LC_MESSAGES": null,
+    "LANG": null
+  },
+  "cases": 1517,
+  "cases_hash": "cbec0c08fb9973d7",
+  "generated": 1748,
+  "dropped": 0,
+  "inapplicable": 231,
+  "explored": [],
+  "sources": true,
+  "runtime": {
+    "program": "java",
+    "version": "openjdk version \"17.0.21\" 2026-10-20 LTS"
+  },
+  "invocation": {
+    "args": [
+      "record",
+      "c:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\mapping-touch-rs",
+      "--inputs",
+      "C:\\Users\\Administrator\\.gemini\\antigravity\\brain\\adb77221-df4b-4006-bdda-9e564c8e9f4d\\scratch\\mapping_touch_inputs.jsonl"
+    ],
+    "cwd": "../../.."
+  }
+}

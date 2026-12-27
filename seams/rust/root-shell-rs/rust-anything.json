@@ -1,0 +1,224 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/root/",
+  "language": "kotlin",
+  "kind": "ffi",
+  "crate_name": "root-shell-rs",
+  "exports": [
+    {
+      "name": "quoteShellArg",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 7,
+      "params": [
+        {
+          "name": "arg",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.quoteShellArg(String arg)"
+    },
+    {
+      "name": "resolveCurrentUserId",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 12,
+      "params": [
+        {
+          "name": "uid",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.resolveCurrentUserId(Int uid)"
+    },
+    {
+      "name": "buildSetupCommand",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 16,
+      "params": [
+        {
+          "name": "packageName",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "userId",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.buildSetupCommand(String packageName, Int userId)"
+    },
+    {
+      "name": "buildPrepareStateDirCommand",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 64,
+      "params": [
+        {
+          "name": "agateDir",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.buildPrepareStateDirCommand(String agateDir)"
+    },
+    {
+      "name": "buildStopOldGuardPidSnippet",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 71,
+      "params": [
+        {
+          "name": "agateDir",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.buildStopOldGuardPidSnippet(String agateDir)"
+    },
+    {
+      "name": "buildCheckGuardAliveCommand",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 83,
+      "params": [
+        {
+          "name": "expectedPid",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "excludePids",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<Integer>"
+        },
+        {
+          "name": "includeProcessScan",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "agateDir",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.buildCheckGuardAliveCommand(Int expectedPid, List<Int> excludePids, Boolean includeProcessScan, String agateDir)"
+    },
+    {
+      "name": "buildRestoreSettingCommand",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 116,
+      "params": [
+        {
+          "name": "namespace",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "key",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "backedUpValue",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.buildRestoreSettingCommand(String namespace, String key, String? backedUpValue)"
+    },
+    {
+      "name": "extractLastJsonLine",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/root/RootShellSeam.kt",
+      "line": 124,
+      "params": [
+        {
+          "name": "lines",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<String>"
+        }
+      ],
+      "returns": "string | undefined",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.root.RootShellSeamKt.extractLastJsonLine(List<String> lines)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

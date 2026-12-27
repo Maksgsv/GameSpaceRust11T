@@ -3,8 +3,13 @@ package com.agate.gamebooster.ui.screens.dashboard
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,9 +48,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -53,10 +61,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,6 +83,12 @@ import com.agate.gamebooster.model.AppEntry
 import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.components.TouchTuningControls
+import com.agate.gamebooster.ui.screens.sidebar.SATURATION_MAX
+import com.agate.gamebooster.ui.screens.sidebar.SATURATION_MIN
+import com.agate.gamebooster.ui.screens.sidebar.SATURATION_RANGE
+import com.agate.gamebooster.ui.screens.sidebar.computeSliderValue
+import com.agate.gamebooster.ui.screens.sidebar.formatSaturationLabel
+import com.agate.gamebooster.ui.screens.sidebar.snapSaturationLevel
 import com.agate.gamebooster.ui.theme.AppIcons
 import java.util.Locale
 
@@ -121,6 +144,7 @@ internal fun AdvancedGameProfileDialog(
     var isOverlay by rememberSaveable(app.packageName) { mutableStateOf(app.isOverlayEnabled) }
     var isGyroLock by rememberSaveable(app.packageName) { mutableStateOf(app.isGyroLockEnabled) }
     var isFpsgoBypass by rememberSaveable(app.packageName) { mutableStateOf(app.isFpsgoDisabled) }
+    var saturationBoost by rememberSaveable(app.packageName) { mutableFloatStateOf(snapSaturationLevel(app.saturationBoost)) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
 
     fun buildUpdate() = DashboardGameProfileUpdate(
@@ -131,7 +155,8 @@ internal fun AdvancedGameProfileDialog(
         bypass = isBypass,
         hud = isOverlay,
         gyroLock = isGyroLock,
-        fpsgoBypass = isFpsgoBypass
+        fpsgoBypass = isFpsgoBypass,
+        saturationBoost = snapSaturationLevel(saturationBoost)
     )
 
     if (showRemoveConfirm) {
@@ -233,6 +258,11 @@ internal fun AdvancedGameProfileDialog(
                         selectedKey = refreshRate,
                         fontSize = 10.5f,
                         onSelect = { refreshRate = it }
+                    )
+
+                    ProfileSaturationSliderCard(
+                        saturation = saturationBoost,
+                        onSaturationChange = { saturationBoost = it }
                     )
 
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -397,6 +427,183 @@ private fun GyroProfileToggleCard(
         enabled = !isEco,
         onCheckedChange = onCheckedChange
     )
+}
+
+@Composable
+private fun ProfileSaturationSliderCard(
+    saturation: Float,
+    onSaturationChange: (Float) -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val snapped = snapSaturationLevel(saturation)
+    val isBoosted = snapped > 1.005f
+    val fraction = ((snapped - SATURATION_MIN) / (SATURATION_MAX - SATURATION_MIN)).coerceIn(0f, 1f)
+    val valueText = formatSaturationLabel(snapped)
+    val modeTag = when {
+        snapped <= 1.005f -> "Stock"
+        snapped >= 1.75f -> "Max Vivid"
+        else -> "Vivid"
+    }
+    val currentValue by rememberUpdatedState(snapped)
+    val currentOnChange by rememberUpdatedState(onSaturationChange)
+
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Saturation Boost",
+                color = colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isBoosted) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colorScheme.surfaceContainerHigh)
+                            .border(0.6.dp, colorScheme.outlineVariant, CircleShape)
+                            .clickable(role = Role.Button) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentOnChange(SATURATION_MIN)
+                            }
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "Reset",
+                            fontSize = 9.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colorScheme.primary,
+                            style = CompactProfileTextStyle
+                        )
+                    }
+                }
+                Text(
+                    text = "$valueText · $modeTag",
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (isBoosted) colorScheme.primary else colorScheme.onSurfaceVariant,
+                    style = CompactProfileTextStyle.copy(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = colorScheme.surfaceContainer,
+            border = BorderStroke(
+                width = if (isBoosted) 0.9.dp else 0.6.dp,
+                color = if (isBoosted) colorScheme.primary.copy(alpha = 0.65f) else colorScheme.outlineVariant.copy(alpha = 0.65f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Saturation Boost"
+                    stateDescription = "$valueText $modeTag"
+                    progressBarRangeInfo = ProgressBarRangeInfo(current = snapped, range = SATURATION_RANGE, steps = 19)
+                    setProgress { target ->
+                        if (!target.isFinite()) return@setProgress false
+                        currentOnChange(snapSaturationLevel(target))
+                        true
+                    }
+                }
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(26.dp)
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                down.consume()
+                                val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                                var lastSnapped = currentValue
+                                val first = snapSaturationLevel(computeSliderValue(down.position.x, widthPx, SATURATION_RANGE))
+                                if (first != lastSnapped) {
+                                    lastSnapped = first
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnChange(first)
+                                }
+                                horizontalDrag(down.id) { change ->
+                                    change.consume()
+                                    val next = snapSaturationLevel(computeSliderValue(change.position.x, widthPx, SATURATION_RANGE))
+                                    if (next != lastSnapped) {
+                                        lastSnapped = next
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        currentOnChange(next)
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    val thumbSize = 14.dp
+                    val thumbSizePx = with(density) { thumbSize.toPx() }
+                    val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(thumbSizePx)
+                    val thumbOffsetDp = with(density) { ((maxWidthPx - thumbSizePx) * fraction).toDp() }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(colorScheme.surfaceContainerHighest)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .width(thumbOffsetDp + (thumbSize / 2))
+                            .height(4.dp)
+                            .clip(CircleShape)
+                            .background(colorScheme.primary)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .offset(x = thumbOffsetDp)
+                            .size(thumbSize)
+                            .clip(CircleShape)
+                            .background(colorScheme.primary)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "1.0x Stock",
+                        fontSize = 9.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        style = CompactProfileTextStyle.copy(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        text = "1.5x",
+                        fontSize = 9.sp,
+                        color = colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+                        style = CompactProfileTextStyle.copy(fontFeatureSettings = "tnum")
+                    )
+                    Text(
+                        text = "2.0x Vivid",
+                        fontSize = 9.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        style = CompactProfileTextStyle.copy(fontFeatureSettings = "tnum")
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

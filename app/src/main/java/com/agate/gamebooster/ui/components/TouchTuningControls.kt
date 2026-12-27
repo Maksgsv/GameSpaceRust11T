@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.model.TouchProfile
+import com.agate.gamebooster.nativecore.RustCore
 import com.agate.gamebooster.ui.theme.AppIcons
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -554,6 +555,9 @@ private fun SteppedTouchSliderRow(
 }
 
 internal fun snapToRange(rawFraction: Float, range: IntRange): Int {
+    if (RustCore.isLoaded) {
+        return RustCore.nativeUiSnapToRange(rawFraction, range.first, range.last)
+    }
     if (!rawFraction.isFinite()) return range.first
     val ratio = rawFraction.coerceIn(0f, 1f)
     val span = (range.last - range.first).coerceAtLeast(0)

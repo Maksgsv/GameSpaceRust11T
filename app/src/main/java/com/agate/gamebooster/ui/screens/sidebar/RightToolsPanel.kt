@@ -36,21 +36,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.agate.gamebooster.crosshair.CrosshairConfig
 import com.agate.gamebooster.mapping.ActionMode
+import com.agate.gamebooster.model.QuickToolSlot
+import com.agate.gamebooster.model.computeQuickToolTileCorners
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.screens.SidebarControlState
 import com.agate.gamebooster.ui.screens.SidebarShortcutApp
 import com.agate.gamebooster.ui.theme.AppIcons
 import kotlinx.coroutines.flow.StateFlow
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private val BRIGHTNESS_RANGE = 0.05f..1f
 private val VOLUME_RANGE = 0f..1f
-private val TILE_TOP_LEFT = RoundedCornerShape(topStart = 27.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 14.dp)
-private val TILE_CENTER = RoundedCornerShape(14.dp)
-private val TILE_TOP_RIGHT = RoundedCornerShape(topStart = 14.dp, topEnd = 27.dp, bottomEnd = 14.dp, bottomStart = 14.dp)
-private val TILE_BOTTOM_LEFT = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 14.dp, bottomStart = 27.dp)
-private val TILE_BOTTOM_RIGHT = RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomEnd = 27.dp, bottomStart = 14.dp)
 
 @Composable
 internal fun RightToolsPanel(
@@ -60,16 +59,21 @@ internal fun RightToolsPanel(
     showMappingSubPanel: Boolean,
     onShowMappingSubPanelChange: (Boolean) -> Unit,
     onRegisterMappingBackHandler: ((() -> Boolean)?) -> Unit,
+    showCrosshairSubPanel: Boolean = false,
+    onShowCrosshairSubPanelChange: (Boolean) -> Unit = {},
     onCleanRam: () -> Unit,
     onToggleDnd: (Boolean) -> Unit,
     onToggleRecord: () -> Unit,
     onTakeScreenshot: () -> Unit,
     onToggleMute: (Boolean) -> Unit,
+    onToggleCrosshair: () -> Unit = {},
+    onUpdateCrosshairConfig: (CrosshairConfig) -> Unit = {},
     onBrightnessChange: (Float) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onLaunchFloatingApp: (String) -> Unit,
     onSetMappingEnabled: (Boolean) -> Unit,
     onEnterMappingEdit: () -> Unit,
+    onEditProfileOnScreen: (String) -> Unit,
     onAddMappingNode: (ActionMode) -> Unit,
     onSelectMappingProfile: (String) -> Unit,
     onCreateMappingProfile: (String) -> Unit,
@@ -92,7 +96,7 @@ internal fun RightToolsPanel(
                 onBack = closeMapping,
                 onRegisterBackHandler = onRegisterMappingBackHandler,
                 onSetMappingEnabled = onSetMappingEnabled,
-                onEnterMappingEdit = onEnterMappingEdit,
+                onEditProfileOnScreen = onEditProfileOnScreen,
                 onAddMappingNode = onAddMappingNode,
                 onSelectMappingProfile = onSelectMappingProfile,
                 onCreateMappingProfile = onCreateMappingProfile,
@@ -101,6 +105,16 @@ internal fun RightToolsPanel(
                 onDeleteMappingProfile = onDeleteMappingProfile,
                 onClearMappingNodes = onClearMappingNodes,
                 onToggleMappingTargetPreview = onToggleMappingTargetPreview
+            )
+            return@SidebarPanelContainer
+        }
+
+        if (showCrosshairSubPanel) {
+            val closeCrosshair = remember(onShowCrosshairSubPanelChange) { { onShowCrosshairSubPanelChange(false) } }
+            CrosshairSubPanel(
+                config = state.crosshairConfig,
+                onBack = closeCrosshair,
+                onUpdateConfig = onUpdateCrosshairConfig
             )
             return@SidebarPanelContainer
         }
@@ -159,69 +173,103 @@ internal fun RightToolsPanel(
             }
         }
 
-        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SidebarCompactToolTile(
-                    icon = AppIcons.CleaningServices,
-                    label = if (state.isCleaningRam) "Cleaning" else "Clean RAM",
-                    sublabel = ramSublabel,
-                    active = false,
-                    shape = TILE_TOP_LEFT,
-                    modifier = Modifier.weight(1f),
-                    onClick = onCleanRam
-                )
-                SidebarCompactToolTile(
-                    icon = AppIcons.DoNotDisturbOn,
-                    label = "DND",
-                    sublabel = if (state.isDndEnabled) "Active" else "Off",
-                    active = state.isDndEnabled,
-                    isToggle = true,
-                    shape = TILE_CENTER,
-                    modifier = Modifier.weight(1f),
-                    onClick = toggleDnd
-                )
-                SidebarCompactToolTile(
-                    icon = AppIcons.FiberManualRecord,
-                    label = "Record",
-                    sublabel = if (state.isRecording) "REC" else "Off",
-                    active = state.isRecording,
-                    isToggle = true,
-                    shape = TILE_TOP_RIGHT,
-                    modifier = Modifier.weight(1f),
-                    onClick = onToggleRecord
-                )
-            }
+        val visibleTools = remember(state.rightPanelTools) {
+            val normalized = QuickToolSlot.normalize(state.rightPanelTools)
+            normalized.filter { it.visible }.ifEmpty { listOf(QuickToolSlot(QuickToolSlot.ID_CLEAN_RAM, true)) }
+        }
+        val toolRows = remember(visibleTools) { visibleTools.chunked(3) }
 
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                SidebarCompactToolTile(
-                    icon = AppIcons.Screenshot,
-                    label = "Capture",
-                    sublabel = "PNG",
-                    active = false,
-                    shape = TILE_BOTTOM_LEFT,
-                    modifier = Modifier.weight(1f),
-                    onClick = onTakeScreenshot
-                )
-                SidebarCompactToolTile(
-                    icon = AppIcons.VolumeOff,
-                    label = "Mute",
-                    sublabel = if (state.isMuted) "Muted" else "Off",
-                    active = state.isMuted,
-                    isToggle = true,
-                    shape = TILE_CENTER,
-                    modifier = Modifier.weight(1f),
-                    onClick = toggleMute
-                )
-                SidebarCompactToolTile(
-                    icon = AppIcons.Gamepad,
-                    label = "Mapping",
-                    sublabel = if (state.isMappingEnabled) "Active" else "Off",
-                    active = state.isMappingEnabled,
-                    isToggle = true,
-                    shape = TILE_BOTTOM_RIGHT,
-                    modifier = Modifier.weight(1f),
-                    onClick = toggleMapping
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            toolRows.forEachIndexed { rowIndex, rowSlots ->
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    rowSlots.forEachIndexed { colIndex, slot ->
+                        val corners = computeQuickToolTileCorners(
+                            rowIndex = rowIndex,
+                            colIndex = colIndex,
+                            totalRows = toolRows.size,
+                            colsInRow = rowSlots.size
+                        )
+                        val tileShape = RoundedCornerShape(
+                            topStart = corners.topStart.dp,
+                            topEnd = corners.topEnd.dp,
+                            bottomEnd = corners.bottomEnd.dp,
+                            bottomStart = corners.bottomStart.dp
+                        )
+                        when (slot.id) {
+                            QuickToolSlot.ID_CLEAN_RAM -> SidebarCompactToolTile(
+                                icon = AppIcons.CleaningServices,
+                                label = if (state.isCleaningRam) "Cleaning" else "Clean RAM",
+                                sublabel = ramSublabel,
+                                active = false,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = onCleanRam
+                            )
+                            QuickToolSlot.ID_DND -> SidebarCompactToolTile(
+                                icon = AppIcons.DoNotDisturbOn,
+                                label = "DND",
+                                sublabel = if (state.isDndEnabled) "Active" else "Off",
+                                active = state.isDndEnabled,
+                                isToggle = true,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = toggleDnd
+                            )
+                            QuickToolSlot.ID_RECORD -> SidebarCompactToolTile(
+                                icon = AppIcons.FiberManualRecord,
+                                label = "Record",
+                                sublabel = if (state.isRecording) "REC" else "Off",
+                                active = state.isRecording,
+                                isToggle = true,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleRecord
+                            )
+                            QuickToolSlot.ID_CAPTURE -> SidebarCompactToolTile(
+                                icon = AppIcons.Screenshot,
+                                label = "Capture",
+                                sublabel = "PNG",
+                                active = false,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = onTakeScreenshot
+                            )
+                            QuickToolSlot.ID_MUTE -> SidebarCompactToolTile(
+                                icon = AppIcons.VolumeOff,
+                                label = "Mute",
+                                sublabel = if (state.isMuted) "Muted" else "Off",
+                                active = state.isMuted,
+                                isToggle = true,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = toggleMute
+                            )
+                            QuickToolSlot.ID_MAPPING -> SidebarCompactToolTile(
+                                icon = AppIcons.Gamepad,
+                                label = "Mapping",
+                                sublabel = if (state.isMappingEnabled) "Active" else "Off",
+                                active = state.isMappingEnabled,
+                                isToggle = true,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = toggleMapping
+                            )
+                            QuickToolSlot.ID_CROSSHAIR -> SidebarCompactToolTile(
+                                icon = AppIcons.Crosshair,
+                                label = "Crosshair",
+                                sublabel = if (state.crosshairConfig.enabled) "Active" else "Off",
+                                active = state.crosshairConfig.enabled,
+                                isToggle = true,
+                                shape = tileShape,
+                                modifier = Modifier.weight(1f),
+                                onClick = onToggleCrosshair
+                            )
+                        }
+                    }
+                    repeat(3 - rowSlots.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
             }
         }
 
@@ -259,6 +307,50 @@ internal fun RightToolsPanel(
                     fontSize = 9.5.sp,
                     fontWeight = FontWeight.Bold,
                     color = colorScheme.onPrimaryContainer,
+                    style = CompactTextStyle
+                )
+            }
+        }
+
+        val crosshairSubtitle = remember(state.crosshairConfig) {
+            val c = state.crosshairConfig
+            String.format(
+                Locale.US,
+                "%s · %ddp · %d%%",
+                c.style.label,
+                c.sizeDp.roundToInt(),
+                (c.opacity * 100f).roundToInt()
+            )
+        }
+        val openCrosshair = remember(onShowCrosshairSubPanelChange) { { onShowCrosshairSubPanelChange(true) } }
+        val onCrosshairPillClick = remember(onToggleCrosshair) {
+            {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggleCrosshair()
+            }
+        }
+        SidebarNavActionRow(
+            icon = AppIcons.Crosshair,
+            title = "Crosshair",
+            subtitle = crosshairSubtitle,
+            active = state.crosshairConfig.enabled,
+            onBodyClick = openCrosshair
+        ) {
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 32.dp)
+                    .clip(CircleShape)
+                    .background(if (state.crosshairConfig.enabled) colorScheme.primary else colorScheme.primaryContainer)
+                    .border(0.7.dp, colorScheme.primary, CircleShape)
+                    .clickable(role = Role.Switch, onClick = onCrosshairPillClick)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (state.crosshairConfig.enabled) "ON" else "OFF",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (state.crosshairConfig.enabled) colorScheme.onPrimary else colorScheme.onPrimaryContainer,
                     style = CompactTextStyle
                 )
             }

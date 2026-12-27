@@ -1,0 +1,119 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/macro/",
+  "language": "kotlin",
+  "kind": "ffi",
+  "crate_name": "macro-dsl-rs",
+  "exports": [
+    {
+      "name": "exceedsUtf8ByteLimit",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/macro/MacroDslSeam.kt",
+      "line": 239,
+      "params": [
+        {
+          "name": "text",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "maxBytes",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.macro.MacroDslSeamKt.exceedsUtf8ByteLimit(String text, Int maxBytes)"
+    },
+    {
+      "name": "validateMacroScript",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/macro/MacroDslSeam.kt",
+      "line": 261,
+      "params": [
+        {
+          "name": "script",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<String>",
+      "prototype": "com.agate.gamebooster.seams.macro.MacroDslSeamKt.validateMacroScript(String script)"
+    },
+    {
+      "name": "parseMacroSummary",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/macro/MacroDslSeam.kt",
+      "line": 263,
+      "params": [
+        {
+          "name": "script",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<String>",
+      "prototype": "com.agate.gamebooster.seams.macro.MacroDslSeamKt.parseMacroSummary(String script)"
+    },
+    {
+      "name": "extractVisualOverlayLines",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/macro/MacroDslSeam.kt",
+      "line": 274,
+      "params": [
+        {
+          "name": "script",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "screenW",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "screenH",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<String>",
+      "prototype": "com.agate.gamebooster.seams.macro.MacroDslSeamKt.extractVisualOverlayLines(String script, Int screenW, Int screenH)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

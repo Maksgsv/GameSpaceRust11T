@@ -1,34 +1,35 @@
-[package]
-name = "gamespace_agate"
-version = "1.2.1"
+[workspace]
+resolver = "2"
+members = [
+    "crates/gamespace-hardware",
+    "crates/gamespace-core",
+    "crates/gamespace-cli",
+    "crates/gamespace-jni",
+]
+exclude = [
+    "rust",
+    "rust/*",
+    "seams/rust",
+    "seams/rust/*",
+]
+
+[workspace.package]
+version = "2.0.1"
 edition = "2021"
 rust-version = "1.83"
 authors = ["GameSpace Contributors"]
-description = "Rust hardware optimization, snapshot, and thermal safety engine for Game Space"
 
-[lib]
-name = "gamespace_agate"
-crate-type = ["cdylib", "rlib"]
-
-[[bin]]
-name = "gamespace_cli"
-path = "src/bin/cli.rs"
-
-[dependencies]
+[workspace.dependencies]
 jni = "0.21"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 log = "0.4"
-
-[target.'cfg(target_os = "android")'.dependencies]
 android_logger = { version = "0.14", default-features = false }
-
-[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [profile.release]
 opt-level = "z"
 lto = true
 codegen-units = 1
-panic = "abort"
+panic = "unwind"
 strip = true

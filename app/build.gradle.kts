@@ -60,8 +60,8 @@ android {
         applicationId = "com.agate.gamebooster"
         minSdk = 29
         targetSdk = 34
-        versionCode = 4
-        versionName = "1.2.1-rust-agate"
+        versionCode = 6
+        versionName = "2.0.1-purerust-agate"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
@@ -110,8 +110,10 @@ android {
     }
 
     testOptions {
-        // Required by pure JVM unit tests invoking classes that call android.util.Log without Robolectric.
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            it.systemProperty("java.library.path", rootProject.file("target/debug").absolutePath)
+        }
     }
 
     packaging {
@@ -155,8 +157,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
-
-    implementation("com.github.topjohnwu.libsu:core:5.2.2")
 
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")
 

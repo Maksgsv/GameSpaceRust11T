@@ -1,18 +1,16 @@
 package com.agate.gamebooster.kernel
 
 import android.content.Context
-import android.util.Log
 import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.model.TouchProfile
+import com.agate.gamebooster.nativecore.RustCore
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.service.FloatingOverlayService
 import com.agate.gamebooster.service.GameDetectorService
 import com.agate.gamebooster.service.LiveLogger
 import org.json.JSONObject
-import java.util.Locale
 
 class KernelTuner {
-
     val touch = PanelTouchController()
     val power = PowerController()
 
@@ -23,30 +21,44 @@ class KernelTuner {
         @Volatile
         private var appContext: Context? = null
 
-        fun setAppContext(context: Context) {
-            appContext = context.applicationContext
-            RustEngineBridge.initContext(context)
+        fun setAppContext(context: Context?) {
+            val ctx = context?.applicationContext ?: context ?: return
+            appContext = ctx
+            RustEngineBridge.initContext(ctx)
         }
 
         internal fun getAppContextOrNull(): Context? = appContext
 
-        private fun getValidContext(provided: Context?): Context? {
-            return (provided ?: appContext)?.applicationContext
+        fun sanitizeRefreshRate(hz: Int): Int =
+            if (RustCore.isLoaded) RustCore.nativeConfigNormalizeRefreshRate(hz)
+            else if (hz == 60 || hz == 90 || hz == 120) hz else 120
+
+        fun sanitizeSaturation(level: Float): Float =
+            if (RustCore.isLoaded) RustCore.nativeConfigNormalizeSaturation(level)
+            else if (level.isFinite()) level.coerceIn(1.0f, 2.0f) else 1.0f
+
+        fun buildApplyJsonPayload(
+            enableCpuLock: Boolean = true,
+            touchProfile: TouchProfile = TouchProfile.defaultProfile(),
+            enableBypassCharging: Boolean = true,
+            enableThermalBypass: Boolean = true,
+            enableFpsgoBypass: Boolean = true,
+            perfLevel: String = "extreme",
+            refreshRate: Int = 120,
+            panelOrientation: Int = 1,
+            batteryFloor: Int = 20,
+            maxBatTempC: Float = 48.0f,
+            saturationBoost: Float = 1.0f
+        ): JSONObject {
+            val req = buildApplyRequest(
+                enableCpuLock, touchProfile, enableBypassCharging, enableThermalBypass, enableFpsgoBypass,
+                perfLevel, refreshRate, panelOrientation, batteryFloor, maxBatTempC, saturationBoost
+            )
+            val built = RustCore.nativeEngineBuildApplyJson(req.toString())
+            return RustCore.parseJsonObjectOrNull(built) ?: JSONObject()
         }
 
-        internal fun sanitizeRefreshRate(hz: Int): Int =
-            if (hz == 60 || hz == 90 || hz == 120) hz else 120
-
-        internal fun parseReconcileReverted(outputLines: List<String>): Boolean {
-            val jsonLine = RustEngineBridge.extractLastJsonLine(outputLines) ?: return false
-            return try {
-                JSONObject(jsonLine).optBoolean("reverted", false)
-            } catch (_: Exception) {
-                false
-            }
-        }
-
-        internal fun buildApplyJsonPayload(
+        private fun buildApplyRequest(
             enableCpuLock: Boolean,
             touchProfile: TouchProfile,
             enableBypassCharging: Boolean,
@@ -56,80 +68,61 @@ class KernelTuner {
             refreshRate: Int,
             panelOrientation: Int,
             batteryFloor: Int,
-            maxBatTempC: Float
-        ): JSONObject {
-            val rustLevel = when (perfLevel.trim().lowercase(Locale.ROOT)) {
-                "extreme" -> if (enableCpuLock) "Extreme" else "Balanced"
-                "powersave", "battery_saver" -> "BatterySaver"
-                else -> "Balanced"
-            }
-            val isBatterySaver = (rustLevel == "BatterySaver")
-            val effTouch = touchProfile.effective()
-            val safeFloor = batteryFloor.coerceIn(10, 50)
-            val safeBatTempC = PowerController.sanitizeMaxBatteryTempC(maxBatTempC)
-            val safeRefreshRate = sanitizeRefreshRate(refreshRate)
-
-            val touchPresetJson = JSONObject().apply {
-                put("name", effTouch.modeLabel)
-                put("game_mode", effTouch.gameMode != 0)
-                put("tap_sensitivity", effTouch.tapSensitivity)
-                put("follow_response", effTouch.followPerformance)
-                put("aim_sensitivity", effTouch.aimSensitivity)
-                put("tap_stability", effTouch.tapStability)
-                put("edge_filter", effTouch.edgeFilter)
-                put("panel_orientation", panelOrientation.coerceIn(0, 3))
-            }
-
-            return JSONObject().apply {
-                put("level", rustLevel)
-                put("thermal_bypass", enableThermalBypass && !isBatterySaver)
-                put("fpsgo_off", enableFpsgoBypass && !isBatterySaver)
-                put("charge_stop", enableBypassCharging && !isBatterySaver)
-                put("touch_boost", !isBatterySaver)
-                put("touch_preset", touchPresetJson)
-                put("target_refresh_rate", safeRefreshRate)
-                put("battery_floor_percent", safeFloor)
-                put("max_battery_temp_c", safeBatTempC.toDouble())
-            }
+            maxBatTempC: Float,
+            saturationBoost: Float
+        ) = JSONObject().apply {
+            put("enableCpuLock", enableCpuLock)
+            put("touchProfile", touchProfile.toJson())
+            put("enableBypassCharging", enableBypassCharging)
+            put("enableThermalBypass", enableThermalBypass)
+            put("enableFpsgoBypass", enableFpsgoBypass)
+            put("perfLevel", perfLevel)
+            put("refreshRate", refreshRate)
+            put("panelOrientation", panelOrientation)
+            put("batteryFloor", batteryFloor)
+            put("maxBatTempC", if (maxBatTempC.isFinite()) maxBatTempC.toDouble() else 48.0)
+            put("saturationBoost", sanitizeSaturation(saturationBoost).toDouble())
         }
 
-        fun ensureSnapshot(context: Context): Boolean {
-            if (!RustEngineBridge.ensureBinariesReady(context)) return false
-            val ok = RustEngineBridge.execCliArgs("snapshot", context = context)
-            if (!ok) {
-                Log.w(TAG, "Native kernel snapshot command returned false")
-            }
-            return ok
+        fun ensureSnapshot(context: Context? = null): Boolean {
+            setAppContext(context)
+            return RustCore.isLoaded && RustCore.nativeEngineEnsureSnapshot()
         }
 
-        fun restoreAllToStock(context: Context): Boolean {
-            val ok = RustEngineBridge.execCliArgs("restore", context = context)
-            Log.i(TAG, "Restored all kernel subsystems to stock baseline via Rust engine: ok=$ok")
-            return ok
+        fun restoreAllToStock(context: Context? = null): Boolean {
+            setAppContext(context)
+            return RustCore.isLoaded && RustCore.nativeEngineRestoreAllToStock()
         }
     }
 
     fun setDisplayRefreshRate(hz: Int, context: Context? = null): Boolean {
-        val ctx = getValidContext(context)
-        return synchronized(tuningStateLock) {
-            if (hz > 0) {
-                val safeHz = sanitizeRefreshRate(hz)
-                RustEngineBridge.execCliArgs("refresh", safeHz.toString(), context = ctx)
-            } else {
-                RustEngineBridge.execCliArgs("refresh", "restore", context = ctx)
-            }
+        setAppContext(context)
+        return RustCore.isLoaded && RustCore.nativeEngineSetRefreshRate(hz)
+    }
+
+    fun setDisplaySaturation(level: Float, context: Context? = null): Boolean {
+        setAppContext(context)
+        val safe = sanitizeSaturation(level)
+        val ok = synchronized(tuningStateLock) {
+            RustCore.isLoaded && RustCore.nativeKernelSetDisplaySaturation(safe)
         }
+        LiveLogger.i(TAG, "setDisplaySaturation($safe) ok=$ok")
+        return ok
     }
 
     fun reconcileStartupState(context: Context): Boolean {
-        setAppContext(context)
-        val appCtx = context.applicationContext
-        try {
+        val appCtx = context.applicationContext ?: context
+        setAppContext(appCtx)
+        return try {
             synchronized(tuningStateLock) {
+                if (!FloatingOverlayService.isRunning && RustCore.isLoaded) {
+                    RustCore.nativeSidebarRestoreMultiWindow()
+                }
                 val activeGame = GameDetectorService.activeGamePackage
                 val pendingLaunch = GameDetectorService.pendingManualLaunchPackage
                 var persistedSession = GameConfigManager.getActiveSessionPackage(appCtx)
-                val standaloneActive = FloatingOverlayService.hasStandaloneTuningActive
+                val standaloneActive = FloatingOverlayService.hasStandaloneTuningActive || GameDetectorService.standaloneTuningActive
+
                 if (activeGame == null &&
                     pendingLaunch == null &&
                     !standaloneActive &&
@@ -139,33 +132,20 @@ class KernelTuner {
                     val stillVisible = RootManager.isRootGranted() &&
                         GameDetectorService.isPackageVisibleOrResumedTaskViaRoot(persistedSession)
                     if (!stillVisible) {
-                        Log.i(
-                            TAG,
-                            "Clearing stale persisted session '$persistedSession' (detector stopped and task not visible)"
-                        )
                         GameConfigManager.clearActiveSession(appCtx)
                         persistedSession = null
                     }
                 }
-                if (activeGame != null || pendingLaunch != null || persistedSession != null || standaloneActive) {
-                    Log.i(
-                        TAG,
-                        "Session active/launching/persisted (active=$activeGame, pending=$pendingLaunch, persisted=$persistedSession, standalone=$standaloneActive); skipping startup reconcile."
-                    )
-                    return false
-                }
 
-                val out = RustEngineBridge.execCliArgsOutput("reconcile", "0", context = appCtx)
-                val reverted = parseReconcileReverted(out)
-                if (reverted) {
-                    // Rust restore_default_mode() does not alter Android diagnostic settings keys,
-                    // so telemetryShieldEnabled preference must stay intact.
-                    Log.w(TAG, "Reconciled prior dirty state back to stock defaults via Rust engine")
-                    LiveLogger.i(TAG, "reconcileStartupState reverted dirty kernel state")
+                if (activeGame != null || pendingLaunch != null || persistedSession != null || standaloneActive) {
+                    false
                 } else {
-                    Log.d(TAG, "Startup state is clean. No reconcile needed.")
+                    val reverted = RustCore.isLoaded && RustCore.nativeEngineReconcileStartup(false)
+                    if (reverted) {
+                        LiveLogger.i(TAG, "Startup reconcile reverted leftover kernel state")
+                    }
+                    reverted
                 }
-                return reverted
             }
         } finally {
             GameDetectorService.notifyReconcileCompleted()
@@ -176,91 +156,61 @@ class KernelTuner {
         enableCpuLock: Boolean = true,
         touchProfile: TouchProfile = TouchProfile.defaultProfile(),
         enableBypassCharging: Boolean = true,
-        enableGyroLock: Boolean = true,
         enableThermalBypass: Boolean = true,
         enableFpsgoBypass: Boolean = true,
-        perfLevel: String = if (enableCpuLock) "extreme" else "balanced",
+        enableGyroLock: Boolean = true,
+        perfLevel: String = "extreme",
         refreshRate: Int = 120,
-        context: Context? = null
+        context: Context? = null,
+        saturationBoost: Float = 1.0f
     ): Boolean {
-        val ctx = getValidContext(context)
-        if (ctx != null) {
-            setAppContext(ctx)
-        }
-
-        val panelOrientation = PanelTouchController.resolvePanelOrientation(ctx)
-        val batteryFloor = ctx?.let { GameConfigManager.getBatteryProtectionFloor(it) } ?: 20
-        val maxBatTempC = ctx?.let { GameConfigManager.getThermalThresholdBattery(it) / 10.0f } ?: 48.0f
-
-        val tuningJson = buildApplyJsonPayload(
-            enableCpuLock = enableCpuLock,
-            touchProfile = touchProfile,
-            enableBypassCharging = enableBypassCharging,
-            enableThermalBypass = enableThermalBypass,
-            enableFpsgoBypass = enableFpsgoBypass,
-            perfLevel = perfLevel,
-            refreshRate = refreshRate,
-            panelOrientation = panelOrientation,
-            batteryFloor = batteryFloor,
-            maxBatTempC = maxBatTempC
+        val ctx = context?.applicationContext ?: context ?: appContext
+        setAppContext(ctx)
+        val orientation = PanelTouchController.resolvePanelOrientation(ctx)
+        val prefs = ctx?.let { GameConfigManager.globalPreferences(it) }
+        val floor = prefs?.batteryFloorPct ?: 20
+        val maxBat = (prefs?.batteryCutoffDeciC ?: 480) / 10.0f
+        val safeSat = sanitizeSaturation(saturationBoost)
+        val req = buildApplyRequest(
+            enableCpuLock, touchProfile, enableBypassCharging, enableThermalBypass, enableFpsgoBypass,
+            perfLevel, refreshRate, orientation, floor, maxBat, safeSat
         )
-        val rustLevel = tuningJson.optString("level", "Balanced")
-        val isBatterySaver = (rustLevel == "BatterySaver")
-
-        val applied = synchronized(tuningStateLock) {
-            val ok = RustEngineBridge.execCliArgs("apply-json", tuningJson.toString(), context = ctx)
-            if (!ok) {
-                Log.w(TAG, "apply-json returned false for level=$rustLevel")
-            }
-            ok
+        val ok = synchronized(tuningStateLock) {
+            RustCore.isLoaded && RustCore.nativeEngineApplyProfile(req.toString())
         }
-        LiveLogger.i(TAG, "applyExtremeMode level=$rustLevel thermalOff=$enableThermalBypass ok=$applied")
-
-        if (enableGyroLock && !isBatterySaver && ctx != null) {
+        val isEco = GameConfigManager.normalizePerfLevel(perfLevel) == "powersave"
+        if (ok && enableGyroLock && !isEco && ctx != null) {
             GyroBoostController.startGameSession(ctx)
         } else {
             GyroBoostController.stopGameSession()
         }
-        return applied
-    }
-
-    fun restoreDefaultMode(context: Context? = null): Boolean {
-        val ctx = getValidContext(context)
-        GyroBoostController.stopGameSession()
-        return synchronized(tuningStateLock) {
-            val restored = if (ctx != null) {
-                restoreAllToStock(ctx)
-            } else {
-                RustEngineBridge.execCliArgs("restore")
-            }
-            if (restored) {
-                RustEngineBridge.stopGuardDaemon()
-            } else {
-                Log.w(TAG, "Stock restore failed; keeping guard daemon armed for safety fallback")
-            }
-            LiveLogger.i(TAG, "restoreDefaultMode restored=$restored")
-            restored
-        }
-    }
-
-    fun restoreDefaultGovernor(context: Context? = null): Boolean {
-        val ctx = getValidContext(context)
-        // Attempt both restores unconditionally so a uclamp failure never skips PPM restoration.
-        val uclampOk = RustEngineBridge.execCliArgs("uclamp", "restore", context = ctx)
-        val ppmOk = RustEngineBridge.execCliArgs("ppm", "restore", context = ctx)
-        return uclampOk && ppmOk
-    }
-
-    fun setThermalDisabled(disabled: Boolean, context: Context? = null): Boolean {
-        val ctx = getValidContext(context)
-        val ok = synchronized(tuningStateLock) {
-            RustEngineBridge.execCliArgs("thermal", if (disabled) "on" else "off", context = ctx)
-        }
-        LiveLogger.i(TAG, "setThermalDisabled($disabled) -> $ok")
+        LiveLogger.i(TAG, "applyProfile level=$perfLevel hz=$refreshRate sat=$safeSat ok=$ok")
         return ok
     }
 
-    fun restoreThermalDefaults(context: Context? = null): Boolean {
-        return RustEngineBridge.execCliArgs("thermal", "off", context = getValidContext(context))
+    fun restoreDefaultMode(context: Context? = null): Boolean {
+        setAppContext(context)
+        GyroBoostController.stopGameSession()
+        val ok = synchronized(tuningStateLock) {
+            RustCore.isLoaded && RustCore.nativeEngineRestoreDefaultMode()
+        }
+        LiveLogger.i(TAG, "restoreDefaultMode ok=$ok")
+        return ok
     }
+
+    fun restoreDefaultGovernor(context: Context? = null): Boolean {
+        setAppContext(context)
+        return RustCore.isLoaded && RustCore.nativeEngineRestoreDefaultGovernor()
+    }
+
+    fun setThermalDisabled(disabled: Boolean, context: Context? = null): Boolean {
+        setAppContext(context)
+        val ok = synchronized(tuningStateLock) {
+            RustCore.isLoaded && RustCore.nativeEngineSetThermalDisabled(disabled)
+        }
+        LiveLogger.i(TAG, "setThermalDisabled($disabled) ok=$ok")
+        return ok
+    }
+
+    fun restoreThermalDefaults(context: Context? = null): Boolean = setThermalDisabled(false, context)
 }

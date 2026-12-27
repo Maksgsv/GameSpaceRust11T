@@ -1,11 +1,13 @@
 package com.agate.gamebooster
 
 import android.app.Application
+import android.content.ComponentCallbacks2
 import android.content.pm.ApplicationInfo
 import android.util.Log
 import com.agate.gamebooster.kernel.KernelTuner
 import com.agate.gamebooster.kernel.RustEngineBridge
 import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.nativecore.RustCore
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
@@ -19,15 +21,21 @@ import kotlinx.coroutines.launch
 
 class GameBoosterApp : Application() {
 
+    companion object {
+        const val TAG = "AgateBooster"
+    }
+
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
-        LiveLogger.init(this)
-        Log.i(TAG, "Initializing Agate Game Booster")
         val isDebuggable = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        RustCore.ensureBootstrapped(this, isDebuggable)
+        GameConfigManager.migrateLegacySharedPreferencesIfNeeded(this)
+        LiveLogger.init(this)
         KernelTuner.setAppContext(this)
         RootManager.init(isDebuggable)
+
         RootManager.requestRootAsync { granted ->
             if (granted) {
                 appScope.launch {
@@ -37,12 +45,12 @@ class GameBoosterApp : Application() {
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (e: Exception) {
-                        Log.w(TAG, "Startup root initialization failed: ${e.message}")
+                        Log.w(TAG, "Root bootstrap error: ${e.message}")
                     }
                 }
             }
-            if (GameConfigManager.isAutoDetectEnabled(this@GameBoosterApp) && !GameDetectorService.isRunning) {
-                GameDetectorService.startMonitoring(this@GameBoosterApp)
+            if (GameConfigManager.isAutoDetectEnabled(this) && !GameDetectorService.isRunning) {
+                GameDetectorService.startMonitoring(this)
             }
         }
     }
@@ -50,18 +58,14 @@ class GameBoosterApp : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         LiveLogger.w(TAG, "onTrimMemory level=$level")
-        if (level >= TRIM_MEMORY_UI_HIDDEN) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) {
             clearAppIconBitmapCache()
         }
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
-        LiveLogger.w(TAG, "onLowMemory")
+        LiveLogger.w(TAG, "onLowMemory clearing icon cache")
         clearAppIconBitmapCache()
-    }
-
-    companion object {
-        const val TAG = "AgateBooster"
     }
 }

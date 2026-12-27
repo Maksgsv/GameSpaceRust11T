@@ -1,5 +1,12 @@
 package com.agate.gamebooster.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,6 +18,7 @@ import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -18,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
@@ -36,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -50,14 +60,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.agate.gamebooster.ui.screens.dashboard.AddGameDialog
 import com.agate.gamebooster.ui.screens.dashboard.AdvancedGameProfileDialog
 import com.agate.gamebooster.ui.screens.dashboard.AuditDialog
+import com.agate.gamebooster.ui.screens.dashboard.CrosshairSettingsDialog
 import com.agate.gamebooster.ui.screens.dashboard.DashboardGameProfileUpdate
 import com.agate.gamebooster.ui.screens.dashboard.DashboardStateHolder
 import com.agate.gamebooster.ui.screens.dashboard.DashboardUiState
 import com.agate.gamebooster.ui.screens.dashboard.GamesTab
 import com.agate.gamebooster.ui.screens.dashboard.HardwareTuningTab
+import com.agate.gamebooster.ui.screens.dashboard.QuickToolsCustomizeDialog
 import com.agate.gamebooster.ui.screens.dashboard.SettingsTab
 import com.agate.gamebooster.ui.screens.dashboard.SidebarShortcutsDialog
 import com.agate.gamebooster.ui.screens.dashboard.collectSlice
+import com.agate.gamebooster.ui.screens.dashboard.rememberShimmerBrush
 import com.agate.gamebooster.ui.theme.AppIcons
 import java.util.Locale
 
@@ -93,18 +106,25 @@ fun DashboardScreen(stateHolder: DashboardStateHolder) {
         var hasPausedSinceAttach = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> hasPausedSinceAttach = true
+                Lifecycle.Event.ON_PAUSE -> {
+                    hasPausedSinceAttach = true
+                    stateHolder.stopMiniTelemetryPolling()
+                }
                 Lifecycle.Event.ON_RESUME -> {
                     if (hasPausedSinceAttach) {
                         hasPausedSinceAttach = false
                         stateHolder.onResume()
                     }
+                    stateHolder.startMiniTelemetryPolling()
                 }
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            stateHolder.stopMiniTelemetryPolling()
+        }
     }
 
     Box(
@@ -147,10 +167,22 @@ fun DashboardScreen(stateHolder: DashboardStateHolder) {
 @Composable
 private fun DashboardTabHost(stateHolder: DashboardStateHolder) {
     val selectedTab by stateHolder.collectSlice(DashboardUiState::selectedTab)
-    when (selectedTab) {
-        0 -> GamesTab(stateHolder = stateHolder)
-        1 -> SettingsTab(stateHolder = stateHolder)
-        2 -> HardwareTuningTab(stateHolder = stateHolder)
+    AnimatedContent(
+        targetState = selectedTab,
+        transitionSpec = {
+            val forward = targetState > initialState
+            val enterSlide = slideInHorizontally(animationSpec = tween(220)) { w -> if (forward) w / 18 else -w / 18 }
+            val exitSlide = slideOutHorizontally(animationSpec = tween(180)) { w -> if (forward) -w / 18 else w / 18 }
+            (fadeIn(animationSpec = tween(220)) + enterSlide)
+                .togetherWith(fadeOut(animationSpec = tween(180)) + exitSlide)
+        },
+        label = "dashboard_tab_host"
+    ) { tab ->
+        when (tab) {
+            0 -> GamesTab(stateHolder = stateHolder)
+            1 -> SettingsTab(stateHolder = stateHolder)
+            2 -> HardwareTuningTab(stateHolder = stateHolder)
+        }
     }
 }
 
@@ -159,6 +191,8 @@ private fun DashboardDialogsHost(stateHolder: DashboardStateHolder) {
     GameOptionsDialogHost(stateHolder)
     AddGameDialogHost(stateHolder)
     ShortcutsDialogHost(stateHolder)
+    QuickToolsDialogHost(stateHolder)
+    CrosshairDialogHost(stateHolder)
     AuditDialogHost(stateHolder)
 }
 
@@ -207,6 +241,33 @@ private fun ShortcutsDialogHost(stateHolder: DashboardStateHolder) {
             onDismiss = stateHolder::onShortcutsDialogDismissed
         )
     }
+}
+
+@Composable
+private fun QuickToolsDialogHost(stateHolder: DashboardStateHolder) {
+    val isOpen by stateHolder.collectSlice(DashboardUiState::isQuickToolsDialogOpen)
+    if (!isOpen) return
+    val tools by stateHolder.collectSlice(DashboardUiState::rightPanelTools)
+    val onDismiss = remember(stateHolder) { { stateHolder.setQuickToolsDialogOpen(false) } }
+    QuickToolsCustomizeDialog(
+        tools = tools,
+        onUpdateTools = stateHolder::updateRightPanelTools,
+        onResetTools = stateHolder::resetRightPanelTools,
+        onDismiss = onDismiss
+    )
+}
+
+@Composable
+private fun CrosshairDialogHost(stateHolder: DashboardStateHolder) {
+    val isOpen by stateHolder.collectSlice(DashboardUiState::isCrosshairDialogOpen)
+    if (!isOpen) return
+    val config by stateHolder.collectSlice(DashboardUiState::crosshairConfig)
+    val onDismiss = remember(stateHolder) { { stateHolder.setCrosshairDialogOpen(false) } }
+    CrosshairSettingsDialog(
+        config = config,
+        onUpdateConfig = stateHolder::updateCrosshairConfig,
+        onDismiss = onDismiss
+    )
 }
 
 @Composable
@@ -296,6 +357,7 @@ private fun DashboardNavRail(stateHolder: DashboardStateHolder) {
 private fun NavRailRamBadge(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
     val availableRamMb by stateHolder.collectSlice(DashboardUiState::availableRamMb)
+    val isTelemetryLoaded by stateHolder.collectSlice(DashboardUiState::isTelemetryLoaded)
     val ramDisplay = remember(availableRamMb) {
         if (availableRamMb > 0L) String.format(Locale.US, "%.1fG", availableRamMb / 1024f) else "--"
     }
@@ -317,12 +379,30 @@ private fun NavRailRamBadge(stateHolder: DashboardStateHolder) {
                 color = colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Bold
             )
-            Text(
-                text = ramDisplay,
-                fontSize = 10.5.sp,
-                color = colorScheme.primary,
-                fontWeight = FontWeight.Bold
-            )
+            AnimatedContent(
+                targetState = isTelemetryLoaded,
+                transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(140))) },
+                label = "nav_rail_ram"
+            ) { loaded ->
+                if (!loaded) {
+                    val shimmerBrush = rememberShimmerBrush()
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .width(34.dp)
+                            .height(12.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(shimmerBrush)
+                    )
+                } else {
+                    Text(
+                        text = ramDisplay,
+                        fontSize = 10.5.sp,
+                        color = colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
         }
     }
 }

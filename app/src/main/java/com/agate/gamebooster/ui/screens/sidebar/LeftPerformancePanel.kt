@@ -1,16 +1,27 @@
 package com.agate.gamebooster.ui.screens.sidebar
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.horizontalDrag
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -20,9 +31,22 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +81,8 @@ internal fun LeftPerformancePanel(
     onShowTouchSubPanelChange: (Boolean) -> Unit,
     onSelectPerfLevel: (String) -> Unit,
     onSelectRefreshRate: (Int) -> Unit,
+    onSaturationChange: (Float) -> Unit = {},
+    onSaturationCommit: (Float) -> Unit = {},
     onTouchProfileChange: (TouchProfile) -> Unit,
     onTouchProfileCommit: (TouchProfile) -> Unit,
     onToggleGyroLock: (Boolean) -> Unit,
@@ -122,6 +148,12 @@ internal fun LeftPerformancePanel(
                 }
             }
         }
+
+        SidebarSaturationCard(
+            saturation = state.saturationBoost,
+            onSaturationChange = onSaturationChange,
+            onSaturationCommit = onSaturationCommit
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             SidebarSectionLabel("Hardware Locks")
@@ -215,6 +247,155 @@ internal fun LeftPerformancePanel(
                     contentDescription = null,
                     tint = accent,
                     modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SidebarSaturationCard(
+    saturation: Float,
+    onSaturationChange: (Float) -> Unit,
+    onSaturationCommit: (Float) -> Unit
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val snapped = snapSaturationLevel(saturation)
+    val isBoosted = snapped > 1.005f
+    val fraction = ((snapped - SATURATION_MIN) / (SATURATION_MAX - SATURATION_MIN)).coerceIn(0f, 1f)
+    val valueText = formatSaturationLabel(snapped)
+    val currentValue by rememberUpdatedState(snapped)
+    val currentOnChange by rememberUpdatedState(onSaturationChange)
+    val currentOnCommit by rememberUpdatedState(onSaturationCommit)
+
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SidebarSectionLabel("Saturation Boost")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                if (isBoosted) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(colorScheme.surfaceContainerHigh)
+                            .border(0.6.dp, colorScheme.outlineVariant, CircleShape)
+                            .clickable(role = Role.Button) {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                currentOnChange(SATURATION_MIN)
+                                currentOnCommit(SATURATION_MIN)
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "1.0x",
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = colorScheme.primary,
+                            style = CompactTextStyle
+                        )
+                    }
+                }
+                Text(
+                    text = if (isBoosted) valueText else "$valueText Stock",
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = if (isBoosted) colorScheme.primary else colorScheme.onSurfaceVariant,
+                    style = CompactTextStyle.copy(fontFeatureSettings = "tnum")
+                )
+            }
+        }
+
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = colorScheme.surfaceContainerLowest.copy(alpha = 0.72f),
+            border = BorderStroke(
+                width = if (isBoosted) 0.85.dp else 0.6.dp,
+                color = if (isBoosted) colorScheme.primary.copy(alpha = 0.65f) else colorScheme.outlineVariant.copy(alpha = 0.65f)
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics(mergeDescendants = true) {
+                    contentDescription = "Saturation Boost"
+                    stateDescription = valueText
+                    progressBarRangeInfo = ProgressBarRangeInfo(current = snapped, range = SATURATION_RANGE, steps = 19)
+                    setProgress { target ->
+                        if (!target.isFinite()) return@setProgress false
+                        val next = snapSaturationLevel(target)
+                        currentOnChange(next)
+                        currentOnCommit(next)
+                        true
+                    }
+                }
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 2.dp)
+                    .height(28.dp)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown()
+                            down.consume()
+                            val widthPx = size.width.toFloat().coerceAtLeast(1f)
+                            var lastSnapped = currentValue
+                            val first = snapSaturationLevel(computeSliderValue(down.position.x, widthPx, SATURATION_RANGE))
+                            var latest = first
+                            if (first != lastSnapped) {
+                                lastSnapped = first
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            currentOnChange(first)
+                            horizontalDrag(down.id) { change ->
+                                change.consume()
+                                val next = snapSaturationLevel(computeSliderValue(change.position.x, widthPx, SATURATION_RANGE))
+                                latest = next
+                                if (next != lastSnapped) {
+                                    lastSnapped = next
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    currentOnChange(next)
+                                }
+                            }
+                            currentOnCommit(latest)
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart
+            ) {
+                val thumbSize = 12.dp
+                val thumbSizePx = with(density) { thumbSize.toPx() }
+                val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(thumbSizePx)
+                val thumbOffsetDp = with(density) { ((maxWidthPx - thumbSizePx) * fraction).toDp() }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.surfaceContainerHighest)
+                )
+                Box(
+                    modifier = Modifier
+                        .width(thumbOffsetDp + (thumbSize / 2))
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colorScheme.primary)
+                )
+                Box(
+                    modifier = Modifier
+                        .offset(x = thumbOffsetDp)
+                        .size(thumbSize)
+                        .clip(CircleShape)
+                        .background(colorScheme.primary)
                 )
             }
         }

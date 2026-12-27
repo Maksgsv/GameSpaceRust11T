@@ -13,7 +13,9 @@ import androidx.core.app.*
 import androidx.core.content.ContextCompat
 import com.agate.gamebooster.kernel.*
 import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.nativecore.RustCore
 import com.agate.gamebooster.root.*
+import org.json.JSONArray
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.*
@@ -57,37 +59,60 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         private val _lastReconcileEvent = MutableStateFlow(0L); val lastReconcileEvent: StateFlow<Long> = _lastReconcileEvent.asStateFlow()
         internal fun notifyReconcileCompleted() { _lastReconcileEvent.value = reconcileCounter.incrementAndGet() }
 
-        private val IGNORED_PKGS = setOf("com.android.systemui", "android", "com.android.permissioncontroller", "com.google.android.permissioncontroller", "com.android.packageinstaller", "com.google.android.packageinstaller", "com.android.gms", "com.android.vending", "com.android.webview", "com.google.android.webview", "com.android.inputmethod.latin")
-        internal fun isThermalReadingValid(tempC: Float) = tempC.isFinite() && tempC > 0f
-        internal fun isThermalThresholdExceeded(tempC: Float, thresholdC: Float) = isThermalReadingValid(tempC) && thresholdC.isFinite() && tempC >= thresholdC
-        internal fun computeUsageEventWindowStart(lastEventTimestampMs: Long, nowMs: Long) = when {
-            nowMs <= 0L -> 0L; lastEventTimestampMs <= 0L || lastEventTimestampMs > nowMs + 1_000L -> (nowMs - 2_000L).coerceAtLeast(0L)
-            else -> (lastEventTimestampMs - 500L).coerceAtLeast((nowMs - 8_000L).coerceAtLeast(0L))
+        internal fun isThermalReadingValid(tempC: Float): Boolean =
+            RustCore.nativeDetectorIsThermalValid(tempC)
+        internal fun isThermalThresholdExceeded(tempC: Float, thresholdC: Float): Boolean =
+            RustCore.nativeDetectorIsThermalExceeded(tempC, thresholdC)
+        internal fun computeUsageEventWindowStart(lastEventTimestampMs: Long, nowMs: Long): Long =
+            RustCore.nativeDetectorComputeWindowStart(lastEventTimestampMs, nowMs)
+        internal fun isIgnoredTransitionPackageName(packageName: String): Boolean =
+            RustCore.nativeDetectorIsIgnoredPkg(packageName)
+        internal fun selectLatestForegroundEvent(
+            events: Sequence<Pair<String, Long>>,
+            lastEventTimestampMs: Long,
+            isIgnored: (String) -> Boolean = ::isIgnoredTransitionPackageName
+        ): Pair<String?, Long> {
+            val arr = JSONArray()
+            for ((p, t) in events) {
+                if (isIgnored !== ::isIgnoredTransitionPackageName && isIgnored(p)) continue
+                arr.put(JSONObject().put("packageName", p).put("timestampMs", t))
+            }
+            val obj = RustCore.parseJsonObjectOrNull(
+                RustCore.nativeDetectorSelectLatestEventJson(arr.toString(), lastEventTimestampMs)
+            ) ?: return null to lastEventTimestampMs
+            val pkg = if (obj.isNull("packageName")) null else obj.optString("packageName", "").takeIf { it.isNotEmpty() }
+            return pkg to obj.optLong("nextCursorMs", lastEventTimestampMs)
         }
-        internal fun isIgnoredTransitionPackageName(packageName: String): Boolean {
-            val l = packageName.lowercase(Locale.ROOT); val s = l.split('.')
-            return l.startsWith("com.agate.gamebooster") || packageName in IGNORED_PKGS || "inputmethod" in l || "keyboard" in l || "ime" in s || s.any { it == "login" || it == "auth" || it == "oauth" }
-        }
-        internal fun selectLatestForegroundEvent(events: Sequence<Pair<String, Long>>, lastEventTimestampMs: Long, isIgnored: (String) -> Boolean = ::isIgnoredTransitionPackageName): Pair<String?, Long> {
-            var pkg: String? = null; var ts = lastEventTimestampMs
-            for ((p, t) in events) if (p.isNotEmpty() && !isIgnored(p) && t >= ts) { ts = t; pkg = p }
-            return pkg to (if (pkg != null) ts + 1L else lastEventTimestampMs)
-        }
-        internal fun parseProcCheckResponse(lines: List<String>): Pair<Set<String>, String?> = runCatching {
-            val obj = JSONObject(RustEngineBridge.extractLastJsonLine(lines) ?: return emptySet<String>() to null)
-            val alive = buildSet { obj.optJSONArray("alive")?.let { a -> for (i in 0 until a.length()) a.optString(i, "").trim().takeIf { it.isNotEmpty() && it != "null" }?.let(::add) } }
+        internal fun parseProcCheckResponse(lines: List<String>): Pair<Set<String>, String?>? {
+            val obj = RustCore.parseJsonObjectOrNull(
+                RustCore.nativeDetectorParseProcCheckJson(RustCore.stringListToJsonArray(lines))
+            ) ?: return null
+            val alive = buildSet {
+                obj.optJSONArray("alive")?.let { a ->
+                    for (i in 0 until a.length()) {
+                        a.optString(i, "").trim().takeIf { it.isNotEmpty() && it != "null" }?.let(::add)
+                    }
+                }
+            }
             val fg = if (obj.isNull("foreground")) null else obj.optString("foreground", "").trim().takeIf { it.isNotEmpty() && it != "null" }
-            alive to fg
-        }.getOrDefault(emptySet<String>() to null)
+            return alive to fg
+        }
         fun isPackageVisibleOrResumedTaskViaRoot(packageName: String): Boolean {
-            val t = packageName.trim(); if (t.isEmpty() || !RootManager.isRootGranted()) return false
-            return parseProcCheckResponse(RustEngineBridge.execCliArgsOutput("proc-check", t, context = activeRef?.get()?.applicationContext ?: KernelTuner.getAppContextOrNull())).second == t
+            if (packageName.isBlank() || !RootManager.isRootGranted() || !RustCore.isLoaded) return false
+            return RustCore.nativeDetectorIsPackageVisible(packageName)
         }
         fun startMonitoring(context: Context) { if (GameConfigManager.isAutoDetectEnabled(context) && GameConfigManager.getEnabledPackages(context).isNotEmpty()) startFgs(context, Intent(context, GameDetectorService::class.java)) }
         fun stopMonitoring(context: Context) { if (isRunning) runCatching { context.stopService(Intent(context, GameDetectorService::class.java)) } }
         fun markManualLaunchPending(packageName: String) { pendingManualLaunchPackage = packageName }
         fun clearManualLaunchPending(packageName: String) { if (pendingManualLaunchPackage == packageName) pendingManualLaunchPackage = null }
-        fun notifyManualLaunch(context: Context, packageName: String) { pendingManualLaunchPackage = packageName; sessionGeneration.incrementAndGet(); startFgs(context, Intent(context, GameDetectorService::class.java).setAction("MANUAL").putExtra("pkg", packageName)) }
+        fun notifyManualLaunch(context: Context, packageName: String): Boolean {
+            pendingManualLaunchPackage = packageName
+            sessionGeneration.incrementAndGet()
+            val started = startFgs(context, Intent(context, GameDetectorService::class.java)
+                .setAction("MANUAL").putExtra("pkg", packageName))
+            if (!started) clearManualLaunchPending(packageName)
+            return started
+        }
         fun stopManualLaunchIfActive(context: Context, packageName: String) {
             val pkg = packageName.trim(); if (pkg.isEmpty()) return; val appCtx = context.applicationContext
             val wasPending = (pendingManualLaunchPackage == pkg).also { if (it) pendingManualLaunchPackage = null }
@@ -103,8 +128,43 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         }
         fun notifyThresholdsUpdated(@Suppress("UNUSED_PARAMETER") context: Context) { if (isRunning && (activeGamePackage != null || standaloneTuningActive)) activeRef?.get()?.let { s -> s.scope.launch(Dispatchers.IO) { launchGuard(s.applicationContext, s.currentGame ?: s.manualPkg) } } }
         internal fun notifyStandaloneOverlayStopped() { standaloneTuningActive = false; if (activeGamePackage == null && pendingManualLaunchPackage == null) { sessionThermalBypassApplied = false; isThermalBypassTripped = false }; activeRef?.get()?.let { s -> s.scope.launch { if (s.currentGame == null && s.manualPkg == null) { s.safetyJob?.cancel(); s.safetyJob = null; s.stopIfIdle() } } } }
-        private fun launchGuard(ctx: Context, pkg: String?) = runCatching { DetachedGuardManager.startGuard(Process.myPid(), GameConfigManager.getBatteryProtectionFloor(ctx), GameConfigManager.getThermalThresholdBattery(ctx), GameConfigManager.getThermalThresholdSoc(ctx), ctx, pkg, 90) }.onFailure { if (it is CancellationException) throw it }
-        private fun startFgs(ctx: Context, intent: Intent) = try { ctx.startForegroundService(intent); true } catch (e: Exception) { Log.w(TAG, "FGS failed: ${e.message}"); false }
+        private fun launchGuard(ctx: Context, pkg: String?): Boolean = try {
+            val prefs = GameConfigManager.globalPreferences(ctx)
+            DetachedGuardManager.startGuard(Process.myPid(), prefs.batteryFloorPct,
+                prefs.batteryCutoffDeciC, prefs.socCutoffMilliC, ctx, pkg, 90)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "Guard startup failed", e)
+            false
+        }
+
+        internal fun applyGuardedProfile(ctx: Context, tuner: KernelTuner, pkg: String): Boolean {
+            val app = GameConfigManager.resolveGameProfile(ctx, pkg)
+            if (!launchGuard(ctx, pkg)) return false
+            return tuner.applyExtremeMode(
+                enableCpuLock = app.isCpuLockEnabled,
+                touchProfile = app.touchProfile,
+                enableBypassCharging = app.isBypassEnabled,
+                enableThermalBypass = GameConfigManager.isThermalBypassEnabled(ctx),
+                enableFpsgoBypass = app.isFpsgoDisabled,
+                enableGyroLock = app.isGyroLockEnabled,
+                perfLevel = app.perfLevel,
+                refreshRate = app.refreshRate,
+                context = ctx,
+                saturationBoost = app.saturationBoost
+            )
+        }
+
+        internal fun shouldMonitor(hasTargets: Boolean, hasSession: Boolean): Boolean =
+            hasTargets || hasSession
+
+        private fun startFgs(ctx: Context, intent: Intent) = try {
+            ctx.startForegroundService(intent) != null
+        } catch (e: Exception) {
+            Log.w(TAG, "FGS failed: ${e.message}")
+            false
+        }
     }
     override fun onCreate() {
         super.onCreate(); isRunning = true; activeRef = WeakReference(this); instGen = instCounter.incrementAndGet(); LiveLogger.i(TAG, "service onCreate")
@@ -117,7 +177,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         when (intent?.action) {
             "MANUAL" -> { intent.getStringExtra("pkg")?.trim()?.takeIf { it.isNotEmpty() }?.let { pkg -> reconciled = true; standaloneTuningActive = false; manualPkg = pkg; exitJob?.cancel(); exitJob = null; sessionGeneration.incrementAndGet(); scope.launch { activateSession(pkg, true) } }; startMonitorLoop() }
             "TUNING" -> onSidebarTuning(intent.getStringExtra("perf") ?: "extreme", intent.getBooleanExtra("tb", true))
-            else -> startMonitorLoop(intent == null)
+            else -> startMonitorLoop()
         }
         return START_STICKY
     }
@@ -134,12 +194,16 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         startSafetyWatchdog(); if (hasAutoTargets(applicationContext) || currentGame != null) startMonitorLoop()
     }
 
-    private fun startMonitorLoop(stopIfIdle: Boolean = false) {
+    private fun startMonitorLoop() {
         if (monitorJob?.isActive == true) return
         val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager; val appCtx = applicationContext
         monitorJob = scope.launch(Dispatchers.IO) {
             if (!reconciled && currentGame == null && manualPkg == null && pendingManualLaunchPackage == null && !standaloneTuningActive) { reconciled = true; runCatching { recoverOrReconcileStartup(appCtx, usm) }.onFailure { if (it is CancellationException) throw it } }
-            if ((stopIfIdle || !hasAutoTargets(appCtx)) && currentGame == null && manualPkg == null && pendingManualLaunchPackage == null && !standaloneTuningActive) { withContext(Dispatchers.Main) { stopIfIdle() }; return@launch }
+            val hasSession = currentGame != null || manualPkg != null || pendingManualLaunchPackage != null || standaloneTuningActive
+            if (!shouldMonitor(hasAutoTargets(appCtx), hasSession)) {
+                withContext(Dispatchers.Main) { stopIfIdle() }
+                return@launch
+            }
             if (currentGame == null && manualPkg == null && hasAutoTargets(appCtx)) { delay(350L); if (screenOn && !isLocked()) queryForeground(appCtx, usm, 120_000L)?.let { if (currentGame == null) withContext(Dispatchers.Main) { handleTransition(it) } } }
             var idleTicks = 0
             while (isActive) {
@@ -151,10 +215,20 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
                         idleTicks++; val active = currentGame
                         if (RootManager.isRootGranted() && (!hasUsage || (active != null && idleTicks % 6 == 0))) {
                             val pkgs = (GameConfigManager.getEnabledPackages(appCtx) + listOfNotNull(active, manualPkg)).distinct().toTypedArray()
-                            val (alive, fg) = if (pkgs.isNotEmpty()) parseProcCheckResponse(RustEngineBridge.execCliArgsOutput("proc-check", *pkgs, context = appCtx)) else emptySet<String>() to null
-                            if (!fg.isNullOrEmpty() && (fg != active || exitJob != null)) { idleTicks = 0; withContext(Dispatchers.Main) { handleTransition(fg) } }
-                            else if (active != null && active !in alive) withContext(Dispatchers.Main) { stopGameSession(active) }
-                            else if (active != null && !hasUsage && fg == null) withContext(Dispatchers.Main) { scheduleExitGrace(active) }
+                            if (pkgs.isNotEmpty()) {
+                                val probe = parseProcCheckResponse(RustEngineBridge.execCliArgsOutput("proc-check", *pkgs, context = appCtx))
+                                // A timeout or malformed reply is inconclusive. Retry on the next poll.
+                                if (probe == null) idleTicks = 5
+                                else {
+                                    val (alive, fg) = probe
+                                    if (fg != null && (fg != active || exitJob != null)) {
+                                        idleTicks = 0
+                                        withContext(Dispatchers.Main) { handleTransition(fg) }
+                                    } else if (active != null && (active !in alive || (!hasUsage && fg == null))) {
+                                        withContext(Dispatchers.Main) { scheduleExitGrace(active) }
+                                    }
+                                }
+                            }
                         }
                     }
                     withTimeoutOrNull(if (currentGame != null || exitJob != null) 1200L else if (idleTicks >= 5) 2000L else 1000L) { wakeSignal.receive() }
@@ -177,15 +251,20 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         if (UsageMonitorHelper.hasUsageStatsAccess(appCtx)) queryUsageEvents(usm, windowMs)?.let { return it }
         if (!RootManager.isRootGranted()) return null
         val pkgs = (GameConfigManager.getEnabledPackages(appCtx) + listOfNotNull(currentGame, manualPkg, GameConfigManager.getActiveSessionPackage(appCtx))).distinct().toTypedArray()
-        return if (pkgs.isEmpty()) null else parseProcCheckResponse(RustEngineBridge.execCliArgsOutput("proc-check", *pkgs, context = appCtx)).second
+        return if (pkgs.isEmpty()) null else parseProcCheckResponse(RustEngineBridge.execCliArgsOutput("proc-check", *pkgs, context = appCtx))?.second
     }
     private suspend fun recoverOrReconcileStartup(appCtx: Context, usm: UsageStatsManager?) {
         val hasRoot = RootManager.ensureRootGranted(); if (hasRoot) UsageMonitorHelper.ensurePermissionsAndCleanLegacy(context = appCtx)
         if (currentGame != null || manualPkg != null || pendingManualLaunchPackage != null || standaloneTuningActive) return
         val persisted = GameConfigManager.getActiveSessionPackage(appCtx); val wasManual = GameConfigManager.wasActiveSessionManual(appCtx)
         val interactive = screenOn && !isLocked(); val fg = if (interactive) queryForeground(appCtx, usm) else null
-        val recovery = fg?.takeIf { GameConfigManager.isGameEnabled(appCtx, it) || (wasManual && it == persisted) } ?: persisted?.takeIf { fg == null && interactive && hasRoot && isPackageVisibleOrResumedTaskViaRoot(it) && (GameConfigManager.isGameEnabled(appCtx, it) || wasManual) }
-        if (recovery != null) { if (wasManual && recovery == persisted) manualPkg = recovery; withContext(Dispatchers.Main) { activateSession(recovery, false) }; return }
+        val recovery = fg?.takeIf { (GameConfigManager.isAutoDetectEnabled(appCtx) && GameConfigManager.isGameEnabled(appCtx, it)) || (wasManual && it == persisted) } ?: persisted?.takeIf { fg == null && interactive && hasRoot && isPackageVisibleOrResumedTaskViaRoot(it) && ((GameConfigManager.isAutoDetectEnabled(appCtx) && GameConfigManager.isGameEnabled(appCtx, it)) || wasManual) }
+        if (recovery != null) {
+            if (hasRoot && !FloatingOverlayService.isRunning) RustCore.nativeSidebarRestoreMultiWindow()
+            if (wasManual && recovery == persisted) manualPkg = recovery
+            withContext(Dispatchers.Main) { activateSession(recovery, false) }
+            return
+        }
         if (!persisted.isNullOrEmpty()) GameConfigManager.clearActiveSession(appCtx)
         if (currentGame == null && manualPkg == null && pendingManualLaunchPackage == null && !standaloneTuningActive) kernelTuner.reconcileStartupState(appCtx)
     }
@@ -204,32 +283,77 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         screenJob = scope.launch { val stillIn = withContext(Dispatchers.IO) { val fg = queryForeground(applicationContext, usm); fg == active || (fg == null && isPackageVisibleOrResumedTaskViaRoot(active)) }; if (!screenOn || isLocked() || currentGame != active) { if (currentGame != active) suspendedOff = false; return@launch }; suspendedOff = false; if (stillIn) activateSession(active, false) else stopGameSession(active) }
     }
     private fun handleTransition(pkg: String) {
-        if (GameConfigManager.isGameEnabled(this, pkg) || pkg == manualPkg) { exitJob?.cancel(); exitJob = null; if (desiredPkg != pkg || currentGame != pkg) scope.launch { activateSession(pkg, false) } }
+        if (pendingManualLaunchPackage != null) return
+        if (pkg == manualPkg || (GameConfigManager.isAutoDetectEnabled(this) && GameConfigManager.isGameEnabled(this, pkg))) { exitJob?.cancel(); exitJob = null; if (desiredPkg != pkg || currentGame != pkg) scope.launch { activateSession(pkg, false) } }
         else if (!isIgnoredTransitionPackageName(pkg)) currentGame?.let { scheduleExitGrace(it) }
     }
     private fun scheduleExitGrace(departing: String) {
         if (exitJob?.isActive == true) return; val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager; val appCtx = applicationContext; val waitMs = maxOf(2500L, manualGraceUntilMs - SystemClock.uptimeMillis() + 150L)
-        exitJob = scope.launch { try { delay(waitMs); if (currentGame == departing && screenOn && !isLocked() && !withContext(Dispatchers.IO) { val fg = queryForeground(appCtx, usm, waitMs + 1500L); fg == departing || (fg == null && isPackageVisibleOrResumedTaskViaRoot(departing)) }) stopGameSession(departing) } finally { exitJob = null } }
+        exitJob = scope.launch {
+            try {
+                delay(waitMs)
+                if (currentGame != departing || !screenOn || isLocked()) return@launch
+                val left = withContext(Dispatchers.IO) {
+                    val fg = queryForeground(appCtx, usm, waitMs + 1500L)
+                    if (fg != null) return@withContext fg != departing
+                    if (!RootManager.isRootGranted()) return@withContext false
+                    val probe = parseProcCheckResponse(RustEngineBridge.execCliArgsOutput("proc-check", departing, context = appCtx))
+                    probe != null && probe.second != departing
+                }
+                if (left && currentGame == departing && screenOn && pendingManualLaunchPackage == null) stopGameSession(departing)
+            } finally {
+                if (exitJob == coroutineContext[Job]) exitJob = null
+            }
+        }
     }
     private suspend fun activateSession(pkg: String, preTuned: Boolean) {
         desiredPkg = pkg; transitionMutex.withLock {
-            if (desiredPkg != pkg) return; val appCtx = applicationContext; screenJob?.cancel(); screenJob = null; suspendedOff = false; standaloneTuningActive = false; sessionGeneration.incrementAndGet()
+            if (desiredPkg != pkg) return; val appCtx = applicationContext; if (screenJob != currentCoroutineContext()[Job]) screenJob?.cancel(); screenJob = null; suspendedOff = false; standaloneTuningActive = false; sessionGeneration.incrementAndGet()
             if (preTuned) { lastEventTsMs = System.currentTimeMillis(); manualGraceUntilMs = SystemClock.uptimeMillis() + 3000L }
-            currentGame = pkg; _activeGamePackageFlow.value = pkg; pendingManualLaunchPackage = null; lastRot = PanelTouchController.resolvePanelOrientation(appCtx)
-            withContext(Dispatchers.IO) { sessionLifecycleMutex.withLock {
-                if (currentGame == pkg && desiredPkg == pkg) { val perf = GameConfigManager.getGamePerfLevel(appCtx, pkg); val tb = GameConfigManager.isThermalBypassEnabled(appCtx)
-                sessionThermalBypassApplied = tb && perf != "powersave"; isThermalBypassTripped = false; GameConfigManager.setActiveSession(appCtx, pkg, preTuned || manualPkg == pkg); LiveLogger.i(TAG, "activate $pkg perf=$perf thermalOff=$tb")
-                if (!preTuned) kernelTuner.applyExtremeMode(perf == "extreme", GameConfigManager.getCustomTouchProfile(appCtx, pkg), GameConfigManager.isAppBypassCharging(appCtx, pkg), GameConfigManager.isAppGyroLockEnabled(appCtx, pkg), tb, GameConfigManager.isAppFpsgoDisabled(appCtx, pkg), perf, GameConfigManager.getGameRefreshRate(appCtx, pkg), appCtx)
-            } } }
-            if (desiredPkg != pkg) return; if (!displayReg) (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.let { it.registerDisplayListener(this, null); displayReg = true }
-            syncOrientation(preTuned, if (preTuned) 350L else 450L); startSafetyWatchdog()
+            lastRot = PanelTouchController.resolvePanelOrientation(appCtx)
+            val ready = withContext(Dispatchers.IO) {
+                sessionLifecycleMutex.withLock session@{
+                    if (desiredPkg != pkg || (!preTuned && pendingManualLaunchPackage != null)) return@session false
+                    val rooted = RootManager.isRootGranted()
+                    val applied = preTuned || (rooted && runCatching {
+                        applyGuardedProfile(appCtx, kernelTuner, pkg)
+                    }.onFailure { if (it is CancellationException) throw it }.getOrDefault(false))
+                    if (rooted && !applied) return@session false
+                    if (!GameConfigManager.setActiveSession(appCtx, pkg, preTuned || manualPkg == pkg)) {
+                        LiveLogger.w(TAG, "Could not save active session")
+                        return@session false
+                    }
+                    val perf = GameConfigManager.getGamePerfLevel(appCtx, pkg)
+                    sessionThermalBypassApplied = applied && perf != "powersave" && GameConfigManager.isThermalBypassEnabled(appCtx)
+                    isThermalBypassTripped = false
+                    LiveLogger.i(TAG, "activate $pkg perf=$perf applied=$applied")
+                    true
+                }
+            }
+            if (!ready) {
+                if (desiredPkg == pkg && (pendingManualLaunchPackage == null || preTuned)) {
+                    clearManualLaunchPending(pkg)
+                    scope.launch { stopGameSession(pkg) }
+                }
+                return
+            }
+            if (desiredPkg != pkg) return
+            currentGame = pkg
+            _activeGamePackageFlow.value = pkg
+            clearManualLaunchPending(pkg)
+            if (!displayReg) (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.let { it.registerDisplayListener(this, null); displayReg = true }
+            syncOrientation(preTuned, if (preTuned) 350L else 450L)
+            startSafetyWatchdog(guardReady = true)
             if (GameConfigManager.isAppOverlayEnabled(appCtx, pkg) && Settings.canDrawOverlays(this)) runCatching { startForegroundService(Intent(this, FloatingOverlayService::class.java).putExtra(FloatingOverlayService.EXTRA_GAME_PACKAGE, pkg)) } else runCatching { stopService(Intent(this, FloatingOverlayService::class.java)) }
         }
     }
     private suspend fun stopGameSession(expectedPkg: String? = null) {
         if (expectedPkg != null && desiredPkg != expectedPkg) return; desiredPkg = null; transitionMutex.withLock {
             if (desiredPkg != null) return; LiveLogger.i(TAG, "stopSession ${currentGame ?: manualPkg}"); orientJob?.cancel(); lastRot = -1; if (displayReg) { runCatching { (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(this) }; displayReg = false }
-            screenJob?.cancel(); safetyJob?.cancel(); safetyJob = null; suspendedOff = false; pendingRestore = true
+            val caller = currentCoroutineContext()[Job]
+            if (screenJob != caller) screenJob?.cancel()
+            if (safetyJob != caller) safetyJob?.cancel()
+            safetyJob = null; suspendedOff = false; pendingRestore = true
             currentGame = null; _activeGamePackageFlow.value = null; pendingManualLaunchPackage = null; standaloneTuningActive = false; sessionThermalBypassApplied = false; isThermalBypassTripped = false
             val appCtx = applicationContext; val wasManualOnly = manualPkg != null && !hasAutoTargets(appCtx); manualPkg = null
             runCatching { stopService(Intent(this, FloatingOverlayService::class.java)) }; val stopGen = sessionGeneration.incrementAndGet()
@@ -237,10 +361,17 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
             if (wasManualOnly || !hasAutoTargets(appCtx)) stopIfIdle()
         }
     }
-    private fun startSafetyWatchdog() {
+    private fun startSafetyWatchdog(guardReady: Boolean = false) {
         safetyJob?.cancel(); isThermalBypassTripped = false; val appCtx = applicationContext
         safetyJob = scope.launch(Dispatchers.IO) {
-            launchGuard(appCtx, currentGame ?: manualPkg)
+            val watchdog = currentCoroutineContext()[Job]
+            fun stopUnguardedSession() {
+                scope.launch { if (safetyJob === watchdog) stopGameSession(currentGame) }
+            }
+            if (!guardReady && !launchGuard(appCtx, currentGame ?: manualPkg)) {
+                stopUnguardedSession()
+                return@launch
+            }
             while (isActive && (currentGame != null || standaloneTuningActive)) {
                 try {
                     val floor = GameConfigManager.getBatteryProtectionFloor(appCtx)
@@ -248,7 +379,11 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
                     val status = if (RootManager.isRootGranted()) RustEngineBridge.execStatusJson(appCtx) else null
                     kernelTuner.power.checkAndEnforceFloor(floor, prefetchedStatus = status, hasPrefetchedStatus = (status != null))
                     if (status != null && (status.isNull("guardPid") || status.optInt("guardPid", -1) <= 0) && RootManager.isRootGranted()) {
-                        LiveLogger.w(TAG, "guard-daemon missing; relaunching"); launchGuard(appCtx, currentGame ?: manualPkg)
+                        LiveLogger.w(TAG, "guard-daemon missing; relaunching")
+                        if (!launchGuard(appCtx, currentGame ?: manualPkg)) {
+                            stopUnguardedSession()
+                            return@launch
+                        }
                     }
                 } catch (ce: CancellationException) { throw ce } catch (e: Exception) { Log.w(TAG, "Safety error: ${e.message}") }
                 delay(8000L)
@@ -260,7 +395,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         super.onDestroy(); isRunning = false; if (activeRef?.get() === this) activeRef = null; LiveLogger.i(TAG, "service onDestroy")
         if (displayReg) { runCatching { (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.unregisterDisplayListener(this) }; displayReg = false }
         if (receiverReg) { runCatching { unregisterReceiver(screenReceiver) }; receiverReg = false }
-        val hadActive = currentGame != null || manualPkg != null || pendingManualLaunchPackage != null || standaloneTuningActive || pendingRestore
+        val hadActive = desiredPkg != null || currentGame != null || manualPkg != null || pendingManualLaunchPackage != null || standaloneTuningActive || pendingRestore
         val destroyGen = sessionGeneration.get(); val destroyInstGen = instGen; val appCtx = applicationContext
         desiredPkg = null; currentGame = null; manualPkg = null; _activeGamePackageFlow.value = null; pendingManualLaunchPackage = null; standaloneTuningActive = false; sessionThermalBypassApplied = false; isThermalBypassTripped = false; suspendedOff = false
         wakeSignal.close(); scope.cancel(); GyroBoostController.stopGameSession(); runCatching { stopService(Intent(this, FloatingOverlayService::class.java)) }

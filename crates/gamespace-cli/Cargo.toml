@@ -1,0 +1,23 @@
+[package]
+name = "gamespace-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Root CLI executable and detached guard/uinput daemons for Xiaomi 11T (agate)"
+
+[[bin]]
+name = "gamespace_cli"
+path = "src/main.rs"
+
+[dependencies]
+gamespace-hardware = { path = "../gamespace-hardware" }
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

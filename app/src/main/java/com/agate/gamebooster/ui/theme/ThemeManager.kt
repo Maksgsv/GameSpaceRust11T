@@ -9,6 +9,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
+import com.agate.gamebooster.nativecore.RustCore
+import org.json.JSONObject
 
 enum class ColorPaletteMode {
     SYSTEM,
@@ -158,14 +160,14 @@ object ThemeManager {
         raw: String?,
         sdkInt: Int = Build.VERSION.SDK_INT
     ): ColorPaletteMode {
+        if (RustCore.isLoaded) {
+            val name = RustCore.nativeConfigParseColorPaletteMode(raw ?: "", sdkInt)
+            return try { ColorPaletteMode.valueOf(name) } catch (_: Exception) { ColorPaletteMode.EMERALD }
+        }
         val parsed = if (raw.isNullOrBlank()) {
             ColorPaletteMode.EMERALD
         } else {
-            try {
-                ColorPaletteMode.valueOf(raw.trim())
-            } catch (_: Exception) {
-                ColorPaletteMode.EMERALD
-            }
+            try { ColorPaletteMode.valueOf(raw.trim()) } catch (_: Exception) { ColorPaletteMode.EMERALD }
         }
         return if (parsed == ColorPaletteMode.SYSTEM && !isDynamicColorSupported(sdkInt)) {
             ColorPaletteMode.EMERALD
@@ -175,24 +177,23 @@ object ThemeManager {
     }
 
     fun init(context: Context) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val savedColor = try {
-            prefs.getString(KEY_COLOR_MODE, ColorPaletteMode.EMERALD.name)
-        } catch (_: ClassCastException) {
-            null
-        }
+        RustCore.ensureBootstrapped(context)
+        val snap = RustCore.parseJsonObjectOrNull(RustCore.nativeConfigSnapshotJson())
+        val savedColor = snap?.optString("colorPaletteMode", ColorPaletteMode.EMERALD.name)
         currentColorMode = parseColorPaletteMode(savedColor)
     }
 
     fun setColorMode(context: Context, mode: ColorPaletteMode) {
+        RustCore.ensureBootstrapped(context)
         val resolved = if (mode == ColorPaletteMode.SYSTEM && !isDynamicColorSupported()) {
             ColorPaletteMode.EMERALD
         } else {
             mode
         }
         currentColorMode = resolved
-        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit().putString(KEY_COLOR_MODE, resolved.name).apply()
+        if (RustCore.isLoaded) {
+            RustCore.nativeConfigUpdateJson(JSONObject().put("colorPaletteMode", resolved.name).toString())
+        }
     }
 
     fun buildM3DarkColorScheme(

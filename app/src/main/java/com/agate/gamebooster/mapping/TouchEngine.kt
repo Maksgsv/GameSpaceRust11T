@@ -1,721 +1,92 @@
 package com.agate.gamebooster.mapping
 
-import android.util.Log
-import android.view.MotionEvent
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CompletableJob
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
+import com.agate.gamebooster.nativecore.RustCore
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executors
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
-import kotlin.coroutines.CoroutineContext
-import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.flow.asStateFlow
 
+/**
+ * Thin Kotlin shell over Rust's native multi-slot `TouchEngine` + `UinputPipeInjector`
+ * (`gamespace_core::touch_engine`). All slot allocation, generation fencing, macro loop timing,
+ * swipe pacing, and uinput daemon IPC run natively in Rust with zero JVM GC/coroutine jitter.
+ */
 class TouchEngine(
-    private val injector: TouchInjector,
-    private val screenBoundsProvider: () -> Pair<Int, Int>,
-    private val profileBoundsProvider: () -> Pair<Int, Int> = screenBoundsProvider
+    private val displayMetricsProvider: () -> Triple<Int, Int, Int>,
+    private val profileBoundsProvider: () -> Pair<Int, Int>
 ) {
-
-    companion object {
-        private const val TAG = "TouchEngine"
-        private const val TAP_HOLD_MS = 24L
-        private const val SWIPE_FRAME_INTERVAL_MS = 8L
-        private const val MAX_MACRO_CACHE_ENTRIES = 64
-        private val SLOT_BUSY_LOG_INTERVAL_NS = TimeUnit.SECONDS.toNanos(1L)
-        private val BOUNDS_CACHE_TTL_NS = TimeUnit.MILLISECONDS.toNanos(250L)
-    }
-
-    private class HeldRemapSlot(
-        val slot: Int,
-        val gen: Long,
-        val isDown: AtomicBoolean = AtomicBoolean(false)
-    )
-
-    private val serialExecutor = Executors.newSingleThreadExecutor { r ->
-        Thread(r, "TouchEngine-SerialIO").apply { isDaemon = true }
-    }
-    private val ioDispatcher = serialExecutor.asCoroutineDispatcher()
-    private val engineLock = Any()
-    private val rootJob = SupervisorJob()
-    private val engineScope = CoroutineScope(Dispatchers.Default + rootJob)
-
-    @Volatile
-    private var runSupervisor: CompletableJob = SupervisorJob(rootJob)
-
-    private val slotLock = Any()
-    private val slotInUse = BooleanArray(injector.maxSlots.coerceIn(1, 10)) { false }
-    private val slotGeneration = AtomicLong(0L)
-    private val lastSlotBusyLogNs = AtomicLong(System.nanoTime() - SLOT_BUSY_LOG_INTERVAL_NS)
-    private val isDestroyed = AtomicBoolean(false)
-    private val paused = AtomicBoolean(false)
-
     @Volatile
     private var errorListener: ((String) -> Unit)? = null
 
-    private val activePressJobs = ConcurrentHashMap<String, Job>()
-    private val activeReleaseJobs = ConcurrentHashMap<String, Job>()
-    private val activeImmediateLoopJobs = ConcurrentHashMap<String, Job>()
-    private val heldFlags = ConcurrentHashMap<String, AtomicBoolean>()
-    private val heldRemapSlots = ConcurrentHashMap<String, HeldRemapSlot>()
-    private val orderIndices = ConcurrentHashMap<String, Int>()
-    private val macroProgramCache = ConcurrentHashMap<String, Pair<String, ParsedMacroProgram>>()
+    private val _errorFlow = MutableStateFlow<String?>(null)
+
+    private fun syncBoundsToRust() {
+        if (!RustCore.isLoaded) return
+        val (sw, sh, rot) = displayMetricsProvider()
+        val (pw, ph) = profileBoundsProvider()
+        RustCore.nativeTouchEngineUpdateBounds(sw, sh, rot, pw, ph)
+    }
+
+    private fun pollError() {
+        val err = if (RustCore.isLoaded) {
+            RustCore.nativeTouchEngineLastError().takeIf { it.isNotBlank() }
+        } else {
+            "Native touch engine unavailable"
+        }
+        if (err != _errorFlow.value) {
+            _errorFlow.value = err
+            if (err != null) errorListener?.invoke(err)
+        }
+    }
 
     fun setErrorListener(listener: ((String) -> Unit)?) {
         errorListener = listener
     }
 
-    private fun reportInjectorErrorIfAny() {
-        injector.currentError()?.takeIf { it.isNotBlank() }?.let { errorListener?.invoke(it) }
+    fun getLastInjectorError(): String? {
+        pollError()
+        return _errorFlow.value
     }
 
-    fun getLastInjectorError(): String? = injector.currentError()
+    fun getInjectorErrorFlow(): StateFlow<String?>? = _errorFlow.asStateFlow()
 
-    fun getInjectorErrorFlow(): StateFlow<String?>? = (injector as? UinputTouchInjector)?.daemonErrorFlow
+    fun isPaused(): Boolean =
+        if (RustCore.isLoaded) RustCore.nativeTouchEngineIsPaused() else true
 
-    fun isPaused(): Boolean = paused.get()
-
-    internal fun activeSlotCount(): Int = synchronized(slotLock) { slotInUse.count { it } }
-
-    private fun launchActive(
-        extraContext: CoroutineContext = EmptyCoroutineContext,
-        block: suspend CoroutineScope.() -> Unit
-    ): Job? {
-        val parent = synchronized(engineLock) {
-            if (isDestroyed.get() || paused.get()) return null
-            runSupervisor
-        }
-        return engineScope.launch(parent + extraContext, block = block)
-    }
-
-    private fun registerJob(
-        map: ConcurrentHashMap<String, Job>,
-        nodeId: String,
-        block: suspend CoroutineScope.() -> Unit
-    ): Job? {
-        val job = launchActive(block = block) ?: return null
-        map.put(nodeId, job)?.cancel()
-        job.invokeOnCompletion { map.remove(nodeId, job) }
-        if (job.isCompleted) map.remove(nodeId, job)
-        return job
-    }
-
-    private fun getParsedProgram(node: MappingNodeConfig): ParsedMacroProgram {
-        val script = node.macroScript
-        macroProgramCache[node.id]?.let { if (it.first == script) return it.second }
-        val parsed = MacroScriptParser.parse(script)
-        if (!macroProgramCache.containsKey(node.id) && macroProgramCache.size >= MAX_MACRO_CACHE_ENTRIES) {
-            macroProgramCache.clear()
-        }
-        macroProgramCache[node.id] = script to parsed
-        return parsed
-    }
+    fun activeSlotCount(): Int =
+        if (RustCore.isLoaded) RustCore.nativeTouchEngineActiveSlotCount() else 0
 
     fun prepareAsync() {
-        if (isDestroyed.get()) return
-        paused.set(false)
-        engineScope.launch(ioDispatcher) {
-            if (paused.get() || isDestroyed.get()) return@launch
-            try {
-                if (!injector.prepare() && !paused.get() && !isDestroyed.get()) {
-                    reportInjectorErrorIfAny()
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Log.w(TAG, "injector prepare failed: ${e.message}")
-            }
+        syncBoundsToRust()
+        if (RustCore.isLoaded) {
+            RustCore.nativeTouchEnginePrepare()
+            pollError()
         }
     }
 
     fun pauseInjection() {
-        if (isDestroyed.get()) return
-        val wasPaused = paused.getAndSet(true)
-        val hadActive = cancelAllInternal(emitReleaseAll = !wasPaused)
-        if (!wasPaused || hadActive) {
-            engineScope.launch(ioDispatcher) {
-                try {
-                    injector.shutdown()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    Log.w(TAG, "injector shutdown failed: ${e.message}")
-                }
-            }
+        if (RustCore.isLoaded) {
+            RustCore.nativeTouchEnginePause()
         }
     }
 
     fun onTriggerTouch(node: MappingNodeConfig, actionMasked: Int) {
-        if (isDestroyed.get()) return
-        when (actionMasked) {
-            MotionEvent.ACTION_DOWN -> if (!paused.get()) handleTriggerDown(node)
-            MotionEvent.ACTION_UP -> handleTriggerRelease(node, isCancelled = false)
-            MotionEvent.ACTION_CANCEL -> handleTriggerRelease(node, isCancelled = true)
-        }
-    }
-
-    private fun clearHeldFlag(nodeId: String, flag: AtomicBoolean) {
-        flag.set(false)
-        heldFlags.remove(nodeId, flag)
-    }
-
-    private fun handleTriggerDown(node: MappingNodeConfig) {
-        if (paused.get() || isDestroyed.get()) return
-        val pressHeld = AtomicBoolean(true)
-        heldFlags.put(node.id, pressHeld)?.set(false)
-
-        when (node.mode) {
-            ActionMode.TOUCH_REMAP -> {
-                val target = node.targets.firstOrNull()
-                if (target == null) {
-                    clearHeldFlag(node.id, pressHeld)
-                    return
-                }
-                launchRemapTargetDown(node.id, target)
-            }
-
-            ActionMode.MULTIPLY -> {
-                cancelNodeJobs(node.id)
-                val target = node.targets.firstOrNull()
-                if (target == null) {
-                    clearHeldFlag(node.id, pressHeld)
-                    return
-                }
-                val intervalMs = node.rapidFireIntervalMs.coerceIn(
-                    MappingNodeConfig.MIN_RAPID_FIRE_INTERVAL_MS,
-                    MappingNodeConfig.MAX_RAPID_FIRE_INTERVAL_MS
-                )
-                val holdMs = TAP_HOLD_MS.coerceAtMost(intervalMs / 2L).coerceAtLeast(10L)
-                val gapMs = (intervalMs - holdMs).coerceAtLeast(10L)
-
-                registerJob(activePressJobs, node.id) {
-                    withAllocatedSlot { slot, gen, isDown ->
-                        var cachedBounds = screenBoundsProvider()
-                        var lastBoundsNs = System.nanoTime()
-                        while (isActive && !paused.get() && pressHeld.get()) {
-                            val nowNs = System.nanoTime()
-                            if (nowNs - lastBoundsNs >= BOUNDS_CACHE_TTL_NS) {
-                                cachedBounds = screenBoundsProvider()
-                                lastBoundsNs = nowNs
-                            }
-                            val (sx, sy) = toScreenPx(target.x, target.y, cachedBounds)
-                            if (!dispatchDownIfCurrent(slot, gen, sx, sy, isDown)) break
-                            delay(holdMs)
-                            dispatchUpIfCurrent(slot, gen, isDown)
-                            delay(gapMs)
-                        }
-                    }
-                }
-            }
-
-            ActionMode.SWIPE -> {
-                cancelNodeJobs(node.id)
-                val start = node.targets.getOrNull(0)
-                val end = node.targets.getOrNull(1)
-                if (start == null || end == null) {
-                    clearHeldFlag(node.id, pressHeld)
-                    return
-                }
-                val durationMs = node.swipeDurationMs.coerceIn(
-                    MappingNodeConfig.MIN_SWIPE_DURATION_MS,
-                    MappingNodeConfig.MAX_SWIPE_DURATION_MS
-                )
-                registerJob(activePressJobs, node.id) {
-                    withAllocatedSlot { slot, gen, isDown ->
-                        val bounds = screenBoundsProvider()
-                        val (x1, y1) = toScreenPx(start.x, start.y, bounds)
-                        val (x2, y2) = toScreenPx(end.x, end.y, bounds)
-                        executeRawSwipeOnSlot(slot, gen, x1, y1, x2, y2, durationMs, isDown)
-                    }
-                }
-            }
-
-            ActionMode.ORDER -> {
-                if (node.targets.isEmpty()) {
-                    clearHeldFlag(node.id, pressHeld)
-                    return
-                }
-                val nextIdx = orderIndices[node.id] ?: 0
-                val target = node.targets[nextIdx % node.targets.size]
-                orderIndices[node.id] = (nextIdx + 1) % node.targets.size
-                launchRemapTargetDown(node.id, target)
-            }
-
-            ActionMode.MULTI_TOUCH_MACRO -> {
-                cancelNodeJobs(node.id)
-                val program = getParsedProgram(node)
-                if (program.errors.isNotEmpty()) {
-                    clearHeldFlag(node.id, pressHeld)
-                    val firstError = program.errors.first()
-                    Log.w(TAG, "Refusing to execute invalid macro '${node.label}': $firstError")
-                    errorListener?.invoke("Macro '${node.label}' invalid: $firstError")
-                    return
-                }
-                if (program.pressOps.isEmpty() && program.releaseOps.isEmpty()) {
-                    clearHeldFlag(node.id, pressHeld)
-                    return
-                }
-                if (program.pressOps.isNotEmpty()) {
-                    registerJob(activePressJobs, node.id) {
-                        runMacroOps(node.id, program.pressOps, pressHeld)
-                    }
-                }
-            }
-        }
-    }
-
-    private fun handleTriggerRelease(node: MappingNodeConfig, isCancelled: Boolean) {
-        val wasHeld = heldFlags.remove(node.id)?.getAndSet(false) == true
-        when (node.mode) {
-            ActionMode.TOUCH_REMAP, ActionMode.ORDER -> releaseRemapSlot(node.id)
-            ActionMode.MULTIPLY -> cancelNodeJobs(node.id)
-            ActionMode.SWIPE -> if (isCancelled) cancelNodeJobs(node.id)
-            ActionMode.MULTI_TOUCH_MACRO -> {
-                activeImmediateLoopJobs.remove(node.id)?.cancel()
-                if (isCancelled) {
-                    cancelNodeJobs(node.id)
-                    return
-                }
-                if (!wasHeld || paused.get() || isDestroyed.get()) return
-                val program = getParsedProgram(node)
-                if (program.errors.isNotEmpty()) {
-                    cancelNodeJobs(node.id)
-                    return
-                }
-                val pendingPress = activePressJobs[node.id]
-                if (program.releaseOps.isNotEmpty()) {
-                    val releaseHeld = AtomicBoolean(false)
-                    registerJob(activeReleaseJobs, node.id) {
-                        pendingPress?.join()
-                        currentCoroutineContext().ensureActive()
-                        if (!paused.get() && !isDestroyed.get()) {
-                            runMacroOps(node.id, program.releaseOps, releaseHeld)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    internal fun hasImmediateHoldLoop(ops: List<MacroOp>): Boolean =
-        ops.any { it is MacroOp.Loop && (it.count == -1 || hasImmediateHoldLoop(it.body)) }
-
-    private suspend fun runMacroOps(
-        nodeId: String,
-        ops: List<MacroOp>,
-        heldFlag: AtomicBoolean
-    ): Boolean {
-        var didSuspend = false
-        for (op in ops) {
-            currentCoroutineContext().ensureActive()
-            if (paused.get() || isDestroyed.get()) return didSuspend
-            when (op) {
-                is MacroOp.Click -> {
-                    didSuspend = true
-                    val ran = withAllocatedSlot { slot, gen, isDown ->
-                        val (sx, sy) = clampPx(op.x, op.y)
-                        if (dispatchDownIfCurrent(slot, gen, sx, sy, isDown)) delay(TAP_HOLD_MS)
-                    }
-                    if (!ran) delay(SWIPE_FRAME_INTERVAL_MS)
-                }
-
-                is MacroOp.MultiClick -> {
-                    didSuspend = true
-                    val allocated = mutableListOf<Triple<Int, Long, Pair<Float, Float>>>()
-                    val dispatchedDown = AtomicBoolean(false)
-                    try {
-                        for ((px, py) in op.points) {
-                            val (slot, gen) = allocateSlot() ?: break
-                            allocated.add(Triple(slot, gen, clampPx(px, py)))
-                        }
-                        if (allocated.isEmpty()) {
-                            delay(SWIPE_FRAME_INTERVAL_MS)
-                        } else {
-                            val sentDown = withContext(ioDispatcher) {
-                                if (paused.get() || isDestroyed.get()) {
-                                    false
-                                } else {
-                                    val current = slotGeneration.get()
-                                    val valid = allocated.filter { it.second == current }.map { it.first to it.third }
-                                    if (valid.isNotEmpty()) {
-                                        injector.dispatchSimultaneousDown(valid)
-                                        reportInjectorErrorIfAny()
-                                        dispatchedDown.set(true)
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                }
-                            }
-                            if (sentDown) delay(TAP_HOLD_MS)
-                        }
-                    } finally {
-                        if (allocated.isNotEmpty()) {
-                            if (dispatchedDown.getAndSet(false)) {
-                                withContext(ioDispatcher + NonCancellable) {
-                                    try {
-                                        val current = slotGeneration.get()
-                                        val validSlots = allocated.filter { it.second == current }.map { it.first }
-                                        if (validSlots.isNotEmpty()) injector.dispatchSimultaneousUp(validSlots)
-                                    } catch (ce: CancellationException) {
-                                        throw ce
-                                    } catch (e: Exception) {
-                                        Log.w(TAG, "dispatchSimultaneousUp failed: ${e.message}")
-                                    } finally {
-                                        allocated.forEach { (slot, gen, _) -> freeSlot(slot, gen) }
-                                    }
-                                    Unit
-                                }
-                            } else {
-                                allocated.forEach { (slot, gen, _) -> freeSlot(slot, gen) }
-                            }
-                        }
-                    }
-                }
-
-                is MacroOp.Slide -> {
-                    didSuspend = true
-                    val ran = withAllocatedSlot { slot, gen, isDown ->
-                        val (sx1, sy1) = clampPx(op.x1, op.y1)
-                        val (sx2, sy2) = clampPx(op.x2, op.y2)
-                        executeRawSwipeOnSlot(slot, gen, sx1, sy1, sx2, sy2, op.durationMs, isDown)
-                    }
-                    if (!ran) delay(SWIPE_FRAME_INTERVAL_MS)
-                }
-
-                is MacroOp.Delay -> {
-                    didSuspend = true
-                    delay(op.durationMs.coerceIn(1L, 15_000L))
-                }
-
-                is MacroOp.Loop -> {
-                    if (op.body.isEmpty()) continue
-                    when {
-                        op.count > 0 -> repeat(op.count) {
-                            currentCoroutineContext().ensureActive()
-                            if (paused.get() || isDestroyed.get()) return didSuspend
-                            didSuspend = true
-                            if (!runMacroOps(nodeId, op.body, heldFlag)) delay(SWIPE_FRAME_INTERVAL_MS)
-                        }
-                        op.count == -1 -> {
-                            if (heldFlag.get() && currentCoroutineContext().isActive && !paused.get()) {
-                                didSuspend = true
-                                coroutineScope {
-                                    val loopRunner = launch {
-                                        while (heldFlag.get() && isActive && !paused.get() && !isDestroyed.get()) {
-                                            val slept = runMacroOps(nodeId, op.body, heldFlag)
-                                            if (!heldFlag.get() || paused.get() || isDestroyed.get()) break
-                                            if (!slept) delay(SWIPE_FRAME_INTERVAL_MS)
-                                        }
-                                    }
-                                    activeImmediateLoopJobs.put(nodeId, loopRunner)?.cancel()
-                                    loopRunner.invokeOnCompletion { activeImmediateLoopJobs.remove(nodeId, loopRunner) }
-                                    if (loopRunner.isCompleted) {
-                                        activeImmediateLoopJobs.remove(nodeId, loopRunner)
-                                    } else if (!heldFlag.get() || paused.get() || isDestroyed.get()) {
-                                        loopRunner.cancel()
-                                    }
-                                    try {
-                                        loopRunner.join()
-                                    } finally {
-                                        activeImmediateLoopJobs.remove(nodeId, loopRunner)
-                                        loopRunner.cancel()
-                                    }
-                                }
-                            }
-                        }
-                        op.count == -2 -> {
-                            while (heldFlag.get() && currentCoroutineContext().isActive && !paused.get() && !isDestroyed.get()) {
-                                didSuspend = true
-                                if (!runMacroOps(nodeId, op.body, heldFlag)) delay(SWIPE_FRAME_INTERVAL_MS)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return didSuspend
-    }
-
-    private suspend fun executeRawSwipeOnSlot(
-        slot: Int,
-        gen: Long,
-        x1: Float,
-        y1: Float,
-        x2: Float,
-        y2: Float,
-        durationMs: Long,
-        isDown: AtomicBoolean
-    ) {
-        val safeDurationMs = durationMs.coerceIn(20L, 5000L)
-        val steps = (safeDurationMs / SWIPE_FRAME_INTERVAL_MS).toInt().coerceIn(4, 500)
-        if (!dispatchDownIfCurrent(slot, gen, x1, y1, isDown)) return
-
-        val startNs = System.nanoTime()
-        val totalDurationNs = safeDurationMs * 1_000_000L
-        for (i in 1..steps) {
-            val targetElapsedNs = (totalDurationNs * i) / steps
-            val remainingMs = (targetElapsedNs - (System.nanoTime() - startNs)) / 1_000_000L
-            if (remainingMs > 0L) delay(remainingMs) else currentCoroutineContext().ensureActive()
-            if (slotGeneration.get() != gen || paused.get() || isDestroyed.get()) break
-            val t = i.toFloat() / steps.toFloat()
-            val curX = x1 + (x2 - x1) * t
-            val curY = y1 + (y2 - y1) * t
-            withContext(ioDispatcher) {
-                if (slotGeneration.get() == gen && !paused.get() && !isDestroyed.get()) {
-                    injector.dispatchMove(slot, curX, curY)
-                }
-            }
-        }
-    }
-
-    private suspend inline fun withAllocatedSlot(
-        block: (slot: Int, gen: Long, isDown: AtomicBoolean) -> Unit
-    ): Boolean {
-        val (slot, gen) = allocateSlot() ?: return false
-        val isDown = AtomicBoolean(false)
-        try {
-            block(slot, gen, isDown)
-        } finally {
-            releaseSlotIfCurrent(slot, gen, needsUp = isDown.getAndSet(false))
-        }
-        return true
-    }
-
-    private suspend fun dispatchDownIfCurrent(
-        slot: Int,
-        gen: Long,
-        x: Float,
-        y: Float,
-        isDown: AtomicBoolean
-    ): Boolean = withContext(ioDispatcher) {
-        if (slotGeneration.get() == gen && !paused.get() && !isDestroyed.get()) {
-            injector.dispatchDown(slot, x, y)
-            reportInjectorErrorIfAny()
-            isDown.set(true)
-            true
-        } else {
-            false
-        }
-    }
-
-    private suspend fun dispatchUpIfCurrent(slot: Int, gen: Long, isDown: AtomicBoolean) {
-        withContext(ioDispatcher + NonCancellable) {
-            if (slotGeneration.get() == gen && isDown.getAndSet(false)) {
-                try {
-                    injector.dispatchUp(slot)
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    Log.w(TAG, "dispatchUp failed for slot $slot: ${e.message}")
-                }
-            }
-        }
-    }
-
-    private suspend fun releaseSlotIfCurrent(slot: Int, gen: Long, needsUp: Boolean = true) {
-        if (!needsUp) {
-            freeSlot(slot, gen)
-            return
-        }
-        withContext(ioDispatcher + NonCancellable) {
-            try {
-                if (slotGeneration.get() == gen) injector.dispatchUp(slot)
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Log.w(TAG, "dispatchUp failed for slot $slot: ${e.message}")
-            } finally {
-                freeSlot(slot, gen)
-            }
-            Unit
-        }
-    }
-
-    internal fun clampPx(x: Float, y: Float): Pair<Float, Float> {
-        val safeX = if (x.isFinite()) x else 0f
-        val safeY = if (y.isFinite()) y else 0f
-        val (curW, curH) = screenBoundsProvider()
-        val (baseW, baseH) = profileBoundsProvider()
-        val scaledX = if (baseW > 0 && baseW != curW) safeX * (curW.toFloat() / baseW.toFloat()) else safeX
-        val scaledY = if (baseH > 0 && baseH != curH) safeY * (curH.toFloat() / baseH.toFloat()) else safeY
-        return scaledX.coerceIn(0f, (curW - 1).coerceAtLeast(0).toFloat()) to
-            scaledY.coerceIn(0f, (curH - 1).coerceAtLeast(0).toFloat())
-    }
-
-    private fun toScreenPx(
-        normX: Float,
-        normY: Float,
-        bounds: Pair<Int, Int> = screenBoundsProvider()
-    ): Pair<Float, Float> {
-        val safeX = if (normX.isFinite()) normX else 0f
-        val safeY = if (normY.isFinite()) normY else 0f
-        val (w, h) = bounds
-        return (safeX.coerceIn(0f, 1f) * w.coerceAtLeast(1).toFloat()) to
-            (safeY.coerceIn(0f, 1f) * h.coerceAtLeast(1).toFloat())
-    }
-
-    private fun launchRemapTargetDown(nodeId: String, target: TargetPoint) {
-        releaseRemapSlot(nodeId)
-        val (slot, gen) = allocateSlot() ?: return
-        val (sx, sy) = toScreenPx(target.x, target.y)
-        val entry = HeldRemapSlot(slot, gen)
-        heldRemapSlots.put(nodeId, entry)?.let { releaseRemapEntryAsync(it) }
-        val launched = launchActive(ioDispatcher) {
-            try {
-                if (slotGeneration.get() == gen && !paused.get() && !isDestroyed.get()) {
-                    injector.dispatchDown(slot, sx, sy)
-                    reportInjectorErrorIfAny()
-                    entry.isDown.set(true)
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Log.w(TAG, "dispatchDown failed for slot $slot: ${e.message}")
-            }
-        }
-        if (launched == null) {
-            heldRemapSlots.remove(nodeId, entry)
-            freeSlot(slot, gen)
-        }
-    }
-
-    private fun releaseRemapEntryAsync(entry: HeldRemapSlot) {
-        engineScope.launch(ioDispatcher) {
-            try {
-                if (slotGeneration.get() == entry.gen && entry.isDown.getAndSet(false)) {
-                    injector.dispatchUp(entry.slot)
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                Log.w(TAG, "dispatchUp failed for slot ${entry.slot}: ${e.message}")
-            } finally {
-                freeSlot(entry.slot, entry.gen)
-            }
-        }
-    }
-
-    private fun releaseRemapSlot(nodeId: String) {
-        heldRemapSlots.remove(nodeId)?.let { releaseRemapEntryAsync(it) }
-    }
-
-    private fun cancelNodeJobs(nodeId: String) {
-        activeImmediateLoopJobs.remove(nodeId)?.cancel()
-        activePressJobs.remove(nodeId)?.cancel()
-        activeReleaseJobs.remove(nodeId)?.cancel()
-    }
-
-    private fun allocateSlot(): Pair<Int, Long>? {
-        synchronized(slotLock) {
-            if (paused.get() || isDestroyed.get()) return null
-            val gen = slotGeneration.get()
-            for (i in slotInUse.indices) {
-                if (!slotInUse[i]) {
-                    slotInUse[i] = true
-                    return i to gen
-                }
-            }
-        }
-        val nowNs = System.nanoTime()
-        val prevNs = lastSlotBusyLogNs.get()
-        if (nowNs - prevNs >= SLOT_BUSY_LOG_INTERVAL_NS && lastSlotBusyLogNs.compareAndSet(prevNs, nowNs)) {
-            Log.w(TAG, "All ${slotInUse.size} virtual touch slots are currently busy")
-        }
-        return null
-    }
-
-    private fun freeSlot(slot: Int, expectedGen: Long) {
-        synchronized(slotLock) {
-            if (slot in slotInUse.indices && slotGeneration.get() == expectedGen) {
-                slotInUse[slot] = false
-            }
-        }
-    }
-
-    private fun clearRuntimeState(replaceSupervisor: Boolean): Boolean {
-        val oldRun = synchronized(engineLock) {
-            val prev = runSupervisor
-            if (replaceSupervisor) runSupervisor = SupervisorJob(rootJob)
-            prev
-        }
-        val hadActiveMaps = heldFlags.isNotEmpty() ||
-            activeImmediateLoopJobs.isNotEmpty() ||
-            activePressJobs.isNotEmpty() ||
-            activeReleaseJobs.isNotEmpty() ||
-            heldRemapSlots.isNotEmpty()
-
-        heldFlags.values.forEach { it.set(false) }
-        heldFlags.clear()
-        listOf(activeImmediateLoopJobs, activePressJobs, activeReleaseJobs).forEach { map ->
-            map.keys.toList().forEach { id -> map.remove(id)?.cancel() }
-        }
-        heldRemapSlots.clear()
-        orderIndices.clear()
-        oldRun.cancel()
-
-        val hadBusySlot: Boolean
-        synchronized(slotLock) {
-            hadBusySlot = slotInUse.any { it }
-            slotGeneration.incrementAndGet()
-            slotInUse.fill(false)
-        }
-        return hadActiveMaps || hadBusySlot
-    }
-
-    private fun cancelAllInternal(emitReleaseAll: Boolean): Boolean {
-        val hadAnyActive = clearRuntimeState(replaceSupervisor = true)
-        if (emitReleaseAll || hadAnyActive) {
-            engineScope.launch(ioDispatcher) {
-                try {
-                    injector.releaseAll()
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (e: Exception) {
-                    Log.w(TAG, "injector releaseAll failed: ${e.message}")
-                }
-            }
-        }
-        return hadAnyActive
+        if (!RustCore.isLoaded) return
+        syncBoundsToRust()
+        RustCore.nativeTouchEngineOnTriggerTouch(node.toJson().toString(), actionMasked)
+        pollError()
     }
 
     fun cancelAll() {
-        if (isDestroyed.get()) return
-        cancelAllInternal(emitReleaseAll = true)
+        if (RustCore.isLoaded) {
+            RustCore.nativeTouchEngineCancelAll()
+        }
     }
 
     fun destroy() {
-        if (!isDestroyed.compareAndSet(false, true)) return
-        paused.set(true)
         errorListener = null
-        clearRuntimeState(replaceSupervisor = false)
-        macroProgramCache.clear()
-        engineScope.cancel()
-        try {
-            serialExecutor.execute {
-                try {
-                    injector.shutdown()
-                } catch (_: Exception) {}
-            }
-        } catch (_: Exception) {}
-        try {
-            serialExecutor.shutdown()
-        } catch (_: Exception) {}
+        if (RustCore.isLoaded) {
+            RustCore.nativeTouchEngineShutdown()
+        }
+        _errorFlow.value = null
     }
 }

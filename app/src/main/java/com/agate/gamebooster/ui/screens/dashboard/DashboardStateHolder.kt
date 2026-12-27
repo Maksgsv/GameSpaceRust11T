@@ -9,6 +9,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import com.agate.gamebooster.crosshair.CrosshairConfig
 import com.agate.gamebooster.kernel.GyroBoostController
 import com.agate.gamebooster.kernel.KernelTuner
 import com.agate.gamebooster.kernel.PanelTouchController
@@ -16,6 +17,7 @@ import com.agate.gamebooster.kernel.RustEngineBridge
 import com.agate.gamebooster.kernel.TelemetryAndBackgroundController
 import com.agate.gamebooster.model.AppEntry
 import com.agate.gamebooster.model.GameConfigManager
+import com.agate.gamebooster.model.QuickToolSlot
 import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
@@ -52,40 +54,21 @@ data class DashboardMiniTelemetry(
     val batTempC: Int?
 )
 
-@Immutable
-data class DashboardGameProfileUpdate(
-    val perfLevel: String,
-    val refreshRate: Int,
-    val touchProfile: TouchProfile,
-    val touchModified: Boolean,
-    val bypass: Boolean,
-    val hud: Boolean,
-    val gyroLock: Boolean,
-    val fpsgoBypass: Boolean
-)
-
-@Immutable
-data class DashboardInitialPrefs(
-    val autoGameDetection: Boolean,
-    val isGlobalCpuLockEnabled: Boolean,
-    val isGlobalBypassEnabled: Boolean,
-    val isTelemetryShieldEnabled: Boolean,
-    val isThermalBypassEnabled: Boolean,
-    val sidebarEdgeSide: String,
-    val globalTouchProfile: TouchProfile = TouchProfile.defaultProfile(),
-    val batteryFloorPct: Int = 20,
-    val batteryCutoffDeciC: Int = 480,
-    val socCutoffMilliC: Int = 85000
-)
+typealias DashboardGameProfileUpdate = com.agate.gamebooster.model.GameProfileUpdate
+typealias DashboardInitialPrefs = com.agate.gamebooster.model.GlobalPreferences
 
 @Immutable
 data class DashboardUiState(
     val selectedTab: Int = 0,
     val libraryApps: List<AppEntry> = emptyList(),
+    val isLibraryLoading: Boolean = true,
+    val isTelemetryLoaded: Boolean = false,
     val selectedGamePackage: String? = null,
     val selectedGameForOption: AppEntry? = null,
     val isAddGameDialogOpen: Boolean = false,
     val isShortcutsDialogOpen: Boolean = false,
+    val isQuickToolsDialogOpen: Boolean = false,
+    val isCrosshairDialogOpen: Boolean = false,
     val isAuditDialogOpen: Boolean = false,
     val autoGameDetection: Boolean = true,
     val isRootGranted: Boolean? = null,
@@ -107,7 +90,9 @@ data class DashboardUiState(
     val globalTouchProfile: TouchProfile = TouchProfile.defaultProfile(),
     val batteryFloorPct: Int = 20,
     val batteryCutoffDeciC: Int = 480,
-    val socCutoffMilliC: Int = 85000
+    val socCutoffMilliC: Int = 85000,
+    val crosshairConfig: CrosshairConfig = CrosshairConfig.defaultConfig(),
+    val rightPanelTools: List<QuickToolSlot> = QuickToolSlot.defaultSlots()
 )
 
 interface DashboardDataSource {
@@ -150,6 +135,11 @@ interface DashboardDataSource {
     fun saveGameProfile(packageName: String, update: DashboardGameProfileUpdate)
     fun removeGameFromLibrary(packageName: String)
     fun refreshSidebarShortcuts()
+    fun saveCrosshairConfig(config: CrosshairConfig) {}
+    fun refreshOverlayCrosshair() {}
+    fun saveRightPanelTools(tools: List<QuickToolSlot>) {}
+    fun resetRightPanelTools(): List<QuickToolSlot> = QuickToolSlot.defaultSlots()
+    fun refreshOverlayQuickTools() {}
     suspend fun launchGame(app: AppEntry): Boolean
 
     companion object {
@@ -161,54 +151,38 @@ interface DashboardDataSource {
 internal suspend fun executeLaunchWithRollback(
     markPending: () -> Unit,
     clearPending: () -> Unit,
-    applyTuning: suspend () -> Unit,
+    applyTuning: suspend () -> Boolean,
     startActivityOnMain: suspend () -> Unit,
-    notifyManualLaunchOnMain: suspend () -> Unit,
+    notifyManualLaunchOnMain: suspend () -> Boolean,
     stopManualLaunchIfActive: () -> Unit,
     isAnotherGameActive: () -> Boolean,
     restoreDefaultMode: suspend () -> Unit,
     onError: (Exception) -> Unit = {}
 ): Boolean {
     markPending()
-    var tuningApplied = false
     var activityStarted = false
-    var manualLaunchNotified = false
-    try {
-        tuningApplied = true
-        applyTuning()
+    suspend fun rollback(stopSession: Boolean) {
+        clearPending()
+        if (stopSession) runCatching { stopManualLaunchIfActive() }
+        if (!isAnotherGameActive()) runCatching { restoreDefaultMode() }
+    }
+    return try {
+        check(applyTuning()) { "Game tuning or watchdog startup failed" }
         startActivityOnMain()
         activityStarted = true
-        notifyManualLaunchOnMain()
-        manualLaunchNotified = true
-        return true
+        check(notifyManualLaunchOnMain()) { "Session monitor startup failed" }
+        true
     } catch (ce: CancellationException) {
         withContext(NonCancellable) {
-            if (activityStarted && !manualLaunchNotified) {
-                runCatching { notifyManualLaunchOnMain() }
-            } else if (!activityStarted) {
-                clearPending()
-                if (manualLaunchNotified) {
-                    runCatching { stopManualLaunchIfActive() }
-                } else if (tuningApplied && !isAnotherGameActive()) {
-                    runCatching { restoreDefaultMode() }
-                }
-            }
-            Unit
+            // An activity that made it on screen still needs a monitor after UI disposal.
+            val monitored = activityStarted && runCatching { notifyManualLaunchOnMain() }.getOrDefault(false)
+            if (!monitored) rollback(stopSession = activityStarted)
         }
         throw ce
     } catch (e: Exception) {
-        withContext(NonCancellable) {
-            clearPending()
-            if (manualLaunchNotified || !activityStarted) {
-                runCatching { stopManualLaunchIfActive() }
-            }
-            if (!activityStarted && tuningApplied && !isAnotherGameActive()) {
-                runCatching { restoreDefaultMode() }
-            }
-            Unit
-        }
+        withContext(NonCancellable) { rollback(stopSession = true) }
         onError(e)
-        return false
+        false
     }
 }
 
@@ -223,18 +197,7 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
     override val reconcileEventFlow: StateFlow<Long>
         get() = GameDetectorService.lastReconcileEvent
 
-    override fun readInitialPrefs() = DashboardInitialPrefs(
-        autoGameDetection = GameConfigManager.isAutoDetectEnabled(appContext),
-        isGlobalCpuLockEnabled = GameConfigManager.isGlobalCpuLockDefault(appContext),
-        isGlobalBypassEnabled = GameConfigManager.isGlobalBypassDefault(appContext),
-        isTelemetryShieldEnabled = GameConfigManager.isTelemetryShieldEnabled(appContext),
-        isThermalBypassEnabled = GameConfigManager.isThermalBypassEnabled(appContext),
-        sidebarEdgeSide = GameConfigManager.getSidebarEdge(appContext),
-        globalTouchProfile = GameConfigManager.getGlobalTouchProfile(appContext),
-        batteryFloorPct = GameConfigManager.getBatteryProtectionFloor(appContext),
-        batteryCutoffDeciC = GameConfigManager.getThermalThresholdBattery(appContext),
-        socCutoffMilliC = GameConfigManager.getThermalThresholdSoc(appContext)
-    )
+    override fun readInitialPrefs() = GameConfigManager.globalPreferences(appContext)
 
     override fun readAutoDetectEnabled(): Boolean = GameConfigManager.isAutoDetectEnabled(appContext)
     override suspend fun checkRootGranted(): Boolean? = RootManager.rootState.value
@@ -361,15 +324,14 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
     override fun setThermalBypassEnabled(enabled: Boolean) {
         GameConfigManager.setThermalBypassEnabled(appContext, enabled)
         LiveLogger.i("Dashboard", "setThermalBypassEnabled($enabled)")
-        val shouldApplyLive = GameDetectorService.activeGamePackage != null ||
-            GameDetectorService.standaloneTuningActive ||
-            (!enabled && GameDetectorService.sessionThermalBypassApplied)
-        if (shouldApplyLive && RootManager.isRootGranted()) {
-            GameDetectorService.processCleanupScope.launch {
-                val ok = KernelTuner().setThermalDisabled(enabled, appContext)
-                if (ok) {
-                    GameDetectorService.sessionThermalBypassApplied =
-                        enabled && (GameDetectorService.activeGamePackage != null || GameDetectorService.standaloneTuningActive)
+        val generation = GameDetectorService.sessionGeneration.get()
+        GameDetectorService.processCleanupScope.launch {
+            GameDetectorService.sessionLifecycleMutex.withLock {
+                if (GameDetectorService.sessionGeneration.get() != generation) return@withLock
+                val active = GameDetectorService.activeGamePackage != null || GameDetectorService.standaloneTuningActive
+                if (!active && (enabled || !GameDetectorService.sessionThermalBypassApplied)) return@withLock
+                if (RootManager.isRootGranted() && KernelTuner().setThermalDisabled(enabled, appContext)) {
+                    GameDetectorService.sessionThermalBypassApplied = enabled && active
                 }
             }
         }
@@ -427,22 +389,26 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
     override fun setSidebarShortcutPackages(packages: List<String>) =
         GameConfigManager.setSidebarShortcutPackages(appContext, packages)
 
-    override fun saveGameProfile(packageName: String, update: DashboardGameProfileUpdate) {
-        GameConfigManager.setGamePerfLevel(appContext, packageName, update.perfLevel)
-        GameConfigManager.setGameRefreshRate(appContext, packageName, update.refreshRate)
-        if (update.touchModified) {
-            GameConfigManager.saveCustomTouchProfile(appContext, packageName, update.touchProfile)
-        }
-        GameConfigManager.setAppBypassCharging(appContext, packageName, update.bypass)
-        GameConfigManager.setAppOverlayEnabled(appContext, packageName, update.hud)
-        GameConfigManager.setAppGyroLockEnabled(appContext, packageName, update.gyroLock)
-        GameConfigManager.setAppFpsgoDisabled(appContext, packageName, update.fpsgoBypass)
-    }
+    override fun saveGameProfile(packageName: String, update: DashboardGameProfileUpdate) =
+        GameConfigManager.saveGameProfile(appContext, packageName, update)
 
     override fun removeGameFromLibrary(packageName: String) =
         GameConfigManager.setGameEnabled(appContext, packageName, false)
 
     override fun refreshSidebarShortcuts() = FloatingOverlayService.refreshShortcuts()
+
+    override fun saveCrosshairConfig(config: CrosshairConfig) =
+        GameConfigManager.saveCrosshairConfig(appContext, config)
+
+    override fun refreshOverlayCrosshair() = FloatingOverlayService.refreshCrosshair()
+
+    override fun saveRightPanelTools(tools: List<QuickToolSlot>) =
+        GameConfigManager.saveRightPanelTools(appContext, tools)
+
+    override fun resetRightPanelTools(): List<QuickToolSlot> =
+        GameConfigManager.resetRightPanelTools(appContext)
+
+    override fun refreshOverlayQuickTools() = FloatingOverlayService.refreshQuickTools()
 
     override suspend fun launchGame(app: AppEntry): Boolean {
         val launchIntent = appContext.packageManager.getLaunchIntentForPackage(app.packageName)
@@ -450,32 +416,25 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
             GameDetectorService.clearManualLaunchPending(app.packageName)
             return false
         }
+        suspend fun startActivity() = withContext(Dispatchers.Main) {
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            appContext.startActivity(launchIntent)
+        }
+        if (!RootManager.isRootGranted()) {
+            // Ordinary launching stays available without claiming a tuned session.
+            startActivity()
+            return true
+        }
         val tuner = KernelTuner()
         return executeLaunchWithRollback(
             markPending = { GameDetectorService.markManualLaunchPending(app.packageName) },
             clearPending = { GameDetectorService.clearManualLaunchPending(app.packageName) },
             applyTuning = {
                 GameDetectorService.sessionLifecycleMutex.withLock {
-                    val perfLevel = GameConfigManager.getGamePerfLevel(appContext, app.packageName)
-                    tuner.applyExtremeMode(
-                        enableCpuLock = (perfLevel == "extreme"),
-                        touchProfile = GameConfigManager.getCustomTouchProfile(appContext, app.packageName),
-                        enableBypassCharging = GameConfigManager.isAppBypassCharging(appContext, app.packageName),
-                        enableGyroLock = GameConfigManager.isAppGyroLockEnabled(appContext, app.packageName),
-                        enableThermalBypass = GameConfigManager.isThermalBypassEnabled(appContext),
-                        enableFpsgoBypass = GameConfigManager.isAppFpsgoDisabled(appContext, app.packageName),
-                        perfLevel = perfLevel,
-                        refreshRate = GameConfigManager.getGameRefreshRate(appContext, app.packageName),
-                        context = appContext
-                    )
+                    GameDetectorService.applyGuardedProfile(appContext, tuner, app.packageName)
                 }
             },
-            startActivityOnMain = {
-                withContext(Dispatchers.Main) {
-                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    appContext.startActivity(launchIntent)
-                }
-            },
+            startActivityOnMain = { startActivity() },
             notifyManualLaunchOnMain = {
                 withContext(Dispatchers.Main) {
                     GameDetectorService.notifyManualLaunch(appContext, app.packageName)
@@ -551,7 +510,9 @@ class DashboardStateHolder(
             globalTouchProfile = initialPrefs.globalTouchProfile,
             batteryFloorPct = initialPrefs.batteryFloorPct,
             batteryCutoffDeciC = initialPrefs.batteryCutoffDeciC,
-            socCutoffMilliC = initialPrefs.socCutoffMilliC
+            socCutoffMilliC = initialPrefs.socCutoffMilliC,
+            crosshairConfig = initialPrefs.crosshairConfig.normalized(),
+            rightPanelTools = QuickToolSlot.normalize(initialPrefs.rightPanelTools)
         )
     )
     val uiState: StateFlow<DashboardUiState> = _uiState.asStateFlow()
@@ -562,11 +523,15 @@ class DashboardStateHolder(
     private var isInitialized = false
     private var refreshLibraryJob: Job? = null
     private var miniTelemetryJob: Job? = null
+    private var miniTelemetryPollingJob: Job? = null
+    private var isMiniTelemetryPollingActive = false
     private val telemetryShieldMutex = Mutex()
     private var confirmedTelemetryShield: Boolean = initialPrefs.isTelemetryShieldEnabled
     private val telemetryShieldQueue = CoalescingQueue<Boolean> { _, next -> next }
 
     private val shortcutsQueue = CoalescingQueue<List<String>> { _, next -> next }
+    private val crosshairQueue = CoalescingQueue<CrosshairConfig> { _, next -> next }
+    private val quickToolsQueue = CoalescingQueue<List<QuickToolSlot>> { _, next -> next }
 
     private val thresholdPersistMutex = Mutex()
     private val thresholdQueue = CoalescingQueue<Int> { prev, flag -> (prev ?: 0) or flag }
@@ -676,7 +641,9 @@ class DashboardStateHolder(
         }
 
         refreshLibrary()
-        if (_uiState.value.selectedTab == 0) readMiniTelemetry()
+        if (_uiState.value.selectedTab == 0 && miniTelemetryPollingJob?.isActive != true) {
+            readMiniTelemetry()
+        }
     }
 
     fun retryRootCheck() {
@@ -713,7 +680,9 @@ class DashboardStateHolder(
                 globalTouchProfile = prefs.globalTouchProfile,
                 batteryFloorPct = prefs.batteryFloorPct,
                 batteryCutoffDeciC = prefs.batteryCutoffDeciC,
-                socCutoffMilliC = prefs.socCutoffMilliC
+                socCutoffMilliC = prefs.socCutoffMilliC,
+                crosshairConfig = if (crosshairQueue.job?.isActive == true) current.crosshairConfig else prefs.crosshairConfig.normalized(),
+                rightPanelTools = if (quickToolsQueue.job?.isActive == true) current.rightPanelTools else QuickToolSlot.normalize(prefs.rightPanelTools)
             )
         }
     }
@@ -727,7 +696,20 @@ class DashboardStateHolder(
     fun selectTab(tab: Int) {
         val clamped = tab.coerceIn(0, 2)
         _uiState.update { it.copy(selectedTab = clamped) }
-        if (clamped == 0) readMiniTelemetry()
+        if (clamped == 0) {
+            if (isMiniTelemetryPollingActive) {
+                miniTelemetryJob?.cancel()
+                miniTelemetryJob = null
+                launchMiniTelemetryPollingLoop(delayFirstTick = false)
+            } else {
+                readMiniTelemetry()
+            }
+        } else {
+            miniTelemetryPollingJob?.cancel()
+            miniTelemetryPollingJob = null
+            miniTelemetryJob?.cancel()
+            miniTelemetryJob = null
+        }
     }
 
     fun selectGame(packageName: String) {
@@ -762,7 +744,10 @@ class DashboardStateHolder(
         _uiState.update { it.copy(isAddGameDialogOpen = false) }
         val pending = lastLibrarySaveJob
         refreshLibraryJob?.cancel()
-        refreshLibraryJob = launchGuarded(errorTag = "onAddGameDialogDismissed") {
+        refreshLibraryJob = launchGuarded(
+            errorTag = "onAddGameDialogDismissed",
+            onError = { _uiState.update { it.copy(isLibraryLoading = false) } }
+        ) {
             pending?.join()
             refreshLibraryInternal()
         }
@@ -770,6 +755,87 @@ class DashboardStateHolder(
 
     fun setShortcutsDialogOpen(open: Boolean) {
         _uiState.update { it.copy(isShortcutsDialogOpen = open) }
+    }
+
+    fun setQuickToolsDialogOpen(open: Boolean) {
+        _uiState.update { it.copy(isQuickToolsDialogOpen = open) }
+    }
+
+    fun setCrosshairDialogOpen(open: Boolean) {
+        _uiState.update { it.copy(isCrosshairDialogOpen = open) }
+    }
+
+    fun updateCrosshairConfig(config: CrosshairConfig) {
+        val normalized = config.normalized()
+        _uiState.update { it.copy(crosshairConfig = normalized) }
+        val token = crosshairQueue.enqueue(normalized)
+        if (token < 0L) return
+        crosshairQueue.job = launchGuarded(
+            dispatcher = ioDispatcher,
+            errorTag = "updateCrosshairConfig",
+            errorMessage = "Failed to save crosshair settings"
+        ) {
+            try {
+                while (true) {
+                    val snapshot = crosshairQueue.pollOrFinish(token) ?: return@launchGuarded
+                    withContext(NonCancellable) {
+                        dataSource.saveCrosshairConfig(snapshot)
+                        dataSource.refreshOverlayCrosshair()
+                    }
+                }
+            } finally {
+                crosshairQueue.finish(token)
+            }
+        }
+    }
+
+    fun updateRightPanelTools(tools: List<QuickToolSlot>) {
+        val normalized = QuickToolSlot.normalize(tools)
+        val safe = if (normalized.none { it.visible }) {
+            normalized.mapIndexed { idx, slot -> if (idx == 0) slot.copy(visible = true) else slot }
+        } else {
+            normalized
+        }
+        _uiState.update { it.copy(rightPanelTools = safe) }
+        val token = quickToolsQueue.enqueue(safe)
+        if (token < 0L) return
+        quickToolsQueue.job = launchGuarded(
+            dispatcher = ioDispatcher,
+            errorTag = "updateRightPanelTools",
+            errorMessage = "Failed to save Quick Tools layout"
+        ) {
+            try {
+                while (true) {
+                    val snapshot = quickToolsQueue.pollOrFinish(token) ?: return@launchGuarded
+                    withContext(NonCancellable) {
+                        dataSource.saveRightPanelTools(snapshot)
+                        dataSource.refreshOverlayQuickTools()
+                    }
+                }
+            } finally {
+                quickToolsQueue.finish(token)
+            }
+        }
+    }
+
+    fun resetRightPanelTools() {
+        val defaults = QuickToolSlot.defaultSlots()
+        _uiState.update { it.copy(rightPanelTools = defaults) }
+        quickToolsQueue.clearPending()
+        val prev = quickToolsQueue.job
+        quickToolsQueue.job = launchGuarded(
+            dispatcher = ioDispatcher,
+            errorTag = "resetRightPanelTools",
+            errorMessage = "Failed to reset Quick Tools layout"
+        ) {
+            prev?.join()
+            val persisted = withContext(NonCancellable) {
+                val res = QuickToolSlot.normalize(dataSource.resetRightPanelTools())
+                dataSource.refreshOverlayQuickTools()
+                res
+            }
+            _uiState.update { it.copy(rightPanelTools = persisted) }
+        }
     }
 
     fun saveSidebarShortcuts(packages: List<String>) {
@@ -795,7 +861,10 @@ class DashboardStateHolder(
         _uiState.update { it.copy(isShortcutsDialogOpen = false) }
         val pending = shortcutsQueue.job
         refreshLibraryJob?.cancel()
-        refreshLibraryJob = launchGuarded(errorTag = "onShortcutsDialogDismissed") {
+        refreshLibraryJob = launchGuarded(
+            errorTag = "onShortcutsDialogDismissed",
+            onError = { _uiState.update { it.copy(isLibraryLoading = false) } }
+        ) {
             pending?.join()
             dataSource.refreshSidebarShortcuts()
             refreshLibraryInternal()
@@ -808,7 +877,10 @@ class DashboardStateHolder(
 
     fun refreshLibrary() {
         refreshLibraryJob?.cancel()
-        refreshLibraryJob = launchGuarded(errorTag = "refreshLibrary") { refreshLibraryInternal() }
+        refreshLibraryJob = launchGuarded(
+            errorTag = "refreshLibrary",
+            onError = { _uiState.update { it.copy(isLibraryLoading = false) } }
+        ) { refreshLibraryInternal() }
     }
 
     private suspend fun refreshLibraryInternal() {
@@ -825,10 +897,60 @@ class DashboardStateHolder(
                 ?: added.firstOrNull()?.packageName
             current.copy(
                 libraryApps = added,
+                isLibraryLoading = false,
                 selectedGamePackage = selected,
                 availableRamMb = ram,
                 sidebarShortcutCount = shortcutsCount
             )
+        }
+    }
+
+    fun startMiniTelemetryPolling() {
+        isMiniTelemetryPollingActive = true
+        if (_uiState.value.selectedTab != 0) return
+        launchMiniTelemetryPollingLoop(delayFirstTick = miniTelemetryJob?.isActive == true)
+    }
+
+    fun stopMiniTelemetryPolling() {
+        isMiniTelemetryPollingActive = false
+        miniTelemetryPollingJob?.cancel()
+        miniTelemetryPollingJob = null
+        miniTelemetryJob?.cancel()
+        miniTelemetryJob = null
+    }
+
+    private fun launchMiniTelemetryPollingLoop(delayFirstTick: Boolean) {
+        if (miniTelemetryPollingJob?.isActive == true) return
+        miniTelemetryPollingJob = scope.launch(mainDispatcher) {
+            var shouldDelay = delayFirstTick
+            while (isMiniTelemetryPollingActive && _uiState.value.selectedTab == 0) {
+                if (shouldDelay) {
+                    delay(MINI_TELEMETRY_POLL_INTERVAL_MS)
+                }
+                shouldDelay = true
+                if (!isMiniTelemetryPollingActive || _uiState.value.selectedTab != 0) break
+                val inFlightOneShot = miniTelemetryJob
+                if (inFlightOneShot?.isActive == true) {
+                    inFlightOneShot.join()
+                    continue
+                }
+                try {
+                    val mini = withContext(ioDispatcher) { dataSource.readMiniTelemetry() }
+                    if (!isMiniTelemetryPollingActive || _uiState.value.selectedTab != 0) break
+                    _uiState.update {
+                        it.copy(
+                            availableRamMb = mini.availableRamMb,
+                            socTempC = mini.socTempC,
+                            batTempC = mini.batTempC,
+                            isTelemetryLoaded = true
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "miniTelemetryPolling tick failed: ${e.message}")
+                }
+            }
         }
     }
 
@@ -837,25 +959,36 @@ class DashboardStateHolder(
         miniTelemetryJob = launchGuarded(errorTag = "readMiniTelemetry") {
             val mini = withContext(ioDispatcher) { dataSource.readMiniTelemetry() }
             _uiState.update {
-                it.copy(availableRamMb = mini.availableRamMb, socTempC = mini.socTempC, batTempC = mini.batTempC)
+                it.copy(
+                    availableRamMb = mini.availableRamMb,
+                    socTempC = mini.socTempC,
+                    batTempC = mini.batTempC,
+                    isTelemetryLoaded = true
+                )
             }
         }
     }
 
-    private inline fun updatePref(
+    private var lastPrefWrite: Job? = null
+
+    private fun updatePref(
         errorTag: String,
         errorMessage: String,
         optimistic: (DashboardUiState) -> DashboardUiState,
         revert: (DashboardUiState) -> DashboardUiState,
+        refreshGames: Boolean = false,
         persist: () -> Unit
     ) {
         _uiState.update(optimistic)
-        try {
-            persist()
-        } catch (e: Exception) {
-            Log.w(TAG, "$errorTag failed: ${e.message}")
-            _uiState.update(revert)
-            emitStatus(errorMessage)
+        val previous = lastPrefWrite
+        lastPrefWrite = launchGuarded(
+            errorTag = errorTag,
+            errorMessage = errorMessage,
+            onError = { _uiState.update(revert) }
+        ) {
+            previous?.join()
+            withContext(ioDispatcher + NonCancellable) { persist() }
+            if (refreshGames) refreshLibrary()
         }
     }
 
@@ -872,10 +1005,8 @@ class DashboardStateHolder(
         errorMessage = "Failed to update default CPU lock",
         optimistic = { it.copy(isGlobalCpuLockEnabled = enabled) },
         revert = { it.copy(isGlobalCpuLockEnabled = !enabled) },
-        persist = {
-            dataSource.setGlobalCpuLockDefault(enabled)
-            refreshLibrary()
-        }
+        refreshGames = true,
+        persist = { dataSource.setGlobalCpuLockDefault(enabled) }
     )
 
     fun toggleGlobalBypass(enabled: Boolean) = updatePref(
@@ -883,10 +1014,8 @@ class DashboardStateHolder(
         errorMessage = "Failed to update default charge-stop",
         optimistic = { it.copy(isGlobalBypassEnabled = enabled) },
         revert = { it.copy(isGlobalBypassEnabled = !enabled) },
-        persist = {
-            dataSource.setGlobalBypassDefault(enabled)
-            refreshLibrary()
-        }
+        refreshGames = true,
+        persist = { dataSource.setGlobalBypassDefault(enabled) }
     )
 
     fun toggleGlobalHud(enabled: Boolean) {
@@ -1110,23 +1239,36 @@ class DashboardStateHolder(
         }
     }
 
-    private fun mutateGameAndRefresh(errorTag: String, errorMessage: String, mutation: () -> Unit) {
-        _uiState.update { it.copy(selectedGameForOption = null) }
+    private fun dismissSavedOptions(pkg: String) {
+        _uiState.update { state ->
+            if (state.selectedGameForOption?.packageName == pkg) state.copy(selectedGameForOption = null)
+            else state
+        }
+    }
+
+    private fun mutateGameAndRefresh(pkg: String, errorTag: String, errorMessage: String, mutation: () -> Unit) {
         touchProfilesJob?.cancel()
         refreshLibraryJob?.cancel()
-        refreshLibraryJob = launchGuarded(errorTag = errorTag, errorMessage = errorMessage) {
+        refreshLibraryJob = launchGuarded(
+            errorTag = errorTag,
+            errorMessage = errorMessage,
+            onError = { _uiState.update { it.copy(isLibraryLoading = false) } }
+        ) {
             withContext(ioDispatcher + NonCancellable) { mutation() }
+            dismissSavedOptions(pkg)
             refreshLibraryInternal()
         }
     }
 
     fun saveGameProfile(app: AppEntry, update: DashboardGameProfileUpdate) = mutateGameAndRefresh(
+        pkg = app.packageName,
         errorTag = "saveGameProfile(${app.packageName})",
         errorMessage = "Failed to save profile for ${app.appName}",
         mutation = { dataSource.saveGameProfile(app.packageName, update) }
     )
 
     fun removeGameFromLibrary(app: AppEntry) = mutateGameAndRefresh(
+        pkg = app.packageName,
         errorTag = "removeGameFromLibrary(${app.packageName})",
         errorMessage = "Failed to remove ${app.appName}",
         mutation = { dataSource.removeGameFromLibrary(app.packageName) }
@@ -1135,7 +1277,7 @@ class DashboardStateHolder(
     fun saveAndLaunchGame(app: AppEntry, update: DashboardGameProfileUpdate) {
         if (launchJob?.isActive == true || _uiState.value.isLaunching) {
             saveGameProfile(app, update)
-            emitStatus("Launch already in progress; saved profile for ${app.appName}")
+            emitStatus("Launch already in progress")
             return
         }
         val updatedApp = app.copy(
@@ -1146,14 +1288,19 @@ class DashboardStateHolder(
             isOverlayEnabled = update.hud,
             isGyroLockEnabled = update.gyroLock,
             isFpsgoDisabled = update.fpsgoBypass,
-            isCpuLockEnabled = (update.perfLevel == "extreme")
+            isCpuLockEnabled = (update.perfLevel == "extreme"),
+            saturationBoost = update.saturationBoost.coerceIn(1.0f, 2.0f)
         )
-        launchInternal(updatedApp, clearSelectedDialog = true, errorTag = "saveAndLaunchGame") {
+        launchInternal(updatedApp, errorTag = "saveAndLaunchGame") {
             withContext(ioDispatcher + NonCancellable) {
                 dataSource.saveGameProfile(app.packageName, update)
             }
+            dismissSavedOptions(app.packageName)
             refreshLibraryJob?.cancel()
-            val refreshJob = launchGuarded(errorTag = "saveAndLaunchRefresh") { refreshLibraryInternal() }
+            val refreshJob = launchGuarded(
+                errorTag = "saveAndLaunchRefresh",
+                onError = { _uiState.update { it.copy(isLibraryLoading = false) } }
+            ) { refreshLibraryInternal() }
             refreshLibraryJob = refreshJob
             refreshJob.join()
         }
@@ -1161,30 +1308,28 @@ class DashboardStateHolder(
 
     fun launchGame(app: AppEntry) {
         if (launchJob?.isActive == true || _uiState.value.isLaunching) return
-        launchInternal(app, clearSelectedDialog = false, errorTag = "launchGame")
+        launchInternal(app, errorTag = "launchGame")
     }
 
     private fun launchInternal(
         app: AppEntry,
-        clearSelectedDialog: Boolean,
         errorTag: String,
         preLaunch: (suspend () -> Unit)? = null
     ) {
-        _uiState.update {
-            if (clearSelectedDialog) it.copy(selectedGameForOption = null, isLaunching = true)
-            else it.copy(isLaunching = true)
-        }
+        _uiState.update { it.copy(isLaunching = true) }
         touchProfilesJob?.cancel()
         launchJob = scope.launch(mainDispatcher) {
+            var saving = preLaunch != null
             try {
                 preLaunch?.invoke()
+                saving = false
                 val launched = withContext(ioDispatcher) { dataSource.launchGame(app) }
                 if (!launched) emitStatus("Unable to launch ${app.appName}")
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 Log.w(TAG, "$errorTag(${app.packageName}) failed: ${e.message}")
-                emitStatus("Failed to launch ${app.appName}")
+                emitStatus(if (saving) "Failed to save profile for ${app.appName}" else "Failed to launch ${app.appName}")
             } finally {
                 _uiState.update { it.copy(isLaunching = false) }
             }
@@ -1193,6 +1338,7 @@ class DashboardStateHolder(
 
     companion object {
         private const val TAG = "DashboardStateHolder"
+        internal const val MINI_TELEMETRY_POLL_INTERVAL_MS = 1000L
         private const val FLAG_FLOOR = 1
         private const val FLAG_BAT = 2
         private const val FLAG_SOC = 4

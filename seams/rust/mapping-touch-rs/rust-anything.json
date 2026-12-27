@@ -1,0 +1,336 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/mapping/",
+  "language": "kotlin",
+  "kind": "ffi",
+  "crate_name": "mapping-touch-rs",
+  "exports": [
+    {
+      "name": "sanitizePackageFilename",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 93,
+      "params": [
+        {
+          "name": "packageName",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.sanitizePackageFilename(String packageName)"
+    },
+    {
+      "name": "clampBaseDim",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 106,
+      "params": [
+        {
+          "name": "px",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.clampBaseDim(Int px)"
+    },
+    {
+      "name": "uniqueProfileId",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 108,
+      "params": [
+        {
+          "name": "candidate",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "seenIds",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<String>"
+        },
+        {
+          "name": "fallback",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.uniqueProfileId(String candidate, List<String> seenIds, String fallback)"
+    },
+    {
+      "name": "screenToRawPanelCoords",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 121,
+      "params": [
+        {
+          "name": "screenX",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "screenY",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "screenW",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "screenH",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "displayRotation",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "panelW",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "panelH",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Integer>",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.screenToRawPanelCoords(Float screenX, Float screenY, Int screenW, Int screenH, Int displayRotation, Int panelW, Int panelH)"
+    },
+    {
+      "name": "parseReadyDimensions",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 147,
+      "params": [
+        {
+          "name": "readyLine",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Integer>",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.parseReadyDimensions(String readyLine)"
+    },
+    {
+      "name": "isInFailureCooldown",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 158,
+      "params": [
+        {
+          "name": "nowNs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "lastFailureNs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "hasFailure",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "cooldownMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.isInFailureCooldown(Long nowNs, Long lastFailureNs, Boolean hasFailure, Long cooldownMs)"
+    },
+    {
+      "name": "scaleMacroCoords",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 169,
+      "params": [
+        {
+          "name": "x",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "y",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "curW",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "curH",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "baseW",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "baseH",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "number[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Double>",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.scaleMacroCoords(Float x, Float y, Int curW, Int curH, Int baseW, Int baseH)"
+    },
+    {
+      "name": "normToScreenPx",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 186,
+      "params": [
+        {
+          "name": "normX",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "normY",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "w",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "h",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "number[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Double>",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.normToScreenPx(Float normX, Float normY, Int w, Int h)"
+    },
+    {
+      "name": "formatOrientationLabel",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/mapping/MappingTouchSeam.kt",
+      "line": 194,
+      "params": [
+        {
+          "name": "orientation",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.mapping.MappingTouchSeamKt.formatOrientationLabel(Int orientation)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

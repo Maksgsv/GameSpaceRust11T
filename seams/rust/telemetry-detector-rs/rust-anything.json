@@ -1,0 +1,518 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/",
+  "language": "kotlin",
+  "kind": "ffi",
+  "crate_name": "telemetry-detector-rs",
+  "exports": [
+    {
+      "name": "escapePosixEre",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 24,
+      "params": [
+        {
+          "name": "literal",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.escapePosixEre(String literal)"
+    },
+    {
+      "name": "buildPosixEreSurfacePattern",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 28,
+      "params": [
+        {
+          "name": "pkg",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.buildPosixEreSurfacePattern(String? pkg)"
+    },
+    {
+      "name": "buildScopedFrameDumpPattern",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 34,
+      "params": [
+        {
+          "name": "cachedLayerName",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "pkg",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.buildScopedFrameDumpPattern(String? cachedLayerName, String? pkg)"
+    },
+    {
+      "name": "unwrapLayerName",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 42,
+      "params": [
+        {
+          "name": "raw",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.unwrapLayerName(String raw)"
+    },
+    {
+      "name": "isRenderableGameLayer",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 58,
+      "params": [
+        {
+          "name": "layer",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.isRenderableGameLayer(String layer)"
+    },
+    {
+      "name": "parseLatencyOutput",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 67,
+      "params": [
+        {
+          "name": "lines",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<String>"
+        },
+        {
+          "name": "nowNs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Integer>",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.parseLatencyOutput(List<String> lines, Long nowNs)"
+    },
+    {
+      "name": "computeFrameDumpFps",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 94,
+      "params": [
+        {
+          "name": "currentMaxFrame",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "nowMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "lastFrameCount",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "lastSampleTimeMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "previousFps",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Long>",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.computeFrameDumpFps(Long currentMaxFrame, Long nowMs, Long lastFrameCount, Long lastSampleTimeMs, Int previousFps)"
+    },
+    {
+      "name": "computePowerWatt",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 123,
+      "params": [
+        {
+          "name": "voltUv",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "double"
+        },
+        {
+          "name": "currUa",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "double"
+        }
+      ],
+      "returns": "number",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "double",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.computePowerWatt(Double voltUv, Double currUa)"
+    },
+    {
+      "name": "parseMemAvailableMb",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 131,
+      "params": [
+        {
+          "name": "lines",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<String>"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "long",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.parseMemAvailableMb(List<String> lines)"
+    },
+    {
+      "name": "isThermalReadingValid",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 142,
+      "params": [
+        {
+          "name": "tempC",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.isThermalReadingValid(Float tempC)"
+    },
+    {
+      "name": "isThermalThresholdExceeded",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 144,
+      "params": [
+        {
+          "name": "tempC",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        },
+        {
+          "name": "thresholdC",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.isThermalThresholdExceeded(Float tempC, Float thresholdC)"
+    },
+    {
+      "name": "computeUsageEventWindowStart",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 147,
+      "params": [
+        {
+          "name": "lastEventTimestampMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "nowMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "long",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.computeUsageEventWindowStart(Long lastEventTimestampMs, Long nowMs)"
+    },
+    {
+      "name": "isIgnoredTransitionPackageName",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 153,
+      "params": [
+        {
+          "name": "packageName",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.isIgnoredTransitionPackageName(String packageName)"
+    },
+    {
+      "name": "selectLatestForegroundEvent",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 164,
+      "params": [
+        {
+          "name": "packages",
+          "ts_type": "string[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<String>"
+        },
+        {
+          "name": "timestamps",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<Long>"
+        },
+        {
+          "name": "lastEventTimestampMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        }
+      ],
+      "returns": "string[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<String>",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.selectLatestForegroundEvent(List<String> packages, List<Long> timestamps, Long lastEventTimestampMs)"
+    },
+    {
+      "name": "estimateGyroRateSeries",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 184,
+      "params": [
+        {
+          "name": "timestampsNs",
+          "ts_type": "int[]",
+          "optional": false,
+          "rest": false,
+          "native_type": "List<Long>"
+        },
+        {
+          "name": "windowNs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Integer>",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.estimateGyroRateSeries(List<Long> timestampsNs, Long windowNs)"
+    },
+    {
+      "name": "sanitizeMaxBatteryTempC",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 214,
+      "params": [
+        {
+          "name": "maxBatteryTempC",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        }
+      ],
+      "returns": "number",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "float",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.sanitizeMaxBatteryTempC(Float maxBatteryTempC)"
+    },
+    {
+      "name": "shouldTripChargeStopFailClosed",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 218,
+      "params": [
+        {
+          "name": "stopActive",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "batteryPct",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "floor",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.shouldTripChargeStopFailClosed(Boolean stopActive, Int batteryPct, Int floor)"
+    },
+    {
+      "name": "exitReasonName",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 228,
+      "params": [
+        {
+          "name": "reason",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.exitReasonName(Int reason)"
+    },
+    {
+      "name": "resolveRustPerfLevel",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeam.kt",
+      "line": 248,
+      "params": [
+        {
+          "name": "perfLevel",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "enableCpuLock",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.telemetry.TelemetryDetectorSeamKt.resolveRustPerfLevel(String perfLevel, Boolean enableCpuLock)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

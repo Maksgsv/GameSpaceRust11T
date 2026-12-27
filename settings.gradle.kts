@@ -10,14 +10,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven {
-            url = java.net.URI.create("https://jitpack.io")
-            content {
-                includeGroup("com.github.topjohnwu.libsu")
-            }
-        }
     }
 }
 
-rootProject.name = "GameBoosterAgate"
+rootProject.name = "PureRustGameSpace"
 include(":app")

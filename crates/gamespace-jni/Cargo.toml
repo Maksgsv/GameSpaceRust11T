@@ -1,0 +1,25 @@
+[package]
+name = "gamespace-jni"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Panic-safe JNI cdylib bridging Android thin shell to gamespace-core and gamespace-hardware"
+
+[lib]
+name = "gamespace_agate"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+gamespace-hardware = { path = "../gamespace-hardware" }
+gamespace-core = { path = "../gamespace-core" }
+jni.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

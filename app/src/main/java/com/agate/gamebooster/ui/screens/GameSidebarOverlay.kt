@@ -59,8 +59,10 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.agate.gamebooster.crosshair.CrosshairConfig
 import com.agate.gamebooster.mapping.ActionMode
 import com.agate.gamebooster.mapping.NamedMappingProfile
+import com.agate.gamebooster.model.QuickToolSlot
 import com.agate.gamebooster.model.TelemetryData
 import com.agate.gamebooster.model.TouchProfile
 import com.agate.gamebooster.ui.screens.sidebar.LeftPerformancePanel
@@ -77,6 +79,7 @@ data class SidebarShortcutApp(
 data class SidebarControlState(
     val perfLevel: String = "extreme",
     val refreshRate: Int = 120,
+    val saturationBoost: Float = 1.0f,
     val touchProfile: TouchProfile = TouchProfile.defaultProfile(),
     val isBypassCharging: Boolean = false,
     val isThermalDisabled: Boolean = false,
@@ -95,7 +98,9 @@ data class SidebarControlState(
     val isTargetPreviewEnabled: Boolean = false,
     val mappingProfiles: List<NamedMappingProfile> = emptyList(),
     val activeMappingProfileId: String = "",
-    val activeMappingProfileName: String = "Profile 1"
+    val activeMappingProfileName: String = "Profile 1",
+    val crosshairConfig: CrosshairConfig = CrosshairConfig.defaultConfig(),
+    val rightPanelTools: List<QuickToolSlot> = QuickToolSlot.defaultSlots()
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalAnimationApi::class)
@@ -110,6 +115,8 @@ fun DualSidebarOverlay(
     onDismiss: () -> Unit,
     onSelectPerfLevel: (String) -> Unit,
     onSelectRefreshRate: (Int) -> Unit,
+    onSaturationChange: (Float) -> Unit = {},
+    onSaturationCommit: (Float) -> Unit = {},
     onTouchProfileChange: (TouchProfile) -> Unit,
     onTouchProfileCommit: (TouchProfile) -> Unit,
     onToggleGyroLock: (Boolean) -> Unit,
@@ -120,11 +127,14 @@ fun DualSidebarOverlay(
     onToggleRecord: () -> Unit,
     onTakeScreenshot: () -> Unit,
     onToggleMute: (Boolean) -> Unit,
+    onToggleCrosshair: () -> Unit = {},
+    onUpdateCrosshairConfig: (CrosshairConfig) -> Unit = {},
     onBrightnessChange: (Float) -> Unit,
     onVolumeChange: (Float) -> Unit,
     onLaunchFloatingApp: (String) -> Unit,
     onSetMappingEnabled: (Boolean) -> Unit,
     onEnterMappingEdit: () -> Unit,
+    onEditProfileOnScreen: (String) -> Unit,
     onAddMappingNode: (ActionMode) -> Unit,
     onSelectMappingProfile: (String) -> Unit,
     onCreateMappingProfile: (String) -> Unit,
@@ -138,17 +148,30 @@ fun DualSidebarOverlay(
     val currentOnDismiss by rememberUpdatedState(onDismiss)
     var showTouchSubPanel by remember { mutableStateOf(false) }
     var showMappingSubPanel by remember { mutableStateOf(false) }
+    var showCrosshairSubPanel by remember { mutableStateOf(false) }
     var mappingInnerBackHandler by remember { mutableStateOf<(() -> Boolean)?>(null) }
 
     val dismissAction = remember { { currentOnDismiss() } }
     val setShowTouchSubPanel = remember { { show: Boolean -> showTouchSubPanel = show } }
-    val setShowMappingSubPanel = remember { { show: Boolean -> showMappingSubPanel = show } }
+    val setShowMappingSubPanel = remember {
+        { show: Boolean ->
+            showMappingSubPanel = show
+            if (show) showCrosshairSubPanel = false
+        }
+    }
+    val setShowCrosshairSubPanel = remember {
+        { show: Boolean ->
+            showCrosshairSubPanel = show
+            if (show) showMappingSubPanel = false
+        }
+    }
     val setMappingBackHandler = remember { { handler: (() -> Boolean)? -> mappingInnerBackHandler = handler } }
 
     LaunchedEffect(visible) {
         if (!visible) {
             showTouchSubPanel = false
             showMappingSubPanel = false
+            showCrosshairSubPanel = false
             mappingInnerBackHandler = null
         }
     }
@@ -162,6 +185,10 @@ fun DualSidebarOverlay(
                         showMappingSubPanel = false
                         true
                     }
+                }
+                showCrosshairSubPanel -> {
+                    showCrosshairSubPanel = false
+                    true
                 }
                 showTouchSubPanel -> {
                     showTouchSubPanel = false
@@ -206,6 +233,8 @@ fun DualSidebarOverlay(
                         onShowTouchSubPanelChange = setShowTouchSubPanel,
                         onSelectPerfLevel = onSelectPerfLevel,
                         onSelectRefreshRate = onSelectRefreshRate,
+                        onSaturationChange = onSaturationChange,
+                        onSaturationCommit = onSaturationCommit,
                         onTouchProfileChange = onTouchProfileChange,
                         onTouchProfileCommit = onTouchProfileCommit,
                         onToggleGyroLock = onToggleGyroLock,
@@ -224,16 +253,21 @@ fun DualSidebarOverlay(
                         showMappingSubPanel = showMappingSubPanel,
                         onShowMappingSubPanelChange = setShowMappingSubPanel,
                         onRegisterMappingBackHandler = setMappingBackHandler,
+                        showCrosshairSubPanel = showCrosshairSubPanel,
+                        onShowCrosshairSubPanelChange = setShowCrosshairSubPanel,
                         onCleanRam = onCleanRam,
                         onToggleDnd = onToggleDnd,
                         onToggleRecord = onToggleRecord,
                         onTakeScreenshot = onTakeScreenshot,
                         onToggleMute = onToggleMute,
+                        onToggleCrosshair = onToggleCrosshair,
+                        onUpdateCrosshairConfig = onUpdateCrosshairConfig,
                         onBrightnessChange = onBrightnessChange,
                         onVolumeChange = onVolumeChange,
                         onLaunchFloatingApp = onLaunchFloatingApp,
                         onSetMappingEnabled = onSetMappingEnabled,
                         onEnterMappingEdit = onEnterMappingEdit,
+                        onEditProfileOnScreen = onEditProfileOnScreen,
                         onAddMappingNode = onAddMappingNode,
                         onSelectMappingProfile = onSelectMappingProfile,
                         onCreateMappingProfile = onCreateMappingProfile,

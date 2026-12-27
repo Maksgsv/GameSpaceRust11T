@@ -1,0 +1,138 @@
+{
+  "schema": "rust-anything/front-door@1",
+  "name": "seams",
+  "commands": [],
+  "units": [
+    {
+      "name": "config-model",
+      "crate": "config-model-rs",
+      "path": "../config-model-rs",
+      "commands": [],
+      "switch": "RUST_ANYTHING_UNIT_CONFIG_MODEL",
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/config/",
+      "shadow": "C:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\config-model-rs\\java\\com/agate/gamebooster/seams/config/ConfigModelSeamKtShadow.java"
+    },
+    {
+      "name": "root-shell",
+      "crate": "root-shell-rs",
+      "path": "../root-shell-rs",
+      "commands": [],
+      "switch": "RUST_ANYTHING_UNIT_ROOT_SHELL",
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/root/",
+      "shadow": "C:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\root-shell-rs\\java\\com/agate/gamebooster/seams/root/RootShellSeamKtShadow.java"
+    },
+    {
+      "name": "macro-dsl",
+      "crate": "macro-dsl-rs",
+      "path": "../macro-dsl-rs",
+      "commands": [],
+      "switch": "RUST_ANYTHING_UNIT_MACRO_DSL",
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/macro/",
+      "shadow": "C:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\macro-dsl-rs\\java\\com/agate/gamebooster/seams/macro/MacroDslSeamKtShadow.java"
+    },
+    {
+      "name": "mapping-touch",
+      "crate": "mapping-touch-rs",
+      "path": "../mapping-touch-rs",
+      "commands": [],
+      "switch": "RUST_ANYTHING_UNIT_MAPPING_TOUCH",
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/mapping/",
+      "shadow": "C:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\mapping-touch-rs\\java\\com/agate/gamebooster/seams/mapping/MappingTouchSeamKtShadow.java"
+    },
+    {
+      "name": "telemetry-detector",
+      "crate": "telemetry-detector-rs",
+      "path": "../telemetry-detector-rs",
+      "commands": [],
+      "switch": "RUST_ANYTHING_UNIT_TELEMETRY_DETECTOR",
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/",
+      "shadow": "C:\\Users\\Administrator\\Documents\\PureRustGameSpace\\seams\\rust\\telemetry-detector-rs\\java\\com/agate/gamebooster/seams/telemetry/TelemetryDetectorSeamKtShadow.java"
+    }
+  ],
+  "lifted": true,
+  "kind": "library",
+  "api": [
+    {
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/config/",
+      "module": "config",
+      "exports": [
+        "normalizePerfLevel",
+        "normalizeRefreshRate",
+        "normalizeSidebarEdge",
+        "sanitizeHandleYFraction",
+        "isActiveSessionValid",
+        "clampBatteryFloor",
+        "clampThermalThresholdBattery",
+        "clampThermalThresholdSoc",
+        "clampTouchProfile",
+        "touchProfileSummary",
+        "parseColorPaletteMode",
+        "formatActiveFeatureSummary"
+      ]
+    },
+    {
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/macro/",
+      "module": "macro_dsl",
+      "exports": [
+        "exceedsUtf8ByteLimit",
+        "validateMacroScript",
+        "parseMacroSummary",
+        "extractVisualOverlayLines"
+      ]
+    },
+    {
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/mapping/",
+      "module": "mapping",
+      "exports": [
+        "sanitizePackageFilename",
+        "clampBaseDim",
+        "uniqueProfileId",
+        "screenToRawPanelCoords",
+        "parseReadyDimensions",
+        "isInFailureCooldown",
+        "scaleMacroCoords",
+        "normToScreenPx",
+        "formatOrientationLabel"
+      ]
+    },
+    {
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/root/",
+      "module": "root",
+      "exports": [
+        "quoteShellArg",
+        "resolveCurrentUserId",
+        "buildSetupCommand",
+        "buildPrepareStateDirCommand",
+        "buildStopOldGuardPidSnippet",
+        "buildCheckGuardAliveCommand",
+        "buildRestoreSettingCommand",
+        "extractLastJsonLine"
+      ]
+    },
+    {
+      "unit": "src/main/kotlin/com/agate/gamebooster/seams/telemetry/",
+      "module": "telemetry",
+      "exports": [
+        "escapePosixEre",
+        "buildPosixEreSurfacePattern",
+        "buildScopedFrameDumpPattern",
+        "unwrapLayerName",
+        "isRenderableGameLayer",
+        "parseLatencyOutput",
+        "computeFrameDumpFps",
+        "computePowerWatt",
+        "parseMemAvailableMb",
+        "isThermalReadingValid",
+        "isThermalThresholdExceeded",
+        "computeUsageEventWindowStart",
+        "isIgnoredTransitionPackageName",
+        "selectLatestForegroundEvent",
+        "estimateGyroRateSeries",
+        "sanitizeMaxBatteryTempC",
+        "shouldTripChargeStopFailClosed",
+        "exitReasonName",
+        "resolveRustPerfLevel"
+      ]
+    }
+  ]
+}

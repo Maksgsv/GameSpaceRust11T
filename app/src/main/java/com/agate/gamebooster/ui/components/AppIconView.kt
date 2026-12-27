@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.agate.gamebooster.nativecore.RustCore
 import com.agate.gamebooster.ui.theme.AppIcons
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -43,6 +44,10 @@ internal fun computeCappedIconDimensions(
     intrinsicH: Int,
     maxPx: Int = 128
 ): Pair<Int, Int> {
+    if (RustCore.isLoaded) {
+        val packed = RustCore.nativeUiComputeCappedIconDims(intrinsicW, intrinsicH, maxPx)
+        return (packed shr 32).toInt() to (packed and 0xFFFF_FFFFL).toInt()
+    }
     val cap = maxPx.coerceAtLeast(1)
     val rawW = if (intrinsicW > 0) intrinsicW else cap
     val rawH = if (intrinsicH > 0) intrinsicH else cap

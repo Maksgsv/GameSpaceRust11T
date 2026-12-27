@@ -94,25 +94,32 @@ class GameDetectorParserTest {
                 "WARNING: linker noise",
                 """{"alive":["com.miHoYo.GenshinImpact","com.tencent.ig"],"foreground":"com.miHoYo.GenshinImpact"}"""
             )
-        )
+        )!!
         assertEquals(setOf("com.miHoYo.GenshinImpact", "com.tencent.ig"), alive1)
         assertEquals("com.miHoYo.GenshinImpact", fg1)
 
         val (aliveNullFg, fgNull) = GameDetectorService.parseProcCheckResponse(
             listOf("""{"alive":["com.tencent.ig","","null"],"foreground":null}""")
-        )
+        )!!
         assertEquals(setOf("com.tencent.ig"), aliveNullFg)
         assertNull(fgNull)
 
         val (aliveLiteralNullFg, fgLiteralNull) = GameDetectorService.parseProcCheckResponse(
             listOf("""{"alive":[],"foreground":"null"}""")
-        )
+        )!!
         assertTrue(aliveLiteralNullFg.isEmpty())
         assertNull(fgLiteralNull)
 
-        assertEquals(emptySet<String>() to null, GameDetectorService.parseProcCheckResponse(emptyList()))
-        assertEquals(emptySet<String>() to null, GameDetectorService.parseProcCheckResponse(listOf("{corrupt")))
+        assertNull(GameDetectorService.parseProcCheckResponse(emptyList()))
+        assertNull(GameDetectorService.parseProcCheckResponse(listOf("{corrupt")))
         assertFalse(GameDetectorService.isPackageVisibleOrResumedTaskViaRoot("   "))
+    }
+
+    @Test
+    fun restartKeepsTargetsAndManualSessionsMonitored() {
+        assertTrue(GameDetectorService.shouldMonitor(hasTargets = true, hasSession = false))
+        assertTrue(GameDetectorService.shouldMonitor(hasTargets = false, hasSession = true))
+        assertFalse(GameDetectorService.shouldMonitor(hasTargets = false, hasSession = false))
     }
 
     @Test

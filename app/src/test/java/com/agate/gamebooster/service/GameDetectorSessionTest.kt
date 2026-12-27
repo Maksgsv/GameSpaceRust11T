@@ -60,14 +60,14 @@ class GameDetectorSessionTest {
         // 2. Game remains alive in background (oom_score_adj > 0, not top-app) -> proc-check returns alive=[pkg], foreground=null
         val (aliveExit, fgExit) = GameDetectorService.parseProcCheckResponse(
             listOf("""{"alive":["com.tencent.ig"],"foreground":null}""")
-        )
+        )!!
         assertTrue("com.tencent.ig" in aliveExit)
         assertNull(fgExit)
 
         // 3. Game dies completely -> proc-check returns alive=[], foreground=null
         val (aliveDead, fgDead) = GameDetectorService.parseProcCheckResponse(
             listOf("""{"alive":[],"foreground":null}""")
-        )
+        )!!
         assertTrue(aliveDead.isEmpty())
         assertNull(fgDead)
     }

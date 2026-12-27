@@ -73,7 +73,7 @@ internal fun ButtonMappingSubPanel(
     onBack: () -> Unit,
     onRegisterBackHandler: ((() -> Boolean)?) -> Unit,
     onSetMappingEnabled: (Boolean) -> Unit,
-    onEnterMappingEdit: () -> Unit,
+    onEditProfileOnScreen: (String) -> Unit,
     onAddMappingNode: (ActionMode) -> Unit,
     onSelectMappingProfile: (String) -> Unit,
     onCreateMappingProfile: (String) -> Unit,
@@ -126,6 +126,7 @@ internal fun ButtonMappingSubPanel(
             onSelectProfile = onSelectMappingProfile,
             onRenameProfile = onRenameMappingProfile,
             onSaveProfileLayout = onSaveMappingProfile,
+            onEditProfileOnScreen = onEditProfileOnScreen,
             onDeleteProfile = { id ->
                 onDeleteMappingProfile(id)
                 settingsProfileId = null
@@ -143,51 +144,16 @@ internal fun ButtonMappingSubPanel(
             trailingText = String.format(Locale.US, "%d", state.mappingNodeCount)
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            val toggleMap = remember(onSetMappingEnabled, state.isMappingEnabled) {
-                { onSetMappingEnabled(!state.isMappingEnabled) }
-            }
-            val editCanvas = remember(onEnterMappingEdit) {
-                {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onEnterMappingEdit()
-                }
-            }
-            SidebarSelectableChip(
-                title = if (state.isMappingEnabled) "Map: ON" else "Map: OFF",
-                selected = state.isMappingEnabled,
-                isToggle = true,
-                modifier = Modifier.weight(0.9f),
-                onClick = toggleMap
-            )
-            Box(
-                modifier = Modifier
-                    .weight(1.3f)
-                    .height(34.dp)
-                    .clickable(role = Role.Button, onClick = editCanvas)
-                    .padding(vertical = 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier.fillMaxSize().clip(CircleShape).background(colorScheme.primary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (state.isMappingEditMode) "Editing Canvas..." else "Edit on Screen",
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colorScheme.onPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = CompactTextStyle
-                    )
-                }
-            }
+        val toggleMap = remember(onSetMappingEnabled, state.isMappingEnabled) {
+            { onSetMappingEnabled(!state.isMappingEnabled) }
         }
+        SidebarSelectableChip(
+            title = if (state.isMappingEnabled) "Map: ON" else "Map: OFF",
+            selected = state.isMappingEnabled,
+            isToggle = true,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = toggleMap
+        )
 
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             Row(
@@ -443,6 +409,7 @@ private fun MappingProfileSettingsView(
     onSelectProfile: (String) -> Unit,
     onRenameProfile: (String, String) -> Unit,
     onSaveProfileLayout: (String) -> Unit,
+    onEditProfileOnScreen: (String) -> Unit,
     onDeleteProfile: (String) -> Unit,
     onToggleTargetPreview: (Boolean) -> Unit
 ) {
@@ -530,6 +497,32 @@ private fun MappingProfileSettingsView(
                     onClick = saveLayout
                 )
             }
+        }
+
+        val editProfileCanvas = remember(onEditProfileOnScreen, profile.id) {
+            {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onEditProfileOnScreen(profile.id)
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(36.dp)
+                .clip(CircleShape)
+                .background(colorScheme.primary)
+                .clickable(role = Role.Button, onClick = editProfileCanvas),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = if (isActiveProfile && state.isMappingEditMode) "Editing Canvas..." else "Edit on Screen",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = colorScheme.onPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = CompactTextStyle
+            )
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {

@@ -1,52 +1,38 @@
 package com.agate.gamebooster.service
 
 import android.os.SystemClock
-import android.util.Log
+import com.agate.gamebooster.nativecore.RustCore
 import java.util.concurrent.atomic.AtomicInteger
 
+/**
+ * Frozen 6-function JNI contract backed by `crates/gamespace-jni` (`libgamespace_agate.so`),
+ * paired with a 3-failure / 60s direct-JNI backoff circuit breaker.
+ */
 object GameSpaceNative {
-    private const val TAG = "GameSpaceNative"
-    internal const val JNI_FAIL_THRESHOLD = 3
-    internal const val JNI_RETRY_COOLDOWN_MS = 60_000L
-
-    @Volatile
-    var isLoaded: Boolean = false
-        private set
+    const val JNI_FAIL_THRESHOLD = 3
+    const val JNI_RETRY_COOLDOWN_MS = 60_000L
 
     private val consecutiveJniFailures = AtomicInteger(0)
 
     @Volatile
     private var jniBlockedUntilUptimeMs: Long = 0L
 
-    init {
-        isLoaded = try {
-            System.loadLibrary("gamespace_agate")
-            true
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load libgamespace_agate.so", t)
-            false
-        }
-    }
+    val isLoaded: Boolean
+        get() = RustCore.isLoaded
 
-    /**
-     * Shared transient-safe gate for direct unprivileged JNI sysfs reads.
-     * Tolerates brief single-sample glitches before backing off to root CLI for
-     * [JNI_RETRY_COOLDOWN_MS], allowing automatic re-probe once cooldown elapses.
-     */
-    fun canUseDirectJni(nowUptimeMs: Long = SystemClock.uptimeMillis()): Boolean {
-        if (!isLoaded) return false
-        return isDirectJniAllowed(nowUptimeMs)
-    }
+    fun canUseDirectJni(nowUptimeMs: Long = SystemClock.uptimeMillis()): Boolean =
+        isLoaded && isDirectJniAllowed(nowUptimeMs)
 
-    internal fun isDirectJniAllowed(nowUptimeMs: Long): Boolean {
+    internal fun isDirectJniAllowed(nowUptimeMs: Long = SystemClock.uptimeMillis()): Boolean {
         val blockedUntil = jniBlockedUntilUptimeMs
         if (blockedUntil == 0L) return true
-        if (nowUptimeMs >= blockedUntil) {
+        return if (nowUptimeMs >= blockedUntil) {
             jniBlockedUntilUptimeMs = 0L
             consecutiveJniFailures.set(0)
-            return true
+            true
+        } else {
+            false
         }
-        return false
     }
 
     fun recordDirectJniSuccess() {
@@ -65,21 +51,10 @@ object GameSpaceNative {
         jniBlockedUntilUptimeMs = 0L
     }
 
-    @JvmStatic
-    external fun nativeInit(): Boolean
-
-    @JvmStatic
-    external fun nativeReadBatteryTemp(): Float
-
-    @JvmStatic
-    external fun nativeReadMaxSocTemp(): Float
-
-    @JvmStatic
-    external fun nativeReadBatteryCapacity(): Int
-
-    @JvmStatic
-    external fun nativeTickSafetyMonitor(floorPercent: Int, maxBatTempC: Float): Boolean
-
-    @JvmStatic
-    external fun nativeReadTelemetry(outArray: LongArray): Boolean
+    @JvmStatic external fun nativeInit(): Boolean
+    @JvmStatic external fun nativeReadBatteryTemp(): Float
+    @JvmStatic external fun nativeReadMaxSocTemp(): Float
+    @JvmStatic external fun nativeReadBatteryCapacity(): Int
+    @JvmStatic external fun nativeTickSafetyMonitor(floorPercent: Int, maxBatTempC: Float): Boolean
+    @JvmStatic external fun nativeReadTelemetry(outArray: LongArray): Boolean
 }

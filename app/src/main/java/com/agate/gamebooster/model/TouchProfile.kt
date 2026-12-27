@@ -1,7 +1,8 @@
 package com.agate.gamebooster.model
 
 import androidx.compose.runtime.Immutable
-import java.util.Locale
+import com.agate.gamebooster.nativecore.RustCore
+import org.json.JSONObject
 
 @Immutable
 data class TouchProfile(
@@ -29,25 +30,30 @@ data class TouchProfile(
     )
 
     fun effective(): TouchProfile {
-        return if (!isCustom) {
-            defaultProfile()
-        } else {
-            selectCustom()
+        if (RustCore.isLoaded) {
+            val obj = RustCore.parseJsonObjectOrNull(RustCore.nativeConfigTouchProfileEffectiveJson(toJson().toString()))
+            if (obj != null) return fromJson(obj)
         }
+        return if (!isCustom) defaultProfile() else selectCustom()
     }
 
     fun summaryText(): String {
+        if (RustCore.isLoaded) {
+            val res = RustCore.nativeConfigTouchProfileSummary(toJson().toString())
+            if (res.isNotEmpty()) return res
+        }
         val e = effective()
-        return String.format(
-            Locale.US,
-            "%s · %d/%d/%d/%d · Edge %d",
-            modeLabel,
-            e.tapSensitivity,
-            e.followPerformance,
-            e.aimSensitivity,
-            e.tapStability,
-            e.edgeFilter
-        )
+        return "$modeLabel \u00B7 ${e.tapSensitivity}/${e.followPerformance}/${e.aimSensitivity}/${e.tapStability} \u00B7 Edge ${e.edgeFilter}"
+    }
+
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("isCustom", isCustom)
+        put("gameMode", gameMode)
+        put("tapSensitivity", tapSensitivity)
+        put("followPerformance", followPerformance)
+        put("aimSensitivity", aimSensitivity)
+        put("tapStability", tapStability)
+        put("edgeFilter", edgeFilter)
     }
 
     companion object {
@@ -58,14 +64,19 @@ data class TouchProfile(
         const val MAX_EDGE_FILTER = 3
         const val DEFAULT_EDGE_FILTER = 0
 
-        fun defaultProfile(): TouchProfile = TouchProfile(
-            isCustom = false,
-            gameMode = 1,
-            tapSensitivity = DEFAULT_TOUCH_LEVEL,
-            followPerformance = DEFAULT_TOUCH_LEVEL,
-            aimSensitivity = DEFAULT_TOUCH_LEVEL,
-            tapStability = DEFAULT_TOUCH_LEVEL,
-            edgeFilter = DEFAULT_EDGE_FILTER
-        )
+        fun defaultProfile(): TouchProfile = TouchProfile()
+
+        fun fromJson(obj: JSONObject?): TouchProfile {
+            if (obj == null) return defaultProfile()
+            return TouchProfile(
+                isCustom = obj.optBoolean("isCustom", false),
+                gameMode = if (obj.optInt("gameMode", 1) != 0) 1 else 0,
+                tapSensitivity = obj.optInt("tapSensitivity", DEFAULT_TOUCH_LEVEL).coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+                followPerformance = obj.optInt("followPerformance", DEFAULT_TOUCH_LEVEL).coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+                aimSensitivity = obj.optInt("aimSensitivity", DEFAULT_TOUCH_LEVEL).coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+                tapStability = obj.optInt("tapStability", DEFAULT_TOUCH_LEVEL).coerceIn(MIN_TOUCH_LEVEL, MAX_TOUCH_LEVEL),
+                edgeFilter = obj.optInt("edgeFilter", DEFAULT_EDGE_FILTER).coerceIn(MIN_EDGE_FILTER, MAX_EDGE_FILTER)
+            )
+        }
     }
 }

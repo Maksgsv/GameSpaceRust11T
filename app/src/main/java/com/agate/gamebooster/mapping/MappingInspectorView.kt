@@ -1,7 +1,10 @@
 package com.agate.gamebooster.mapping
 
+import com.agate.gamebooster.nativecore.RustCore
+
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -17,6 +20,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -41,6 +45,34 @@ object MappingEditorUi {
     private const val COL_DANGER_STROKE = 0x66FF8A80
     private const val COL_STROKE_DEFAULT = 0x44A8D8B9
     private const val COL_STROKE_MINT = 0x7798F5C8
+    private const val COL_APPEARANCE_BG = 0xFF151E19.toInt()
+    private const val COL_APPEARANCE_STROKE = 0x3398F5C8
+    private const val COL_SEEK_TRACK_BG = 0xFF2B3A32.toInt()
+
+    internal const val TRIGGER_SIZE_STEP_DP = 4f
+    internal const val TRIGGER_OPACITY_STEP_PCT = 5
+    internal const val TRIGGER_OPACITY_MIN_PCT = 18
+    internal const val TRIGGER_OPACITY_MAX_PCT = 100
+    internal const val TRIGGER_SIZE_SEEK_MAX = 152
+    internal const val TRIGGER_OPACITY_SEEK_MAX = 82
+
+    internal fun triggerSizeDpToSeekProgress(sizeDp: Float): Int =
+        (MappingNodeConfig.clampTriggerSizeDp(sizeDp) - MappingNodeConfig.MIN_TRIGGER_SIZE_DP)
+            .roundToInt()
+            .coerceIn(0, TRIGGER_SIZE_SEEK_MAX)
+
+    internal fun seekProgressToTriggerSizeDp(progress: Int): Float =
+        (MappingNodeConfig.MIN_TRIGGER_SIZE_DP + progress.coerceIn(0, TRIGGER_SIZE_SEEK_MAX))
+            .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
+
+    internal fun triggerOpacityToPercent(opacity: Float): Int =
+        (MappingNodeConfig.clampTriggerOpacity(opacity) * 100f)
+            .roundToInt()
+            .coerceIn(TRIGGER_OPACITY_MIN_PCT, TRIGGER_OPACITY_MAX_PCT)
+
+    internal fun triggerOpacityPercentToFloat(pct: Int): Float =
+        (pct.coerceIn(TRIGGER_OPACITY_MIN_PCT, TRIGGER_OPACITY_MAX_PCT) / 100f)
+            .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
 
     private class MaxHeightScrollView(
         context: Context,
@@ -58,23 +90,16 @@ object MappingEditorUi {
 
     private fun safeFinite(v: Float, fallback: Float): Float = if (v.isFinite()) v else fallback
 
-    internal fun sanitizeLoopCount(raw: String?): Int {
-        val parsed = raw?.trim()?.toIntOrNull() ?: return -1
-        return when {
-            parsed < -2 -> -2
-            parsed == 0 -> 1
-            parsed > MacroScriptParser.MAX_LOOP_COUNT -> MacroScriptParser.MAX_LOOP_COUNT
-            else -> parsed
-        }
-    }
+    internal fun sanitizeLoopCount(raw: String?): Int =
+        if (RustCore.isLoaded) RustCore.nativeMappingSanitizeLoopCount(raw ?: "") else -1
 
     internal fun clampCoordPx(value: Int, boundPx: Int): Int =
-        value.coerceIn(0, (boundPx - 1).coerceAtLeast(0))
+        if (RustCore.isLoaded) RustCore.nativeMappingClampCoordPx(value, boundPx)
+        else value.coerceIn(0, (boundPx - 1).coerceAtLeast(0))
 
     internal fun offsetCoordPx(base: Int, delta: Int, boundPx: Int): Int =
-        (base.toLong() + delta.toLong())
-            .coerceIn(0L, (boundPx - 1).coerceAtLeast(0).toLong())
-            .toInt()
+        if (RustCore.isLoaded) RustCore.nativeMappingOffsetCoordPx(base, delta, boundPx)
+        else (base.toLong() + delta.toLong()).coerceIn(0L, (boundPx - 1).coerceAtLeast(0).toLong()).toInt()
 
     private fun normToCoordPx(norm: Float, boundPx: Int): Int =
         clampCoordPx((safeFinite(norm, 0.5f).coerceIn(0f, 1f) * boundPx).roundToInt(), boundPx)
@@ -145,8 +170,12 @@ object MappingEditorUi {
         this.text = text
         setTextColor(color)
         setTextSize(TypedValue.COMPLEX_UNIT_SP, sp)
-        if (bold) setTypeface(Typeface.DEFAULT_BOLD)
-        if (mono) typeface = Typeface.MONOSPACE
+        typeface = when {
+            mono && bold -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+            mono -> Typeface.MONOSPACE
+            bold -> Typeface.DEFAULT_BOLD
+            else -> typeface
+        }
     }
 
     private fun makePillButton(
@@ -292,7 +321,7 @@ object MappingEditorUi {
         profileH: Int = screenH,
         pickCoordPx: Pair<Int, Int>,
         liveMacroTextOverride: String?,
-        onMacroScriptEdited: (nodeId: String, nextScript: String, parsed: ParsedMacroProgram) -> Unit,
+        onMacroScriptEdited: (nodeId: String, nextScript: String, parsed: MacroPreview) -> Unit,
         onUpdateNode: (nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) -> Unit,
         onDeleteNode: (String) -> Unit,
         onDonePanel: () -> Unit,
@@ -447,7 +476,7 @@ object MappingEditorUi {
             lp(
                 context,
                 w = LinearLayout.LayoutParams.MATCH_PARENT,
-                topDp = if (node.mode != ActionMode.TOUCH_REMAP) 8f else 0f
+                topDp = if (node.mode != ActionMode.TOUCH_REMAP) 8f else 2f
             )
         )
 
@@ -506,50 +535,164 @@ object MappingEditorUi {
     private fun makeInfoLine(context: Context, text: String): TextView =
         makeText(context, text, COL_TEXT_MUTED, 11f, mono = true).apply { setPadding(0, 0, 0, dp(context, 6f)) }
 
+    private fun makeAppearanceSeekBar(
+        context: Context,
+        maxProgress: Int,
+        initialProgress: Int,
+        onUserProgressChanged: (Int) -> Unit
+    ): SeekBar = SeekBar(context).apply {
+        max = maxProgress
+        progress = initialProgress.coerceIn(0, maxProgress)
+        splitTrack = false
+        progressTintList = ColorStateList.valueOf(COL_MINT)
+        thumbTintList = ColorStateList.valueOf(COL_MINT)
+        progressBackgroundTintList = ColorStateList.valueOf(COL_SEEK_TRACK_BG)
+        val padH = dp(context, 8f)
+        setPadding(padH, dp(context, 4f), padH, dp(context, 2f))
+        setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) onUserProgressChanged(progress)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) {
+                seekBar?.parent?.requestDisallowInterceptTouchEvent(true)
+            }
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                seekBar?.parent?.requestDisallowInterceptTouchEvent(false)
+            }
+        })
+    }
+
     private fun buildTriggerSizingBlock(
         context: Context,
         node: MappingNodeConfig,
         onUpdateNode: (nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) -> Unit
     ): LinearLayout {
         val nodeId = node.id
-        val safeSizeDp = safeFinite(node.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP)
-            .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
-        val safeOpacity = safeFinite(node.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
-            .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
+        var currentSizeDp = MappingNodeConfig.clampTriggerSizeDp(node.triggerSizeDp)
+        var currentOpacityPct = triggerOpacityToPercent(node.triggerOpacity)
 
-        val row = linear(context, gravity = Gravity.CENTER_VERTICAL).apply { setPadding(0, dp(context, 4f), 0, 0) }
-        val info = makeText(
+        val card = linear(
             context,
-            String.format(Locale.US, "Size %ddp · Alpha %d%%", safeSizeDp.toInt(), (safeOpacity * 100f).roundToInt()),
-            COL_TEXT_SOFT,
-            11f
+            vertical = true,
+            padHDp = 10f,
+            padVDp = 8f,
+            bg = roundedBg(COL_APPEARANCE_BG, COL_APPEARANCE_STROKE, 12f, context)
         )
-        row.addView(info, lp(context, 0, weight = 1f))
 
-        fun addAdjust(label: String, leftDp: Float, rightDp: Float, transform: (MappingNodeConfig) -> MappingNodeConfig) {
-            val btn = makePillButton(context, label, COL_BTN_DARK, Color.WHITE, horizontalPadDp = 7f) {
-                onUpdateNode(nodeId, transform)
+        card.addView(
+            makeText(context, "Button Appearance", COL_TEXT_MUTED, 10.5f, bold = true),
+            lp(context, bottomDp = 6f)
+        )
+
+        // Section 1: Button Size (28dp..180dp)
+        val sizeValueLabel = makeText(
+            context,
+            String.format(Locale.US, "%ddp", currentSizeDp.roundToInt()),
+            COL_MINT,
+            11f,
+            bold = true,
+            mono = true
+        ).apply {
+            minWidth = dp(context, 44f)
+            gravity = Gravity.END
+        }
+
+        lateinit var sizeSeekBar: SeekBar
+        fun applySizeDp(nextSizeDp: Float, syncSeekBar: Boolean) {
+            val clamped = MappingNodeConfig.clampTriggerSizeDp(nextSizeDp)
+            currentSizeDp = clamped
+            sizeValueLabel.setLabelIfChanged(String.format(Locale.US, "%ddp", clamped.roundToInt()))
+            if (syncSeekBar) {
+                val targetProgress = triggerSizeDpToSeekProgress(clamped)
+                if (sizeSeekBar.progress != targetProgress) sizeSeekBar.progress = targetProgress
             }
-            row.addView(btn, lp(context, leftDp = leftDp, rightDp = rightDp))
-        }
-        fun adjustSize(delta: Float): (MappingNodeConfig) -> MappingNodeConfig = { cur ->
-            cur.copy(
-                triggerSizeDp = (safeFinite(cur.triggerSizeDp, MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP) + delta)
-                    .coerceIn(MappingNodeConfig.MIN_TRIGGER_SIZE_DP, MappingNodeConfig.MAX_TRIGGER_SIZE_DP)
-            )
-        }
-        fun adjustAlpha(delta: Float): (MappingNodeConfig) -> MappingNodeConfig = { cur ->
-            cur.copy(
-                triggerOpacity = (safeFinite(cur.triggerOpacity, MappingNodeConfig.DEFAULT_TRIGGER_OPACITY) + delta)
-                    .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
-            )
+            onUpdateNode(nodeId) { cur -> cur.copy(triggerSizeDp = clamped) }
         }
 
-        addAdjust("S-", 0f, 0f, adjustSize(-6f))
-        addAdjust("S+", 4f, 6f, adjustSize(6f))
-        addAdjust("A-", 0f, 0f, adjustAlpha(-0.15f))
-        addAdjust("A+", 4f, 0f, adjustAlpha(0.15f))
-        return row
+        sizeSeekBar = makeAppearanceSeekBar(
+            context = context,
+            maxProgress = TRIGGER_SIZE_SEEK_MAX,
+            initialProgress = triggerSizeDpToSeekProgress(currentSizeDp)
+        ) { progress ->
+            applySizeDp(seekProgressToTriggerSizeDp(progress), syncSeekBar = false)
+        }
+
+        val sizeHeader = linear(context, gravity = Gravity.CENTER_VERTICAL)
+        sizeHeader.addView(makeText(context, "Button Size", COL_TEXT_SOFT, 11f, bold = true), lp(context, 0, weight = 1f))
+        sizeHeader.addView(sizeValueLabel, lp(context, rightDp = 6f))
+        sizeHeader.addView(
+            makePillButton(context, "−", COL_BTN_DARK, Color.WHITE, horizontalPadDp = 9f, verticalPadDp = 3f) {
+                applySizeDp(currentSizeDp - TRIGGER_SIZE_STEP_DP, syncSeekBar = true)
+            },
+            lp(context, rightDp = 4f)
+        )
+        sizeHeader.addView(
+            makePillButton(context, "+", COL_BTN_DARK, Color.WHITE, horizontalPadDp = 9f, verticalPadDp = 3f) {
+                applySizeDp(currentSizeDp + TRIGGER_SIZE_STEP_DP, syncSeekBar = true)
+            }
+        )
+        card.addView(sizeHeader, lp(context, LinearLayout.LayoutParams.MATCH_PARENT))
+        card.addView(sizeSeekBar, lp(context, LinearLayout.LayoutParams.MATCH_PARENT, topDp = 2f))
+
+        card.addView(
+            View(context).apply { setBackgroundColor(0x2298F5C8) },
+            lp(context, LinearLayout.LayoutParams.MATCH_PARENT, dp(context, 1f).coerceAtLeast(1), topDp = 4f, bottomDp = 6f)
+        )
+
+        // Section 2: Opacity (18%..100%)
+        val opacityValueLabel = makeText(
+            context,
+            String.format(Locale.US, "%d%%", currentOpacityPct),
+            COL_MINT,
+            11f,
+            bold = true,
+            mono = true
+        ).apply {
+            minWidth = dp(context, 44f)
+            gravity = Gravity.END
+        }
+
+        lateinit var opacitySeekBar: SeekBar
+        fun applyOpacityPct(nextPct: Int, syncSeekBar: Boolean) {
+            val clampedPct = nextPct.coerceIn(TRIGGER_OPACITY_MIN_PCT, TRIGGER_OPACITY_MAX_PCT)
+            currentOpacityPct = clampedPct
+            opacityValueLabel.setLabelIfChanged(String.format(Locale.US, "%d%%", clampedPct))
+            if (syncSeekBar) {
+                val targetProgress = (clampedPct - TRIGGER_OPACITY_MIN_PCT).coerceIn(0, TRIGGER_OPACITY_SEEK_MAX)
+                if (opacitySeekBar.progress != targetProgress) opacitySeekBar.progress = targetProgress
+            }
+            val nextOpacity = triggerOpacityPercentToFloat(clampedPct)
+            onUpdateNode(nodeId) { cur -> cur.copy(triggerOpacity = nextOpacity) }
+        }
+
+        opacitySeekBar = makeAppearanceSeekBar(
+            context = context,
+            maxProgress = TRIGGER_OPACITY_SEEK_MAX,
+            initialProgress = (currentOpacityPct - TRIGGER_OPACITY_MIN_PCT).coerceIn(0, TRIGGER_OPACITY_SEEK_MAX)
+        ) { progress ->
+            applyOpacityPct(TRIGGER_OPACITY_MIN_PCT + progress, syncSeekBar = false)
+        }
+
+        val opacityHeader = linear(context, gravity = Gravity.CENTER_VERTICAL)
+        opacityHeader.addView(makeText(context, "Opacity", COL_TEXT_SOFT, 11f, bold = true), lp(context, 0, weight = 1f))
+        opacityHeader.addView(opacityValueLabel, lp(context, rightDp = 6f))
+        opacityHeader.addView(
+            makePillButton(context, "−", COL_BTN_DARK, Color.WHITE, horizontalPadDp = 9f, verticalPadDp = 3f) {
+                applyOpacityPct(currentOpacityPct - TRIGGER_OPACITY_STEP_PCT, syncSeekBar = true)
+            },
+            lp(context, rightDp = 4f)
+        )
+        opacityHeader.addView(
+            makePillButton(context, "+", COL_BTN_DARK, Color.WHITE, horizontalPadDp = 9f, verticalPadDp = 3f) {
+                applyOpacityPct(currentOpacityPct + TRIGGER_OPACITY_STEP_PCT, syncSeekBar = true)
+            }
+        )
+        card.addView(opacityHeader, lp(context, LinearLayout.LayoutParams.MATCH_PARENT))
+        card.addView(opacitySeekBar, lp(context, LinearLayout.LayoutParams.MATCH_PARENT, topDp = 2f))
+
+        return card
     }
 
     private fun buildTimingStepperRow(
@@ -643,7 +786,7 @@ object MappingEditorUi {
         profileW: Int,
         profileH: Int,
         pickCoordPx: Pair<Int, Int>,
-        onScriptChanged: (String, ParsedMacroProgram) -> Unit
+        onScriptChanged: (String, MacroPreview) -> Unit
     ): Pair<LinearLayout, (Int, Int) -> Unit> {
         val col = linear(context, vertical = true)
 
@@ -678,9 +821,9 @@ object MappingEditorUi {
         val statusBadge = makeText(context, "", 0xFF80CFA9.toInt(), 9.5f).apply {
             setPadding(0, dp(context, 3f), 0, dp(context, 5f))
         }
-        fun refreshValidationLabel(text: String): ParsedMacroProgram = MacroScriptParser.parse(text).also { parsed ->
+        fun refreshValidationLabel(text: String): MacroPreview = MacroScriptParser.preview(text, profileW, profileH).also { parsed ->
             if (parsed.errors.isEmpty()) {
-                statusBadge.text = String.format(Locale.US, "%d commands ready", parsed.pressOps.size + parsed.releaseOps.size)
+                statusBadge.text = String.format(Locale.US, "%d commands ready", parsed.commandCount)
                 statusBadge.setTextColor(0xFF80CFA9.toInt())
             } else {
                 statusBadge.text = parsed.errors.first()

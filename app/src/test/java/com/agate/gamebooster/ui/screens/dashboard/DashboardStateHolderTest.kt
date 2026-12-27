@@ -1,7 +1,10 @@
 package com.agate.gamebooster.ui.screens.dashboard
 
+import com.agate.gamebooster.crosshair.CrosshairConfig
+import com.agate.gamebooster.crosshair.CrosshairStyle
 import com.agate.gamebooster.kernel.TelemetryAndBackgroundController
 import com.agate.gamebooster.model.AppEntry
+import com.agate.gamebooster.model.QuickToolSlot
 import com.agate.gamebooster.model.TouchProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -17,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestDispatcher
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -108,6 +112,11 @@ class DashboardStateHolderTest {
         var gameEnabledHook: ((String, Boolean) -> Unit)? = null
         var savedShortcuts = mutableListOf<List<String>>()
         var shortcutsRefreshed = 0
+        var savedCrosshairConfigs = mutableListOf<CrosshairConfig>()
+        var crosshairRefreshCalls = 0
+        var savedQuickTools = mutableListOf<List<QuickToolSlot>>()
+        var quickToolsRefreshCalls = 0
+        var quickToolsResetCalls = 0
         var lastAutoDetect = true
         var lastGlobalCpuLock = true
         var lastGlobalBypass = true
@@ -251,7 +260,9 @@ class DashboardStateHolderTest {
             shortcutCount = packages.size
         }
 
+        var failProfileSave = false
         override fun saveGameProfile(packageName: String, update: DashboardGameProfileUpdate) {
+            check(!failProfileSave) { "simulated write error" }
             savedProfiles.add(packageName to update)
             val idx = libraryApps.indexOfFirst { it.packageName == packageName }
             if (idx >= 0) {
@@ -263,7 +274,8 @@ class DashboardStateHolderTest {
                     isOverlayEnabled = update.hud,
                     isGyroLockEnabled = update.gyroLock,
                     isFpsgoDisabled = update.fpsgoBypass,
-                    isCpuLockEnabled = (update.perfLevel == "extreme")
+                    isCpuLockEnabled = (update.perfLevel == "extreme"),
+                    saturationBoost = update.saturationBoost.coerceIn(1.0f, 2.0f)
                 )
             }
         }
@@ -275,6 +287,31 @@ class DashboardStateHolderTest {
 
         override fun refreshSidebarShortcuts() {
             shortcutsRefreshed++
+        }
+
+        override fun saveCrosshairConfig(config: CrosshairConfig) {
+            savedCrosshairConfigs.add(config)
+            initialPrefs = initialPrefs.copy(crosshairConfig = config)
+        }
+
+        override fun refreshOverlayCrosshair() {
+            crosshairRefreshCalls++
+        }
+
+        override fun saveRightPanelTools(tools: List<QuickToolSlot>) {
+            savedQuickTools.add(tools)
+            initialPrefs = initialPrefs.copy(rightPanelTools = tools)
+        }
+
+        override fun resetRightPanelTools(): List<QuickToolSlot> {
+            quickToolsResetCalls++
+            val defaults = QuickToolSlot.defaultSlots()
+            initialPrefs = initialPrefs.copy(rightPanelTools = defaults)
+            return defaults
+        }
+
+        override fun refreshOverlayQuickTools() {
+            quickToolsRefreshCalls++
         }
 
         override suspend fun launchGame(app: AppEntry): Boolean {
@@ -655,6 +692,25 @@ class DashboardStateHolderTest {
     }
 
     @Test
+    fun failedProfileWriteKeepsDraftOpenAndPreventsLaunch() = runHolderTest { holderScope, dispatcher ->
+        val source = FakeDashboardDataSource().apply { failProfileSave = true }
+        val holder = DashboardStateHolder(source, holderScope, dispatcher, dispatcher)
+        holder.initialize()
+        advanceUntilIdle()
+        val game = holder.uiState.value.libraryApps.first()
+        holder.openGameOptions(game)
+        val update = DashboardGameProfileUpdate("balanced", 60, game.touchProfile, true, false, true, false, false)
+        holder.saveGameProfile(game, update)
+        advanceUntilIdle()
+        assertEquals(game, holder.uiState.value.selectedGameForOption)
+        holder.saveAndLaunchGame(game, update)
+        advanceUntilIdle()
+        assertEquals(game, holder.uiState.value.selectedGameForOption)
+        assertTrue(source.launchedApps.isEmpty())
+        assertFalse(holder.uiState.value.isLaunching)
+    }
+
+    @Test
     fun saveProfileSaveAndLaunchRemoveAndTouchRefreshWorkEndToEnd() = runHolderTest { holderScope, dispatcher ->
         val dataSource = FakeDashboardDataSource()
         val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
@@ -917,6 +973,26 @@ class DashboardStateHolderTest {
     }
 
     @Test
+    fun watchdogOrMonitorFailureRollsBackEvenIfActivityAlreadyStarted() = runTest {
+        for (tuned in listOf(false, true)) {
+            val events = mutableListOf<String>()
+            val ok = executeLaunchWithRollback(
+                markPending = { events.add("pending") },
+                clearPending = { events.add("clear") },
+                applyTuning = { tuned },
+                startActivityOnMain = { events.add("activity") },
+                notifyManualLaunchOnMain = { false },
+                stopManualLaunchIfActive = { events.add("stop") },
+                isAnotherGameActive = { false },
+                restoreDefaultMode = { events.add("restore") }
+            )
+            assertFalse(ok)
+            assertEquals(tuned, "activity" in events)
+            assertEquals(listOf("clear", "stop", "restore"), events.takeLast(3))
+        }
+    }
+
+    @Test
     fun executeLaunchWithRollbackStartsActivityBeforeNotifyAndRollsBackOnCancelOrError() = runTest {
         // Happy path ordering
         val events = mutableListOf<String>()
@@ -1135,5 +1211,229 @@ class DashboardStateHolderTest {
         assertEquals(505, dataSource.savedBatteryCutoffs.last())
         assertEquals(89000, dataSource.savedSocCutoffs.last())
         assertEquals(listOf("com.one", "com.two"), dataSource.savedShortcuts.last())
+    }
+
+    @Test
+    fun miniTelemetryPollingUpdatesEverySecondAndCancelsCleanlyOnTabSwitchAndPause() = runHolderTest { holderScope, dispatcher ->
+        val dataSource = FakeDashboardDataSource()
+        var tick = 0
+        dataSource.miniTelemetryHook = {
+            tick++
+            DashboardMiniTelemetry(
+                availableRamMb = 4000L + tick * 100L,
+                socTempC = 40 + tick,
+                batTempC = 30 + tick
+            )
+        }
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+
+        // Start polling on Home (tab 0): immediate read + 1-second periodic updates
+        holder.startMiniTelemetryPolling()
+        runCurrent()
+        assertEquals(1, dataSource.miniTelemetryCalls)
+        assertEquals(4100L, holder.uiState.value.availableRamMb)
+        assertEquals(41, holder.uiState.value.socTempC)
+        assertEquals(31, holder.uiState.value.batTempC)
+
+        advanceTimeBy(1000L)
+        runCurrent()
+        assertEquals(2, dataSource.miniTelemetryCalls)
+        assertEquals(4200L, holder.uiState.value.availableRamMb)
+        assertEquals(42, holder.uiState.value.socTempC)
+        assertEquals(32, holder.uiState.value.batTempC)
+
+        advanceTimeBy(1000L)
+        runCurrent()
+        assertEquals(3, dataSource.miniTelemetryCalls)
+        assertEquals(4300L, holder.uiState.value.availableRamMb)
+        assertEquals(43, holder.uiState.value.socTempC)
+        assertEquals(33, holder.uiState.value.batTempC)
+
+        // Switching away from tab 0 cancels polling immediately (zero background ticks)
+        holder.selectTab(1)
+        advanceTimeBy(5000L)
+        runCurrent()
+        assertEquals(3, dataSource.miniTelemetryCalls)
+
+        // Switching back to tab 0 while still resumed restarts polling immediately
+        holder.selectTab(0)
+        runCurrent()
+        assertEquals(4, dataSource.miniTelemetryCalls)
+        assertEquals(44, holder.uiState.value.socTempC)
+
+        advanceTimeBy(1000L)
+        runCurrent()
+        assertEquals(5, dataSource.miniTelemetryCalls)
+        assertEquals(45, holder.uiState.value.socTempC)
+
+        // Pausing (ON_PAUSE) stops polling cleanly
+        holder.stopMiniTelemetryPolling()
+        advanceTimeBy(5000L)
+        advanceUntilIdle()
+        assertEquals(5, dataSource.miniTelemetryCalls)
+    }
+
+    @Test
+    fun miniTelemetryPollingNeverOverlapsSlowReadsAndSurvivesTransientErrors() = runHolderTest { holderScope, dispatcher ->
+        val dataSource = FakeDashboardDataSource()
+        val slowGate = CompletableDeferred<DashboardMiniTelemetry>()
+        var calls = 0
+        dataSource.miniTelemetryHook = {
+            calls++
+            when (calls) {
+                1 -> slowGate.await()
+                2 -> throw IllegalStateException("transient thermal sysfs read error")
+                else -> DashboardMiniTelemetry(availableRamMb = 5120L, socTempC = 47, batTempC = 35)
+            }
+        }
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+
+        holder.startMiniTelemetryPolling()
+        runCurrent()
+        assertEquals(1, dataSource.miniTelemetryCalls)
+
+        // Even if 3 seconds elapse while tick 1 is still in flight, no overlapping read starts
+        advanceTimeBy(3000L)
+        runCurrent()
+        assertEquals(1, dataSource.miniTelemetryCalls)
+
+        slowGate.complete(DashboardMiniTelemetry(availableRamMb = 4500L, socTempC = 44, batTempC = 33))
+        runCurrent()
+        assertEquals(44, holder.uiState.value.socTempC)
+
+        // Tick 2 fails transiently, state stays intact, and tick 3 recovers 1s later
+        advanceTimeBy(1000L)
+        runCurrent()
+        assertEquals(2, dataSource.miniTelemetryCalls)
+        assertEquals(44, holder.uiState.value.socTempC)
+
+        advanceTimeBy(1000L)
+        runCurrent()
+        assertEquals(3, dataSource.miniTelemetryCalls)
+        assertEquals(5120L, holder.uiState.value.availableRamMb)
+        assertEquals(47, holder.uiState.value.socTempC)
+        assertEquals(35, holder.uiState.value.batTempC)
+
+        holder.stopMiniTelemetryPolling()
+        advanceUntilIdle()
+    }
+
+    @Test
+    fun saveGameProfileAndLaunchPropagateSaturationBoost() = runHolderTest { holderScope, dispatcher ->
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+        holder.initialize()
+        advanceUntilIdle()
+
+        val alpha = holder.uiState.value.libraryApps.first()
+        val update = DashboardGameProfileUpdate(
+            perfLevel = "extreme",
+            refreshRate = 120,
+            touchProfile = TouchProfile.defaultProfile(),
+            touchModified = false,
+            bypass = true,
+            hud = true,
+            gyroLock = true,
+            fpsgoBypass = true,
+            saturationBoost = 1.55f
+        )
+
+        holder.saveGameProfile(alpha, update)
+        advanceUntilIdle()
+        assertEquals(1.55f, dataSource.savedProfiles.last().second.saturationBoost, 0.0001f)
+        assertEquals(1.55f, holder.uiState.value.libraryApps.first().saturationBoost, 0.0001f)
+
+        val launchUpdate = update.copy(saturationBoost = 1.75f)
+        holder.saveAndLaunchGame(holder.uiState.value.libraryApps.first(), launchUpdate)
+        advanceUntilIdle()
+        assertEquals(1.75f, dataSource.launchedApps.last().saturationBoost, 0.0001f)
+    }
+
+    @Test
+    fun libraryLoadingAndTelemetryLoadedFlagsTransitionCleanlyOnSuccessAndError() = runHolderTest { holderScope, dispatcher ->
+        val dataSource = FakeDashboardDataSource()
+        val libraryGate = CompletableDeferred<List<AppEntry>>()
+        val telemetryGate = CompletableDeferred<DashboardMiniTelemetry>()
+        dataSource.loadLibraryHook = { libraryGate.await() }
+        dataSource.miniTelemetryHook = { telemetryGate.await() }
+
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+        assertTrue(holder.uiState.value.isLibraryLoading)
+        assertFalse(holder.uiState.value.isTelemetryLoaded)
+
+        holder.initialize()
+        runCurrent()
+        assertTrue(holder.uiState.value.isLibraryLoading)
+        assertFalse(holder.uiState.value.isTelemetryLoaded)
+
+        libraryGate.complete(dataSource.libraryApps.toList())
+        runCurrent()
+        assertFalse(holder.uiState.value.isLibraryLoading)
+        assertEquals(2, holder.uiState.value.libraryApps.size)
+        assertFalse(holder.uiState.value.isTelemetryLoaded)
+
+        telemetryGate.complete(DashboardMiniTelemetry(availableRamMb = 4400L, socTempC = 43, batTempC = 32))
+        advanceUntilIdle()
+        assertTrue(holder.uiState.value.isTelemetryLoaded)
+        assertEquals(43, holder.uiState.value.socTempC)
+
+        // Error path must never leave isLibraryLoading stuck true
+        val failingSource = FakeDashboardDataSource().apply {
+            loadLibraryHook = { throw IllegalStateException("pm boom") }
+            miniTelemetryError = IllegalStateException("sysfs boom")
+        }
+        val failingHolder = DashboardStateHolder(failingSource, holderScope, dispatcher, dispatcher)
+        assertTrue(failingHolder.uiState.value.isLibraryLoading)
+        failingHolder.initialize()
+        advanceUntilIdle()
+        assertFalse(failingHolder.uiState.value.isLibraryLoading)
+        assertFalse(failingHolder.uiState.value.isTelemetryLoaded)
+    }
+
+    @Test
+    fun crosshairAndQuickToolsUpdatesNormalizePersistAndNotifyOverlay() = runHolderTest { holderScope, dispatcher ->
+        val dataSource = FakeDashboardDataSource()
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+
+        holder.setCrosshairDialogOpen(true)
+        assertTrue(holder.uiState.value.isCrosshairDialogOpen)
+        holder.updateCrosshairConfig(
+            CrosshairConfig(
+                enabled = true,
+                style = CrosshairStyle.T_CROSS,
+                colorArgb = 0xFF00E5FF.toInt(),
+                sizeDp = 999f, // clamps to 64f
+                thicknessDp = 0.2f, // clamps to 1f
+                opacity = 2.0f, // clamps to 1f
+                offsetXDp = -100f, // clamps to -48f
+                offsetYDp = 12f
+            )
+        )
+        advanceUntilIdle()
+        val savedCh = holder.uiState.value.crosshairConfig
+        assertTrue(savedCh.enabled)
+        assertEquals(CrosshairStyle.T_CROSS, savedCh.style)
+        assertEquals(64f, savedCh.sizeDp, 0.001f)
+        assertEquals(1f, savedCh.thicknessDp, 0.001f)
+        assertEquals(1f, savedCh.opacity, 0.001f)
+        assertEquals(-48f, savedCh.offsetXDp, 0.001f)
+        assertEquals(1, dataSource.savedCrosshairConfigs.size)
+        assertEquals(1, dataSource.crosshairRefreshCalls)
+
+        holder.setQuickToolsDialogOpen(true)
+        assertTrue(holder.uiState.value.isQuickToolsDialogOpen)
+        // Attempting to hide every single tool must still keep at least 1 visible
+        val allHidden = QuickToolSlot.defaultSlots().map { it.copy(visible = false) }
+        holder.updateRightPanelTools(allHidden)
+        advanceUntilIdle()
+        assertTrue(holder.uiState.value.rightPanelTools.any { it.visible })
+        assertEquals(1, dataSource.savedQuickTools.size)
+        assertEquals(1, dataSource.quickToolsRefreshCalls)
+
+        holder.resetRightPanelTools()
+        advanceUntilIdle()
+        assertEquals(QuickToolSlot.defaultSlots(), holder.uiState.value.rightPanelTools)
+        assertEquals(1, dataSource.quickToolsResetCalls)
+        assertEquals(2, dataSource.quickToolsRefreshCalls)
     }
 }

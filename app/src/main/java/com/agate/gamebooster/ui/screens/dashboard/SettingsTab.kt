@@ -210,10 +210,25 @@ private fun FloatingSidebarCard(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
     val sidebarEdgeSide by stateHolder.collectSlice(DashboardUiState::sidebarEdgeSide)
     val sidebarShortcutCount by stateHolder.collectSlice(DashboardUiState::sidebarShortcutCount)
+    val rightPanelTools by stateHolder.collectSlice(DashboardUiState::rightPanelTools)
+    val crosshairConfig by stateHolder.collectSlice(DashboardUiState::crosshairConfig)
     val shortcutLabel = remember(sidebarShortcutCount) {
         String.format(Locale.US, "Floating App Shortcuts (%d)", sidebarShortcutCount)
     }
+    val visibleToolsCount = remember(rightPanelTools) { rightPanelTools.count { it.visible } }
+    val quickToolsLabel = remember(visibleToolsCount, rightPanelTools.size) {
+        String.format(Locale.US, "Customize Right Panel Tools (%d/%d)", visibleToolsCount, rightPanelTools.size)
+    }
+    val crosshairLabel = remember(crosshairConfig.enabled, crosshairConfig.style) {
+        if (crosshairConfig.enabled) {
+            String.format(Locale.US, "Crosshair Overlay Settings · ON (%s)", crosshairConfig.style.label)
+        } else {
+            "Crosshair Overlay Settings · Off"
+        }
+    }
     val onOpenShortcuts = remember(stateHolder) { { stateHolder.setShortcutsDialogOpen(true) } }
+    val onOpenQuickTools = remember(stateHolder) { { stateHolder.setQuickToolsDialogOpen(true) } }
+    val onOpenCrosshair = remember(stateHolder) { { stateHolder.setCrosshairDialogOpen(true) } }
 
     Surface(
         shape = MaterialTheme.shapes.large,
@@ -226,7 +241,7 @@ private fun FloatingSidebarCard(stateHolder: DashboardStateHolder) {
         ) {
             Text("Floating Sidebar", color = colorScheme.onSurface, fontSize = 14.sp, fontWeight = FontWeight.Bold)
             Text(
-                text = "Edge trigger handle side & Right Panel floating apps",
+                text = "Edge handle side, Right Panel layout, Crosshair & floating apps",
                 color = colorScheme.onSurfaceVariant,
                 fontSize = 11.sp
             )
@@ -254,7 +269,32 @@ private fun FloatingSidebarCard(stateHolder: DashboardStateHolder) {
             ) {
                 Icon(AppIcons.Apps, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(15.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(shortcutLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary)
+                Text(shortcutLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = onOpenQuickTools,
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(1.dp, colorScheme.outline),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+            ) {
+                Icon(AppIcons.DashboardCustomize, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(quickToolsLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            OutlinedButton(
+                onClick = onOpenCrosshair,
+                modifier = Modifier.fillMaxWidth().height(42.dp),
+                shape = MaterialTheme.shapes.medium,
+                border = BorderStroke(
+                    width = if (crosshairConfig.enabled) 1.2.dp else 1.dp,
+                    color = if (crosshairConfig.enabled) colorScheme.primary else colorScheme.outline
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+            ) {
+                Icon(AppIcons.Crosshair, contentDescription = null, tint = colorScheme.primary, modifier = Modifier.size(15.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(crosshairLabel, fontSize = 11.5.sp, fontWeight = FontWeight.Bold, color = colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

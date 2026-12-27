@@ -36,7 +36,7 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: Run clippy (aarch64-linux-android)
-        run: cargo clippy --locked --target aarch64-linux-android --lib --bin gamespace_cli -- -D warnings
+        run: cargo clippy --locked --target aarch64-linux-android --workspace -- -D warnings
 
   android:
     name: Android unit tests & lint
@@ -53,6 +53,9 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Build host JNI library
+        run: cargo build --locked -p gamespace-jni
 
       - name: Run debug unit tests and lint
         run: ./gradlew testDebugUnitTest lintDebug --no-daemon --stacktrace

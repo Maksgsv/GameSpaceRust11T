@@ -1,5 +1,7 @@
 package com.agate.gamebooster.mapping
 
+import com.agate.gamebooster.nativecore.RustCore
+
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -38,23 +40,20 @@ class TouchOverlayManager(
 
     companion object {
         private const val TAG = "TouchOverlayManager"
+        internal const val MAX_NODES_PER_PROFILE = 48
         private val ERROR_TOAST_COOLDOWN_NS = TimeUnit.SECONDS.toNanos(4L)
         private val LABEL_COUNTER_REGEX = Regex("^K(\\d+)$")
 
         fun resolveOverlayWindowType(): Int = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
 
-        internal fun safeNormToPx(norm: Float, bound: Int, fallbackNorm: Float = 0.5f): Int {
-            val safeBound = bound.coerceAtLeast(0)
-            val safeNorm = if (norm.isFinite()) norm.coerceIn(0f, 1f) else fallbackNorm.coerceIn(0f, 1f)
-            return (safeNorm * safeBound).roundToInt().coerceIn(0, safeBound)
-        }
+        internal fun safeNormToPx(norm: Float, bound: Int, fallbackNorm: Float = 0.5f): Int =
+            if (RustCore.isLoaded) RustCore.nativeMappingSafeNormToPx(norm, bound, fallbackNorm)
+            else (if (norm.isFinite()) norm.coerceIn(0f, 1f) else fallbackNorm.coerceIn(0f, 1f))
+                .let { (it * bound.coerceAtLeast(0)).roundToInt().coerceIn(0, bound.coerceAtLeast(0)) }
 
-        internal fun safeNormToCoordPx(norm: Float, bound: Int, fallbackNorm: Float = 0.5f): Int {
-            val safeBound = bound.coerceAtLeast(0)
-            val maxCoord = (safeBound - 1).coerceAtLeast(0)
-            val safeNorm = if (norm.isFinite()) norm.coerceIn(0f, 1f) else fallbackNorm.coerceIn(0f, 1f)
-            return (safeNorm * safeBound).roundToInt().coerceIn(0, maxCoord)
-        }
+        internal fun safeNormToCoordPx(norm: Float, bound: Int, fallbackNorm: Float = 0.5f): Int =
+            if (RustCore.isLoaded) RustCore.nativeMappingSafeNormToCoordPx(norm, bound, fallbackNorm)
+            else safeNormToPx(norm, bound, fallbackNorm).coerceIn(0, (bound - 1).coerceAtLeast(0))
 
         internal fun screenNormToProfileCoordPx(
             normX: Float,
@@ -64,6 +63,11 @@ class TouchOverlayManager(
             safeNormToCoordPx(normY, profileBounds.second)
 
         internal fun computeNextNodeCounter(existingNodes: List<MappingNodeConfig>): Int {
+            if (RustCore.isLoaded) {
+                return RustCore.nativeMappingComputeNextNodeCounter(
+                    RustCore.stringListToJsonArray(existingNodes.map { it.label })
+                )
+            }
             var maxLabelNum = 0
             for (node in existingNodes) {
                 val num = LABEL_COUNTER_REGEX.matchEntire(node.label.trim())?.groupValues?.getOrNull(1)?.toIntOrNull()
@@ -77,6 +81,46 @@ class TouchOverlayManager(
             ActionMode.ORDER -> "${targetIndex + 1}"
             else -> "T"
         }
+
+        internal fun computeTriggerLabelTextSp(sizeDp: Float): Float {
+            val s = MappingNodeConfig.clampTriggerSizeDp(sizeDp)
+            return when {
+                s <= 52f -> 9.0f + ((s - 28f) / 24f) * 4.0f
+                s <= 120f -> 13.0f + ((s - 52f) / 68f) * 12.0f
+                else -> 25.0f + ((s - 120f) / 60f) * 7.0f
+            }
+        }
+
+        internal fun computeTriggerBadgeTextSp(sizeDp: Float): Float {
+            val s = MappingNodeConfig.clampTriggerSizeDp(sizeDp)
+            return when {
+                s <= 52f -> 7.0f + ((s - 28f) / 24f) * 1.5f
+                s <= 120f -> 8.5f + ((s - 52f) / 68f) * 4.0f
+                else -> 12.5f + ((s - 120f) / 60f) * 1.5f
+            }
+        }
+
+        internal fun computeTriggerStrokeWidthDp(sizeDp: Float, emphasized: Boolean): Float {
+            val s = MappingNodeConfig.clampTriggerSizeDp(sizeDp)
+            val span = MappingNodeConfig.MAX_TRIGGER_SIZE_DP - MappingNodeConfig.MIN_TRIGGER_SIZE_DP
+            val t = ((s - MappingNodeConfig.MIN_TRIGGER_SIZE_DP) / span).coerceIn(0f, 1f)
+            return if (emphasized) 1.8f + t * 2.6f else 1.2f + t * 2.0f
+        }
+
+        internal fun clampTriggerTopLeftPx(
+            normPos: Float,
+            screenBoundPx: Int,
+            sizePx: Int,
+            fallbackNorm: Float
+        ): Int {
+            val safeBound = screenBoundPx.coerceAtLeast(0)
+            val safeSize = sizePx.coerceAtLeast(0)
+            val maxEdge = (safeBound - safeSize).coerceAtLeast(0)
+            return (safeNormToPx(normPos, safeBound, fallbackNorm) - safeSize / 2).coerceIn(0, maxEdge)
+        }
+
+        internal fun isAppearanceOnlyChange(before: MappingNodeConfig, after: MappingNodeConfig): Boolean =
+            before.copy(triggerSizeDp = after.triggerSizeDp, triggerOpacity = after.triggerOpacity) == after
 
         private fun withAlpha(color: Int, alpha: Int): Int =
             (color and 0x00FFFFFF) or (alpha.coerceIn(0, 255) shl 24)
@@ -130,6 +174,7 @@ class TouchOverlayManager(
     private var inspectorView: View? = null
     private var inspectorPickUpdater: ((Int, Int) -> Unit)? = null
     private var inspectorNodeCoordsUpdater: ((MappingNodeConfig) -> Unit)? = null
+    private val editTriggerViews = HashMap<String, TriggerBubbleView>()
 
     private var previewRoot: FrameLayout? = null
     private val playTriggerWindows = mutableListOf<TriggerBubbleView>()
@@ -158,8 +203,11 @@ class TouchOverlayManager(
         return nodes.toList()
     }
 
+    fun getDisplayMetrics(): Triple<Int, Int, Int> =
+        UinputTouchInjector.resolveDisplayMetrics(windowManager, uiContext)
+
     fun getScreenBounds(): Pair<Int, Int> {
-        val (w, h, _) = UinputTouchInjector.resolveDisplayMetrics(windowManager, uiContext)
+        val (w, h, _) = getDisplayMetrics()
         return w to h
     }
 
@@ -202,7 +250,12 @@ class TouchOverlayManager(
         notifyStateChanged()
     }
 
-    fun addNode(mode: ActionMode): MappingNodeConfig {
+    fun addNode(mode: ActionMode) {
+        if (isDestroyed) return
+        if (nodes.size >= MAX_NODES_PER_PROFILE) {
+            showErrorToastIfNeeded("Each mapping profile supports up to $MAX_NODES_PER_PROFILE nodes")
+            return
+        }
         val idx = nextNodeCounter++
         val triggerX = (0.18f + (nodes.size % 5) * 0.055f).coerceIn(0.10f, 0.85f)
         val triggerY = (0.34f + (nodes.size % 3) * 0.08f).coerceIn(0.15f, 0.85f)
@@ -243,7 +296,6 @@ class TouchOverlayManager(
             targets = defaultTargets,
             macroScript = defaultMacro
         )
-        if (isDestroyed) return node
         nodes.add(node)
         if (mode == ActionMode.MULTI_TOUCH_MACRO) {
             openPanelNodeId = node.id
@@ -258,7 +310,6 @@ class TouchOverlayManager(
             }
         }
         notifyStateChanged()
-        return node
     }
 
     fun clearAllNodes() {
@@ -454,6 +505,7 @@ class TouchOverlayManager(
         inspectorView = null
         inspectorPickUpdater = null
         inspectorNodeCoordsUpdater = null
+        editTriggerViews.clear()
         lastImeBottomPx = 0
 
         safeDetachView(previewRoot)
@@ -519,28 +571,33 @@ class TouchOverlayManager(
         }
     }
 
-    private fun resolveTriggerSizePx(sizeDp: Float): Int {
-        val safeDp = if (sizeDp.isFinite()) sizeDp else MappingNodeConfig.DEFAULT_TRIGGER_SIZE_DP
-        return dp(safeDp).coerceIn(dp(MappingNodeConfig.MIN_TRIGGER_SIZE_DP), dp(MappingNodeConfig.MAX_TRIGGER_SIZE_DP))
+    private fun resolveTriggerSizePx(sizeDp: Float, maxBoundPx: Int = Int.MAX_VALUE): Int {
+        val safeDp = MappingNodeConfig.clampTriggerSizeDp(sizeDp)
+        val minPx = dpF(MappingNodeConfig.MIN_TRIGGER_SIZE_DP).roundToInt().coerceAtLeast(1)
+        val maxPx = dpF(MappingNodeConfig.MAX_TRIGGER_SIZE_DP).roundToInt().coerceAtLeast(minPx)
+        val rawPx = dpF(safeDp).roundToInt().coerceIn(minPx, maxPx)
+        return if (maxBoundPx > 0) rawPx.coerceAtMost(maxBoundPx) else rawPx
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun attachPlayTriggerWindows() {
         val (screenW, screenH) = getScreenBounds()
+        val maxFitPx = if (screenW > 0 && screenH > 0) minOf(screenW, screenH) else Int.MAX_VALUE
         val hasInitialError = touchEngine.getLastInjectorError() != null
         for (node in nodes) {
-            val sizePx = resolveTriggerSizePx(node.triggerSizeDp)
-            val xPos = (safeNormToPx(node.triggerX, screenW, 0.22f) - sizePx / 2)
-                .coerceIn(0, (screenW - sizePx).coerceAtLeast(0))
-            val yPos = (safeNormToPx(node.triggerY, screenH, 0.35f) - sizePx / 2)
-                .coerceIn(0, (screenH - sizePx).coerceAtLeast(0))
+            val safeSizeDp = MappingNodeConfig.clampTriggerSizeDp(node.triggerSizeDp)
+            val safeOpacity = MappingNodeConfig.clampTriggerOpacity(node.triggerOpacity)
+            val sizePx = resolveTriggerSizePx(safeSizeDp, maxFitPx)
+            val xPos = clampTriggerTopLeftPx(node.triggerX, screenW, sizePx, 0.22f)
+            val yPos = clampTriggerTopLeftPx(node.triggerY, screenH, sizePx, 0.35f)
 
             val triggerView = TriggerBubbleView(
                 context = uiContext,
                 label = node.label,
                 badge = node.mode.badgeCode,
                 accentColor = modeColor(node.mode),
-                opacity = node.triggerOpacity,
+                sizeDp = safeSizeDp,
+                opacity = safeOpacity,
                 isEditVisual = false
             ).apply { setErrorVisual(hasInitialError) }
 
@@ -691,6 +748,7 @@ class TouchOverlayManager(
         inspectorView = null
         inspectorPickUpdater = null
         inspectorNodeCoordsUpdater = null
+        editTriggerViews.clear()
         if (!preserveToolbar) editToolbar = null
 
         populateEditableMarkers(root, screenW, screenH)
@@ -825,26 +883,30 @@ class TouchOverlayManager(
     private fun populateEditableMarkers(root: FrameLayout, screenW: Int, screenH: Int) {
         val targetSizePx = dp(44f)
         val touchSlopPx = dp(10f).toFloat()
+        val maxFitPx = if (screenW > 0 && screenH > 0) minOf(screenW, screenH) else Int.MAX_VALUE
+        editTriggerViews.clear()
 
         for (node in nodes) {
             val accent = modeColor(node.mode)
             val isOpen = (node.id == openPanelNodeId)
-            val triggerSizePx = resolveTriggerSizePx(node.triggerSizeDp)
+            val safeSizeDp = MappingNodeConfig.clampTriggerSizeDp(node.triggerSizeDp)
+            val safeOpacity = MappingNodeConfig.clampTriggerOpacity(node.triggerOpacity)
+            val triggerSizePx = resolveTriggerSizePx(safeSizeDp, maxFitPx)
 
             val triggerView = TriggerBubbleView(
                 context = uiContext,
                 label = node.label,
                 badge = node.mode.badgeCode,
                 accentColor = accent,
-                opacity = 0.92f,
+                sizeDp = safeSizeDp,
+                opacity = safeOpacity,
                 isEditVisual = true,
                 isSelected = isOpen
             )
+            editTriggerViews[node.id] = triggerView
             val tLp = FrameLayout.LayoutParams(triggerSizePx, triggerSizePx).apply {
-                leftMargin = (safeNormToPx(node.triggerX, screenW, 0.22f) - triggerSizePx / 2)
-                    .coerceIn(0, (screenW - triggerSizePx).coerceAtLeast(0))
-                topMargin = (safeNormToPx(node.triggerY, screenH, 0.35f) - triggerSizePx / 2)
-                    .coerceIn(0, (screenH - triggerSizePx).coerceAtLeast(0))
+                leftMargin = clampTriggerTopLeftPx(node.triggerX, screenW, triggerSizePx, 0.22f)
+                topMargin = clampTriggerTopLeftPx(node.triggerY, screenH, triggerSizePx, 0.35f)
             }
             attachDragHandler(
                 view = triggerView,
@@ -958,10 +1020,11 @@ class TouchOverlayManager(
         var startLeft = 0
         var startTop = 0
         var dragged = false
-        val halfSize = viewSizePx / 2
 
         view.setOnTouchListener { v, ev ->
             val lp = v.layoutParams as? FrameLayout.LayoutParams ?: return@setOnTouchListener false
+            val curSizePx = lp.width.takeIf { it > 0 } ?: v.width.takeIf { it > 0 } ?: viewSizePx
+            val halfSize = curSizePx / 2
             when (ev.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downRawX = ev.rawX
@@ -978,8 +1041,8 @@ class TouchOverlayManager(
                     if (!dragged && (abs(dx) > slopPx || abs(dy) > slopPx)) dragged = true
                     if (dragged) {
                         val minEdge = if (allowEdgeOverflow) -halfSize else 0
-                        val maxLeft = if (allowEdgeOverflow) (screenW - halfSize).coerceAtLeast(minEdge) else (screenW - viewSizePx).coerceAtLeast(0)
-                        val maxTop = if (allowEdgeOverflow) (screenH - halfSize).coerceAtLeast(minEdge) else (screenH - viewSizePx).coerceAtLeast(0)
+                        val maxLeft = if (allowEdgeOverflow) (screenW - halfSize).coerceAtLeast(minEdge) else (screenW - curSizePx).coerceAtLeast(0)
+                        val maxTop = if (allowEdgeOverflow) (screenH - halfSize).coerceAtLeast(minEdge) else (screenH - curSizePx).coerceAtLeast(0)
                         val nextLeft = (startLeft + dx.roundToInt()).coerceIn(minEdge, maxLeft)
                         val nextTop = (startTop + dy.roundToInt()).coerceIn(minEdge, maxTop)
                         lp.leftMargin = nextLeft
@@ -1016,6 +1079,35 @@ class TouchOverlayManager(
         }
     }
 
+    private fun updateTriggerBubbleAppearanceInPlace(updated: MappingNodeConfig) {
+        val bubble = editTriggerViews[updated.id]
+        if (bubble == null || bubble.parent !== editorRoot) {
+            refreshEditCanvasInPlace(preserveToolbar = true)
+            return
+        }
+        val (screenW, screenH) = getScreenBounds()
+        val maxFitPx = if (screenW > 0 && screenH > 0) minOf(screenW, screenH) else Int.MAX_VALUE
+        val safeSizeDp = MappingNodeConfig.clampTriggerSizeDp(updated.triggerSizeDp)
+        val safeOpacity = MappingNodeConfig.clampTriggerOpacity(updated.triggerOpacity)
+        val newSizePx = resolveTriggerSizePx(safeSizeDp, maxFitPx)
+
+        bubble.updateAppearance(safeSizeDp, safeOpacity)
+
+        val lp = bubble.layoutParams as? FrameLayout.LayoutParams
+        if (lp != null) {
+            val newLeft = clampTriggerTopLeftPx(updated.triggerX, screenW, newSizePx, 0.22f)
+            val newTop = clampTriggerTopLeftPx(updated.triggerY, screenH, newSizePx, 0.35f)
+            if (lp.width != newSizePx || lp.height != newSizePx || lp.leftMargin != newLeft || lp.topMargin != newTop) {
+                lp.width = newSizePx
+                lp.height = newSizePx
+                lp.leftMargin = newLeft
+                lp.topMargin = newTop
+                bubble.layoutParams = lp
+            }
+        }
+        connectionCanvas?.invalidate()
+    }
+
     private fun updateNodeAndRefresh(nodeId: String, transform: (MappingNodeConfig) -> MappingNodeConfig) {
         val idx = nodes.indexOfFirst { it.id == nodeId }
         if (idx >= 0) {
@@ -1023,6 +1115,10 @@ class TouchOverlayManager(
             val updated = transform(current)
             if (updated == current) return
             nodes[idx] = updated
+            if (isAppearanceOnlyChange(current, updated) && isEditingMode && editorRoot != null && overlayVisible) {
+                updateTriggerBubbleAppearanceInPlace(updated)
+                return
+            }
             if (isEditingMode && editorRoot != null && overlayVisible) {
                 refreshEditCanvasInPlace(preserveToolbar = true)
             } else {
@@ -1032,9 +1128,15 @@ class TouchOverlayManager(
         }
     }
 
-    private fun dp(value: Float): Int = if (!value.isFinite()) 0 else {
-        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, uiContext.resources.displayMetrics).toInt()
+    private fun dpF(value: Float): Float = if (!value.isFinite()) 0f else {
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, uiContext.resources.displayMetrics)
     }
+
+    private fun spF(value: Float): Float = if (!value.isFinite()) 0f else {
+        TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, uiContext.resources.displayMetrics)
+    }
+
+    private fun dp(value: Float): Int = dpF(value).toInt()
 
     private fun modeColor(mode: ActionMode): Int = when (mode) {
         ActionMode.TOUCH_REMAP -> 0xFF98F5C8.toInt()
@@ -1149,9 +1251,9 @@ class TouchOverlayManager(
             if (activeIds.isEmpty()) macroVisualCache.clear() else macroVisualCache.keys.retainAll(activeIds)
         }
 
-        fun putMacroVisual(nodeId: String, script: String, baseW: Int, baseH: Int, parsed: ParsedMacroProgram) {
+        fun putMacroVisual(nodeId: String, script: String, baseW: Int, baseH: Int, parsed: MacroPreview) {
             macroVisualCache[nodeId] = MacroCacheEntry(
-                script, baseW, baseH, MacroScriptParser.extractVisualOverlay(parsed, baseW, baseH)
+                script, baseW, baseH, parsed.overlay
             )
         }
 
@@ -1309,20 +1411,19 @@ class TouchOverlayManager(
         private val label: String,
         private val badge: String,
         private val accentColor: Int,
-        private val opacity: Float,
+        sizeDp: Float,
+        opacity: Float,
         private val isEditVisual: Boolean,
         private val isSelected: Boolean = false
     ) : View(context) {
 
+        private var sizeDp: Float = MappingNodeConfig.clampTriggerSizeDp(sizeDp)
+        private var opacity: Float = MappingNodeConfig.clampTriggerOpacity(opacity)
         private var pressed = false
         private var hasError = false
-        private val insetPx = dp(2.5f).toFloat()
-        private val selectedStrokePx = dp(2.2f).toFloat()
-        private val normalStrokePx = dp(1.4f).toFloat()
-        private val minLabelTextPx = dp(10f).toFloat()
-        private val maxLabelTextPx = dp(16f).toFloat()
-        private val minSubTextPx = dp(7f).toFloat()
-        private val maxSubTextPx = dp(10f).toFloat()
+        private val minInsetPx = dpF(2.5f)
+        private val strokePadPx = dpF(1.25f)
+        private val minBadgeGapPx = dpF(1.5f)
         private val pressedTextColor = 0xFF082115.toInt()
         private val errorRingColor = 0xFFFF6B6B.toInt()
 
@@ -1332,7 +1433,20 @@ class TouchOverlayManager(
             textAlign = Paint.Align.CENTER
             isFakeBoldText = true
         }
-        private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER }
+        private val subPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = Paint.Align.CENTER
+            isFakeBoldText = true
+        }
+
+        fun updateAppearance(nextSizeDp: Float, nextOpacity: Float) {
+            val clampedSize = MappingNodeConfig.clampTriggerSizeDp(nextSizeDp)
+            val clampedOpacity = MappingNodeConfig.clampTriggerOpacity(nextOpacity)
+            if (sizeDp != clampedSize || opacity != clampedOpacity) {
+                sizeDp = clampedSize
+                opacity = clampedOpacity
+                invalidate()
+            }
+        }
 
         fun setPressedVisual(down: Boolean) {
             if (pressed != down) {
@@ -1351,32 +1465,70 @@ class TouchOverlayManager(
         override fun onDraw(canvas: Canvas) {
             val cx = width / 2f
             val cy = height / 2f
+            val emphasized = isSelected || pressed || hasError
+            val strokePx = dpF(computeTriggerStrokeWidthDp(sizeDp, emphasized))
+            val insetPx = maxOf(minInsetPx, strokePx / 2f + strokePadPx)
             val r = (minOf(width, height) / 2f - insetPx).coerceAtLeast(8f)
-            val effectiveAlpha = if (pressed) 1.0f else {
-                (if (opacity.isFinite()) opacity else MappingNodeConfig.DEFAULT_TRIGGER_OPACITY)
-                    .coerceIn(MappingNodeConfig.MIN_TRIGGER_OPACITY, MappingNodeConfig.MAX_TRIGGER_OPACITY)
-            }
+            val effectiveAlpha = if (pressed) 1.0f else MappingNodeConfig.clampTriggerOpacity(opacity)
             val displayAccent = if (!isEditVisual && hasError) errorRingColor else accentColor
 
             bgPaint.color = if (pressed) {
-                withAlpha(displayAccent, (220 * effectiveAlpha).toInt())
+                withAlpha(displayAccent, (220 * effectiveAlpha).roundToInt())
             } else {
-                Color.argb((185 * effectiveAlpha).toInt(), 16, 24, 20)
+                Color.argb((185 * effectiveAlpha).roundToInt(), 16, 24, 20)
             }
-            ringPaint.strokeWidth = if (isSelected || pressed || hasError) selectedStrokePx else normalStrokePx
-            ringPaint.color = withAlpha(if (isSelected) Color.WHITE else displayAccent, (235 * effectiveAlpha).toInt())
+            ringPaint.strokeWidth = strokePx
+            val ringAlpha = (235 * effectiveAlpha).roundToInt().let {
+                if (isEditVisual && isSelected) it.coerceAtLeast(110) else it
+            }
+            ringPaint.color = withAlpha(if (isSelected) Color.WHITE else displayAccent, ringAlpha)
 
             canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r, ringPaint)
 
-            textPaint.color = if (pressed) pressedTextColor else withAlpha(0xFFF0F8F4.toInt(), (245 * effectiveAlpha).toInt())
-            textPaint.textSize = (r * 0.56f).coerceIn(minLabelTextPx, maxLabelTextPx)
-            canvas.drawText(label, cx, cy + textPaint.textSize * 0.14f, textPaint)
+            val showBadge = isEditVisual || pressed
+            var labelTextPx = spF(computeTriggerLabelTextSp(sizeDp)).coerceAtMost(r * 0.92f)
+            textPaint.textSize = labelTextPx
+            if (label.isNotEmpty()) {
+                val measuredLabelW = textPaint.measureText(label)
+                val maxLabelW = r * 1.62f
+                if (measuredLabelW > maxLabelW && measuredLabelW > 0f) {
+                    labelTextPx *= (maxLabelW / measuredLabelW)
+                    textPaint.textSize = labelTextPx
+                }
+            }
+            textPaint.color = if (pressed) {
+                pressedTextColor
+            } else {
+                withAlpha(0xFFF0F8F4.toInt(), (245 * effectiveAlpha).roundToInt())
+            }
 
-            if (isEditVisual || pressed) {
-                subPaint.color = if (pressed) pressedTextColor else displayAccent
-                subPaint.textSize = (r * 0.34f).coerceIn(minSubTextPx, maxSubTextPx)
-                canvas.drawText(badge, cx, cy + textPaint.textSize * 0.72f, subPaint)
+            if (showBadge) {
+                var badgeTextPx = spF(computeTriggerBadgeTextSp(sizeDp)).coerceAtMost(r * 0.52f)
+                subPaint.textSize = badgeTextPx
+                if (badge.isNotEmpty()) {
+                    val measuredBadgeW = subPaint.measureText(badge)
+                    val maxBadgeW = r * 1.48f
+                    if (measuredBadgeW > maxBadgeW && measuredBadgeW > 0f) {
+                        badgeTextPx *= (maxBadgeW / measuredBadgeW)
+                        subPaint.textSize = badgeTextPx
+                    }
+                }
+                val badgeAlpha = (235 * effectiveAlpha).roundToInt().let {
+                    if (isEditVisual) it.coerceAtLeast(100) else it
+                }
+                subPaint.color = if (pressed) pressedTextColor else withAlpha(displayAccent, badgeAlpha)
+
+                val labelH = (-textPaint.fontMetrics.ascent).coerceAtLeast(labelTextPx * 0.72f)
+                val badgeH = (-subPaint.fontMetrics.ascent).coerceAtLeast(badgeTextPx * 0.72f)
+                val gap = (badgeTextPx * 0.28f).coerceAtLeast(minBadgeGapPx)
+                val topY = cy - (labelH + gap + badgeH) / 2f
+                canvas.drawText(label, cx, topY + labelH, textPaint)
+                canvas.drawText(badge, cx, topY + labelH + gap + badgeH, subPaint)
+            } else {
+                val fm = textPaint.fontMetrics
+                val baseline = cy - (fm.ascent + fm.descent) / 2f
+                canvas.drawText(label, cx, baseline, textPaint)
             }
         }
     }

@@ -1,0 +1,23 @@
+profile = { release.lto = true, release.codegen-units = 1 }
+[package]
+name = "seams"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "`seams` in Rust, lifted by rust-anything from its units' ports"
+rust-version = "1.97"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+config-model-rs = { path = "../config-model-rs", default-features = false }
+root-shell-rs = { path = "../root-shell-rs", default-features = false }
+macro-dsl-rs = { path = "../macro-dsl-rs", default-features = false }
+mapping-touch-rs = { path = "../mapping-touch-rs", default-features = false }
+telemetry-detector-rs = { path = "../telemetry-detector-rs", default-features = false }
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[workspace]

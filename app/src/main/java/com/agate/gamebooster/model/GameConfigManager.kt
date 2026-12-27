@@ -1,133 +1,208 @@
 package com.agate.gamebooster.model
 
-import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.SystemClock
-import java.io.File
+import androidx.compose.runtime.Immutable
+import com.agate.gamebooster.crosshair.CrosshairConfig
+import com.agate.gamebooster.nativecore.RustCore
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.Locale
 
+@Immutable
+data class GameProfileUpdate(
+    val perfLevel: String,
+    val refreshRate: Int,
+    val touchProfile: TouchProfile,
+    val touchModified: Boolean,
+    val bypass: Boolean,
+    val hud: Boolean,
+    val gyroLock: Boolean,
+    val fpsgoBypass: Boolean,
+    val saturationBoost: Float = 1.0f
+)
+
+@Immutable
+data class GlobalPreferences(
+    val autoGameDetection: Boolean,
+    val isGlobalCpuLockEnabled: Boolean,
+    val isGlobalBypassEnabled: Boolean,
+    val isTelemetryShieldEnabled: Boolean,
+    val isThermalBypassEnabled: Boolean,
+    val sidebarEdgeSide: String,
+    val globalTouchProfile: TouchProfile = TouchProfile.defaultProfile(),
+    val batteryFloorPct: Int = 20,
+    val batteryCutoffDeciC: Int = 480,
+    val socCutoffMilliC: Int = 85000,
+    val crosshairConfig: CrosshairConfig = CrosshairConfig.defaultConfig(),
+    val rightPanelTools: List<QuickToolSlot> = QuickToolSlot.defaultSlots()
+)
+
+/**
+ * Thin Android config & PackageManager facade delegating all persistent settings, clamping,
+ * and boot-validated active-session state to Rust's atomic `JsonConfigStore`.
+ */
 object GameConfigManager {
-    private const val PREF_NAME = "agate_booster_prefs"
-    private const val KEY_ENABLED_GAMES = "enabled_games"
-    private const val GLOBAL_TOUCH_KEY = "__global__"
-    private const val KEY_CPU_LOCK_PREFIX = "cpulock_"
-    private const val KEY_PERF_LEVEL_PREFIX = "perf_level_"
-    private const val KEY_REFRESH_RATE_PREFIX = "refresh_rate_"
-    private const val KEY_SIDEBAR_EDGE = "sidebar_edge_side"
-    private const val KEY_SIDEBAR_HANDLE_Y = "sidebar_handle_y_fraction"
-    private const val KEY_SIDEBAR_SHORTCUTS = "sidebar_floating_shortcuts"
-    private const val KEY_SIDEBAR_SHORTCUTS_CUSTOMIZED = "sidebar_shortcuts_customized"
-    private const val KEY_FPSGO_PREFIX = "fpsgo_disabled_"
-    private const val KEY_THERMAL_BYPASS = "system_thermal_bypass"
-    private const val KEY_GLOBAL_CPU_LOCK = "system_global_cpu_lock_default"
-    private const val KEY_GLOBAL_BYPASS = "system_global_bypass_default"
-    private const val KEY_AUTO_DETECT = "auto_game_detection"
-    private const val KEY_TELEMETRY_SHIELD = "system_telemetry_shield"
-    private const val KEY_BACKGROUND_KILLER = "system_background_killer"
-    private const val KEY_BATTERY_FLOOR = "system_battery_floor"
-    private const val KEY_THERMAL_THRESH_BAT = "thermal_thresh_bat"
-    private const val KEY_THERMAL_THRESH_SOC = "thermal_thresh_soc"
-    private const val KEY_ACTIVE_SESSION_PACKAGE = "active_session_package"
-    private const val KEY_ACTIVE_SESSION_MANUAL = "active_session_manual"
-    private const val KEY_ACTIVE_SESSION_AT_MS = "active_session_at_ms"
-    private const val KEY_ACTIVE_SESSION_ELAPSED_MS = "active_session_elapsed_ms"
-    private const val KEY_ACTIVE_SESSION_BOOT_ID = "active_session_boot_id"
-    private const val UNKNOWN_BOOT_ID = "unknown-boot"
+    private const val LEGACY_PREFS = "agate_booster_prefs"
+    private const val LEGACY_THEME_PREFS = "agate_theme_prefs"
+    private const val LEGACY_BACKUP_PREFS = "agate_telemetry_settings_backup"
+    private const val DEFAULT_MAX_SESSION_AGE_MS = 12L * 60L * 60L * 1000L
 
-    private val enabledGamesLock = Any()
-
-    @Volatile
-    private var cachedBootId: String? = null
-
-    private fun prefs(context: Context): SharedPreferences {
-        return context.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+    private fun ensureReady(context: Context) {
+        RustCore.ensureBootstrapped(context)
     }
 
-    private fun SharedPreferences.safeGetBoolean(key: String, defaultValue: Boolean): Boolean {
-        return try {
-            getBoolean(key, defaultValue)
-        } catch (_: ClassCastException) {
-            defaultValue
+    private fun snapshot(context: Context): JSONObject {
+        ensureReady(context)
+        return RustCore.parseJsonObjectOrNull(RustCore.nativeConfigSnapshotJson()) ?: JSONObject()
+    }
+
+    private fun patch(context: Context, block: JSONObject.() -> Unit) {
+        ensureReady(context)
+        val obj = JSONObject().apply(block)
+        RustCore.nativeConfigUpdateJson(obj.toString())
+    }
+
+    private fun patchGame(context: Context, pkg: String, block: JSONObject.() -> Unit) {
+        ensureReady(context)
+        val obj = JSONObject().apply(block)
+        check(RustCore.nativeConfigSaveGameProfileJson(pkg, obj.toString())) {
+            "Could not persist game profile for $pkg"
         }
     }
 
-    private fun SharedPreferences.safeGetInt(key: String, defaultValue: Int): Int {
-        return try {
-            getInt(key, defaultValue)
-        } catch (_: ClassCastException) {
-            defaultValue
+    fun saveGameProfile(context: Context, pkg: String, update: GameProfileUpdate) {
+        patchGame(context, pkg) {
+            put("perfLevel", update.perfLevel)
+            put("refreshRate", update.refreshRate)
+            if (update.touchModified) put("customTouchProfile", update.touchProfile.toJson())
+            put("bypassEnabled", update.bypass)
+            put("overlayEnabled", update.hud)
+            put("gyroLockEnabled", update.gyroLock)
+            put("fpsgoDisabled", update.fpsgoBypass)
+            put("saturationBoost", normalizeSaturation(update.saturationBoost).toDouble())
         }
     }
 
-    private fun SharedPreferences.safeGetLong(key: String, defaultValue: Long): Long {
-        return try {
-            getLong(key, defaultValue)
-        } catch (_: ClassCastException) {
-            defaultValue
+    /**
+     * One-time migration from legacy SharedPreferences (Rework_Game_Space_Lite v1.x)
+     * into Rust's `agate_config.json` when upgrading in place (`com.agate.gamebooster`).
+     */
+    fun migrateLegacySharedPreferencesIfNeeded(context: Context) {
+        ensureReady(context)
+        val cur = snapshot(context)
+        if (cur.optBoolean("legacyMigrated", false)) return
+        val appCtx = context.applicationContext ?: context
+        val sp = appCtx.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
+        if (sp.all.isEmpty()) {
+            patch(appCtx) { put("legacyMigrated", true) }
+            return
         }
-    }
-
-    private fun SharedPreferences.safeGetFloat(key: String, defaultValue: Float): Float {
-        return try {
-            getFloat(key, defaultValue)
-        } catch (_: ClassCastException) {
-            defaultValue
-        }
-    }
-
-    private fun SharedPreferences.safeGetString(key: String, defaultValue: String?): String? {
-        return try {
-            getString(key, defaultValue)
-        } catch (_: ClassCastException) {
-            defaultValue
-        }
-    }
-
-    private fun SharedPreferences.safeGetStringSet(key: String): Set<String> {
-        return try {
-            getStringSet(key, null)?.toSet() ?: emptySet()
-        } catch (_: ClassCastException) {
-            emptySet()
-        }
-    }
-
-    internal fun normalizePerfLevel(raw: String?, fallback: String = "extreme"): String {
-        val safeFallback = when (fallback.trim().lowercase(Locale.ROOT)) {
-            "balanced" -> "balanced"
-            "powersave", "battery_saver" -> "powersave"
-            else -> "extreme"
-        }
-        return when (raw?.trim()?.lowercase(Locale.ROOT)) {
-            "extreme" -> "extreme"
-            "balanced" -> "balanced"
-            "powersave", "battery_saver" -> "powersave"
-            else -> safeFallback
-        }
-    }
-
-    internal fun normalizeRefreshRate(hz: Int): Int {
-        return if (hz == 60 || hz == 90 || hz == 120) hz else 120
-    }
-
-    internal fun normalizeSidebarEdge(raw: String?): String {
-        return if (raw?.trim()?.lowercase(Locale.ROOT) == "right") "right" else "left"
-    }
-
-    internal fun readCurrentBootId(): String {
-        cachedBootId?.let { return it }
-        val loaded = try {
-            File("/proc/sys/kernel/random/boot_id").readText().trim().ifEmpty { UNKNOWN_BOOT_ID }
+        try {
+            val themeSp = appCtx.getSharedPreferences(LEGACY_THEME_PREFS, Context.MODE_PRIVATE)
+            val backupSp = appCtx.getSharedPreferences(LEGACY_BACKUP_PREFS, Context.MODE_PRIVATE)
+            val enabled = safeGetStringSet(sp, "enabled_games")
+            val gamesObj = JSONObject()
+            val allKeys = sp.all.keys
+            val pkgCandidates = LinkedHashSet<String>(enabled)
+            for (k in allKeys) {
+                for (prefix in listOf("perf_level_", "cpulock_", "refresh_rate_", "bypass_", "overlay_", "gyro_lock_", "fpsgo_disabled_", "mapping_enabled_")) {
+                    if (k.startsWith(prefix)) {
+                        pkgCandidates.add(k.removePrefix(prefix))
+                    }
+                }
+                if (k.startsWith("custom_touch_") && k.endsWith("_is_custom")) {
+                    val scope = k.removePrefix("custom_touch_").removeSuffix("_is_custom")
+                    if (scope != "__global__") pkgCandidates.add(scope)
+                }
+            }
+            for (pkg in pkgCandidates) {
+                if (pkg.isBlank()) continue
+                val g = JSONObject()
+                if (sp.contains("perf_level_$pkg")) g.put("perfLevel", safeGetString(sp, "perf_level_$pkg", "extreme"))
+                if (sp.contains("cpulock_$pkg")) g.put("cpuLockEnabled", safeGetBoolean(sp, "cpulock_$pkg", true))
+                if (sp.contains("refresh_rate_$pkg")) g.put("refreshRate", safeGetInt(sp, "refresh_rate_$pkg", 120))
+                if (sp.contains("bypass_$pkg")) g.put("bypassEnabled", safeGetBoolean(sp, "bypass_$pkg", true))
+                if (sp.contains("overlay_$pkg")) g.put("overlayEnabled", safeGetBoolean(sp, "overlay_$pkg", true))
+                if (sp.contains("gyro_lock_$pkg")) g.put("gyroLockEnabled", safeGetBoolean(sp, "gyro_lock_$pkg", true))
+                if (sp.contains("fpsgo_disabled_$pkg")) g.put("fpsgoDisabled", safeGetBoolean(sp, "fpsgo_disabled_$pkg", true))
+                if (sp.contains("mapping_enabled_$pkg")) g.put("mappingEnabled", safeGetBoolean(sp, "mapping_enabled_$pkg", false))
+                if (sp.contains("custom_touch_${pkg}_is_custom")) {
+                    g.put("customTouchProfile", readLegacyTouch(sp, pkg).toJson())
+                }
+                gamesObj.put(pkg, g)
+            }
+            val legacy = JSONObject().apply {
+                put("autoGameDetection", safeGetBoolean(sp, "auto_game_detection", true))
+                put("thermalBypassEnabled", safeGetBoolean(sp, "system_thermal_bypass", true))
+                put("telemetryShieldEnabled", safeGetBoolean(sp, "system_telemetry_shield", false))
+                put("backgroundKillerEnabled", safeGetBoolean(sp, "system_background_killer", true))
+                put("globalCpuLockDefault", safeGetBoolean(sp, "system_global_cpu_lock_default", true))
+                put("globalBypassDefault", safeGetBoolean(sp, "system_global_bypass_default", true))
+                put("batteryProtectionFloor", safeGetInt(sp, "system_battery_floor", 20))
+                put("thermalThresholdBattery", safeGetInt(sp, "thermal_thresh_bat", 480))
+                put("thermalThresholdSoc", safeGetInt(sp, "thermal_thresh_soc", 85000))
+                put("globalTouchProfile", readLegacyTouch(sp, "__global__").toJson())
+                put("sidebarEdge", safeGetString(sp, "sidebar_edge_side", "left"))
+                put("sidebarHandleYFraction", safeGetFloat(sp, "sidebar_handle_y_fraction", 0.22f).toDouble())
+                put("sidebarShortcutsCustomized", safeGetBoolean(sp, "sidebar_shortcuts_customized", false))
+                val shortcutsRaw = safeGetString(sp, "sidebar_floating_shortcuts", "")
+                put("sidebarShortcutPackages", JSONArray(shortcutsRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
+                put("enabledGames", JSONArray(enabled.toList()))
+                put("games", gamesObj)
+                put("colorPaletteMode", safeGetString(themeSp, "color_palette_mode", "EMERALD"))
+                put("liveLogEnabled", safeGetBoolean(sp, "live_log_enabled", true))
+                put("liveLogLastExitTs", safeGetLong(sp, "live_log_last_exit_ts", 0L))
+                if (safeGetBoolean(backupSp, "backup_captured", false)) {
+                    val bMap = JSONObject()
+                    for ((k, v) in backupSp.all) {
+                        if (k != "backup_captured" && v is String) bMap.put(k, v)
+                    }
+                    put("telemetrySettingsBackup", bMap)
+                }
+                put("legacyMigrated", true)
+            }
+            RustCore.nativeConfigImportLegacyJson(legacy.toString())
         } catch (_: Exception) {
-            UNKNOWN_BOOT_ID
+            patch(appCtx) { put("legacyMigrated", true) }
         }
-        if (loaded != UNKNOWN_BOOT_ID) {
-            cachedBootId = loaded
-        }
-        return loaded
     }
+
+    private fun readLegacyTouch(sp: SharedPreferences, scope: String): TouchProfile = TouchProfile(
+        isCustom = safeGetBoolean(sp, "custom_touch_${scope}_is_custom", false),
+        gameMode = if (safeGetInt(sp, "custom_touch_${scope}_game_mode", 1) != 0) 1 else 0,
+        tapSensitivity = safeGetInt(sp, "custom_touch_${scope}_tap", 3).coerceIn(1, 5),
+        followPerformance = safeGetInt(sp, "custom_touch_${scope}_follow", 3).coerceIn(1, 5),
+        aimSensitivity = safeGetInt(sp, "custom_touch_${scope}_aim", 3).coerceIn(1, 5),
+        tapStability = safeGetInt(sp, "custom_touch_${scope}_stability", 3).coerceIn(1, 5),
+        edgeFilter = safeGetInt(sp, "custom_touch_${scope}_edge", 0).coerceIn(0, 3)
+    )
+
+    private fun safeGetBoolean(sp: SharedPreferences, k: String, def: Boolean) = try { sp.getBoolean(k, def) } catch (_: ClassCastException) { def }
+    private fun safeGetInt(sp: SharedPreferences, k: String, def: Int) = try { sp.getInt(k, def) } catch (_: ClassCastException) { def }
+    private fun safeGetLong(sp: SharedPreferences, k: String, def: Long) = try { sp.getLong(k, def) } catch (_: ClassCastException) { def }
+    private fun safeGetFloat(sp: SharedPreferences, k: String, def: Float) = try { sp.getFloat(k, def) } catch (_: ClassCastException) { def }
+    private fun safeGetString(sp: SharedPreferences, k: String, def: String) = try { sp.getString(k, def) ?: def } catch (_: ClassCastException) { def }
+    private fun safeGetStringSet(sp: SharedPreferences, k: String): Set<String> = try { sp.getStringSet(k, emptySet())?.toSet() ?: emptySet() } catch (_: ClassCastException) { emptySet() }
+
+    // --- Pure Sanitizers delegated to Rust ---
+    internal fun normalizePerfLevel(raw: String?, fallback: String = "extreme"): String =
+        RustCore.nativeConfigNormalizePerfLevel(raw ?: "", fallback)
+
+    internal fun normalizeRefreshRate(hz: Int): Int = RustCore.nativeConfigNormalizeRefreshRate(hz)
+
+    internal fun normalizeSaturation(level: Float): Float =
+        if (RustCore.isLoaded) RustCore.nativeConfigNormalizeSaturation(level)
+        else if (level.isFinite()) level.coerceIn(1.0f, 2.0f) else 1.0f
+
+    internal fun normalizeSidebarEdge(raw: String?): String =
+        RustCore.nativeConfigNormalizeSidebarEdge(raw ?: "")
+
+    internal fun sanitizeHandleYFraction(raw: Float): Float =
+        RustCore.nativeConfigSanitizeHandleY(raw)
 
     internal fun isActiveSessionValid(
         savedBootId: String?,
@@ -137,513 +212,403 @@ object GameConfigManager {
         savedWallMs: Long,
         currentWallMs: Long,
         maxAgeMs: Long
-    ): Boolean {
-        if (maxAgeMs <= 0L) return false
-        if (savedBootId.isNullOrBlank() ||
-            currentBootId.isBlank() ||
-            savedBootId == UNKNOWN_BOOT_ID ||
-            currentBootId == UNKNOWN_BOOT_ID ||
-            savedBootId != currentBootId
-        ) {
-            return false
-        }
-        if (savedElapsedMs <= 0L || currentElapsedMs < savedElapsedMs) {
-            return false
-        }
-        if ((currentElapsedMs - savedElapsedMs) > maxAgeMs) {
-            return false
-        }
-        if (savedWallMs <= 0L || currentWallMs < savedWallMs) {
-            return false
-        }
-        if ((currentWallMs - savedWallMs) > maxAgeMs) {
-            return false
-        }
-        return true
-    }
+    ): Boolean = RustCore.nativeConfigIsActiveSessionValid(
+        savedBootId ?: "",
+        currentBootId,
+        savedElapsedMs,
+        currentElapsedMs,
+        savedWallMs,
+        currentWallMs,
+        maxAgeMs
+    )
 
-    fun isAutoDetectEnabled(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_AUTO_DETECT, true)
-    }
-
-    fun setAutoDetectEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_AUTO_DETECT, enabled).apply()
-    }
-
-    fun isThermalBypassEnabled(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_THERMAL_BYPASS, true)
-    }
-
-    fun setThermalBypassEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_THERMAL_BYPASS, enabled).apply()
-    }
-
-    fun isTelemetryShieldEnabled(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_TELEMETRY_SHIELD, false)
-    }
-
-    fun setTelemetryShieldEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_TELEMETRY_SHIELD, enabled).apply()
-    }
-
-    fun isBackgroundKillerEnabled(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_BACKGROUND_KILLER, true)
-    }
-
-    fun setBackgroundKillerEnabled(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_BACKGROUND_KILLER, enabled).apply()
-    }
-
-    fun getBatteryProtectionFloor(context: Context): Int {
-        return prefs(context).safeGetInt(KEY_BATTERY_FLOOR, 20).coerceIn(10, 50)
-    }
-
-    fun setBatteryProtectionFloor(context: Context, floor: Int) {
-        prefs(context).edit().putInt(KEY_BATTERY_FLOOR, floor.coerceIn(10, 50)).apply()
-    }
-
-    fun getThermalThresholdBattery(context: Context): Int {
-        return prefs(context).safeGetInt(KEY_THERMAL_THRESH_BAT, 480).coerceIn(450, 550)
-    }
-
-    fun setThermalThresholdBattery(context: Context, deciC: Int) {
-        prefs(context).edit()
-            .putInt(KEY_THERMAL_THRESH_BAT, deciC.coerceIn(450, 550))
-            .apply()
-    }
-
-    fun getThermalThresholdSoc(context: Context): Int {
-        return prefs(context).safeGetInt(KEY_THERMAL_THRESH_SOC, 85000).coerceIn(78000, 95000)
-    }
-
-    fun setThermalThresholdSoc(context: Context, milliC: Int) {
-        prefs(context).edit()
-            .putInt(KEY_THERMAL_THRESH_SOC, milliC.coerceIn(78000, 95000))
-            .apply()
-    }
-
-    fun isAppFpsgoDisabled(context: Context, packageName: String): Boolean {
-        return prefs(context).safeGetBoolean(KEY_FPSGO_PREFIX + packageName, true)
-    }
-
-    fun setAppFpsgoDisabled(context: Context, packageName: String, disabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_FPSGO_PREFIX + packageName, disabled).apply()
-    }
-
-    fun getEnabledPackages(context: Context): Set<String> {
-        synchronized(enabledGamesLock) {
-            return prefs(context).safeGetStringSet(KEY_ENABLED_GAMES)
-        }
-    }
-
-    fun isGameEnabled(context: Context, packageName: String): Boolean {
-        return getEnabledPackages(context).contains(packageName)
-    }
-
-    fun setGameEnabled(context: Context, packageName: String, enabled: Boolean) {
-        val trimmed = packageName.trim()
-        if (trimmed.isEmpty()) return
-        synchronized(enabledGamesLock) {
-            val sp = prefs(context)
-            val currentSet = sp.safeGetStringSet(KEY_ENABLED_GAMES).toMutableSet()
-            if (enabled) {
-                currentSet.add(trimmed)
-            } else {
-                currentSet.remove(trimmed)
-            }
-            sp.edit()
-                .putStringSet(KEY_ENABLED_GAMES, currentSet)
-                .apply()
-        }
-    }
-
-    fun setEnabledPackages(context: Context, packages: Set<String>) {
-        val sanitized = packages.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
-        synchronized(enabledGamesLock) {
-            prefs(context).edit()
-                .putStringSet(KEY_ENABLED_GAMES, sanitized)
-                .apply()
-        }
-    }
-
-    private fun pruneRemovedEnabledPackages(context: Context, removedPackages: Set<String>) {
-        if (removedPackages.isEmpty()) return
-        synchronized(enabledGamesLock) {
-            val sp = prefs(context)
-            val currentSet = sp.safeGetStringSet(KEY_ENABLED_GAMES).toMutableSet()
-            if (currentSet.removeAll(removedPackages)) {
-                sp.edit()
-                    .putStringSet(KEY_ENABLED_GAMES, currentSet)
-                    .apply()
-            }
-        }
-    }
-
-    fun isGlobalCpuLockDefault(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_GLOBAL_CPU_LOCK, true)
-    }
-
-    fun setGlobalCpuLockDefault(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_GLOBAL_CPU_LOCK, enabled).apply()
-    }
-
-    fun isGlobalBypassDefault(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_GLOBAL_BYPASS, true)
-    }
-
-    fun setGlobalBypassDefault(context: Context, enabled: Boolean) {
-        prefs(context).edit().putBoolean(KEY_GLOBAL_BYPASS, enabled).apply()
-    }
-
-    fun isAppCpuLockEnabled(context: Context, packageName: String): Boolean {
-        val sp = prefs(context)
-        return sp.safeGetBoolean(KEY_CPU_LOCK_PREFIX + packageName, isGlobalCpuLockDefault(context))
-    }
-
-    fun getGamePerfLevel(context: Context, packageName: String): String {
-        val sp = prefs(context)
-        val defaultLevel = if (isAppCpuLockEnabled(context, packageName)) "extreme" else "balanced"
-        val stored = sp.safeGetString(KEY_PERF_LEVEL_PREFIX + packageName, defaultLevel)
-        return normalizePerfLevel(stored, defaultLevel)
-    }
-
-    fun setGamePerfLevel(context: Context, packageName: String, level: String) {
-        val normalized = normalizePerfLevel(level)
-        prefs(context).edit()
-            .putString(KEY_PERF_LEVEL_PREFIX + packageName, normalized)
-            .putBoolean(KEY_CPU_LOCK_PREFIX + packageName, normalized == "extreme")
-            .apply()
-    }
-
-    fun getGameRefreshRate(context: Context, packageName: String): Int {
-        return normalizeRefreshRate(prefs(context).safeGetInt(KEY_REFRESH_RATE_PREFIX + packageName, 120))
-    }
-
-    fun setGameRefreshRate(context: Context, packageName: String, refreshRate: Int) {
-        prefs(context).edit()
-            .putInt(KEY_REFRESH_RATE_PREFIX + packageName, normalizeRefreshRate(refreshRate))
-            .apply()
-    }
-
-    fun getGameTouchProfile(context: Context, packageName: String): TouchProfile {
-        return getCustomTouchProfile(context, packageName)
-    }
-
-    fun getGlobalTouchProfile(context: Context): TouchProfile {
-        return getCustomTouchProfile(context, GLOBAL_TOUCH_KEY)
-    }
-
-    fun saveGlobalTouchProfile(context: Context, profile: TouchProfile) {
-        saveCustomTouchProfile(context, GLOBAL_TOUCH_KEY, profile)
-    }
-
-    fun getCustomTouchProfile(context: Context, packageName: String): TouchProfile {
-        val sp = prefs(context)
-        val scope = if (sp.contains("custom_touch_${packageName}_is_custom")) {
-            packageName
-        } else {
-            GLOBAL_TOUCH_KEY
-        }
-        return readTouchProfileFromPrefs(sp, scope)
-    }
-
-    internal fun readTouchProfileFromPrefs(
-        prefs: SharedPreferences,
-        keyScope: String
-    ): TouchProfile {
-        val prefix = "custom_touch_${keyScope}_"
-        val isCustom = prefs.safeGetBoolean("${prefix}is_custom", false)
-        val gameMode = if (prefs.safeGetInt("${prefix}game_mode", 1) != 0) 1 else 0
-        return TouchProfile(
-            isCustom = isCustom,
-            gameMode = gameMode,
-            tapSensitivity = prefs.safeGetInt("${prefix}tap", TouchProfile.DEFAULT_TOUCH_LEVEL)
-                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
-            followPerformance = prefs.safeGetInt("${prefix}follow", TouchProfile.DEFAULT_TOUCH_LEVEL)
-                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
-            aimSensitivity = prefs.safeGetInt("${prefix}aim", TouchProfile.DEFAULT_TOUCH_LEVEL)
-                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
-            tapStability = prefs.safeGetInt("${prefix}stability", TouchProfile.DEFAULT_TOUCH_LEVEL)
-                .coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL),
-            edgeFilter = prefs.safeGetInt("${prefix}edge", TouchProfile.DEFAULT_EDGE_FILTER)
-                .coerceIn(TouchProfile.MIN_EDGE_FILTER, TouchProfile.MAX_EDGE_FILTER)
+    // --- Global Flags & Thresholds ---
+    fun globalPreferences(context: Context): GlobalPreferences {
+        val snap = snapshot(context)
+        return GlobalPreferences(
+            autoGameDetection = snap.optBoolean("autoGameDetection", true),
+            isGlobalCpuLockEnabled = snap.optBoolean("globalCpuLockDefault", true),
+            isGlobalBypassEnabled = snap.optBoolean("globalBypassDefault", true),
+            isTelemetryShieldEnabled = snap.optBoolean("telemetryShieldEnabled", false),
+            isThermalBypassEnabled = snap.optBoolean("thermalBypassEnabled", true),
+            sidebarEdgeSide = snap.optString("sidebarEdge", "left"),
+            globalTouchProfile = TouchProfile.fromJson(snap.optJSONObject("globalTouchProfile")),
+            batteryFloorPct = snap.optInt("batteryProtectionFloor", 20),
+            batteryCutoffDeciC = snap.optInt("thermalThresholdBattery", 480),
+            socCutoffMilliC = snap.optInt("thermalThresholdSoc", 85000),
+            crosshairConfig = CrosshairConfig.fromJson(snap.optJSONObject("crosshair")),
+            rightPanelTools = QuickToolSlot.fromJsonArray(snap.optJSONArray("rightPanelTools"))
         )
     }
 
-    fun saveCustomTouchProfile(context: Context, packageName: String, profile: TouchProfile) {
-        val sp = prefs(context)
-        val prefix = "custom_touch_${packageName}_"
+    fun isAutoDetectEnabled(context: Context): Boolean = snapshot(context).optBoolean("autoGameDetection", true)
+    fun setAutoDetectEnabled(context: Context, enabled: Boolean) = patch(context) { put("autoGameDetection", enabled) }
 
-        sp.edit()
-            .putBoolean("${prefix}is_custom", profile.isCustom)
-            .putInt("${prefix}game_mode", if (profile.gameMode != 0) 1 else 0)
-            .putInt(
-                "${prefix}tap",
-                profile.tapSensitivity.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
-            )
-            .putInt(
-                "${prefix}follow",
-                profile.followPerformance.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
-            )
-            .putInt(
-                "${prefix}aim",
-                profile.aimSensitivity.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
-            )
-            .putInt(
-                "${prefix}stability",
-                profile.tapStability.coerceIn(TouchProfile.MIN_TOUCH_LEVEL, TouchProfile.MAX_TOUCH_LEVEL)
-            )
-            .putInt(
-                "${prefix}edge",
-                profile.edgeFilter.coerceIn(TouchProfile.MIN_EDGE_FILTER, TouchProfile.MAX_EDGE_FILTER)
-            )
-            .apply()
+    fun isThermalBypassEnabled(context: Context): Boolean = snapshot(context).optBoolean("thermalBypassEnabled", true)
+    fun setThermalBypassEnabled(context: Context, enabled: Boolean) = patch(context) { put("thermalBypassEnabled", enabled) }
+
+    fun isTelemetryShieldEnabled(context: Context): Boolean = snapshot(context).optBoolean("telemetryShieldEnabled", false)
+    fun setTelemetryShieldEnabled(context: Context, enabled: Boolean) = patch(context) { put("telemetryShieldEnabled", enabled) }
+
+    fun isBackgroundKillerEnabled(context: Context): Boolean = snapshot(context).optBoolean("backgroundKillerEnabled", true)
+    fun setBackgroundKillerEnabled(context: Context, enabled: Boolean) = patch(context) { put("backgroundKillerEnabled", enabled) }
+
+    fun isGlobalCpuLockDefault(context: Context): Boolean = snapshot(context).optBoolean("globalCpuLockDefault", true)
+    fun setGlobalCpuLockDefault(context: Context, enabled: Boolean) = patch(context) { put("globalCpuLockDefault", enabled) }
+
+    fun isGlobalBypassDefault(context: Context): Boolean = snapshot(context).optBoolean("globalBypassDefault", true)
+    fun setGlobalBypassDefault(context: Context, enabled: Boolean) = patch(context) { put("globalBypassDefault", enabled) }
+
+    fun getBatteryProtectionFloor(context: Context): Int = snapshot(context).optInt("batteryProtectionFloor", 20).coerceIn(10, 50)
+    fun setBatteryProtectionFloor(context: Context, floor: Int) = patch(context) { put("batteryProtectionFloor", floor.coerceIn(10, 50)) }
+
+    fun getThermalThresholdBattery(context: Context): Int = snapshot(context).optInt("thermalThresholdBattery", 480).coerceIn(450, 550)
+    fun setThermalThresholdBattery(context: Context, deciC: Int) = patch(context) { put("thermalThresholdBattery", deciC.coerceIn(450, 550)) }
+
+    fun getThermalThresholdSoc(context: Context): Int = snapshot(context).optInt("thermalThresholdSoc", 85000).coerceIn(78000, 95000)
+    fun setThermalThresholdSoc(context: Context, milliC: Int) = patch(context) { put("thermalThresholdSoc", milliC.coerceIn(78000, 95000)) }
+
+    // --- Enabled Games & Per-Game Profiles ---
+    fun getEnabledPackages(context: Context): Set<String> {
+        val arr = snapshot(context).optJSONArray("enabledGames") ?: return emptySet()
+        val out = LinkedHashSet<String>(arr.length())
+        for (i in 0 until arr.length()) {
+            val s = arr.optString(i, "").trim()
+            if (s.isNotEmpty()) out.add(s)
+        }
+        return out
     }
 
-    fun isAppBypassCharging(context: Context, packageName: String): Boolean {
-        return prefs(context).safeGetBoolean("bypass_$packageName", isGlobalBypassDefault(context))
+    fun isGameEnabled(context: Context, pkg: String): Boolean = getEnabledPackages(context).contains(pkg.trim())
+
+    fun setGameEnabled(context: Context, pkg: String, enabled: Boolean) {
+        ensureReady(context)
+        RustCore.nativeConfigSetGameEnabled(pkg, enabled)
     }
 
-    fun setAppBypassCharging(context: Context, packageName: String, enabled: Boolean) {
-        prefs(context).edit().putBoolean("bypass_$packageName", enabled).apply()
+    fun setEnabledPackages(context: Context, pkgs: Set<String>) {
+        ensureReady(context)
+        RustCore.nativeConfigSetEnabledGamesJson(RustCore.stringListToJsonArray(pkgs.toList()))
     }
 
-    fun isAppOverlayEnabled(context: Context, packageName: String): Boolean {
-        return prefs(context).safeGetBoolean("overlay_$packageName", true)
+    private fun gameObj(snap: JSONObject, pkg: String): JSONObject? = snap.optJSONObject("games")?.optJSONObject(pkg)
+
+    fun isAppCpuLockEnabled(context: Context, pkg: String): Boolean {
+        val snap = snapshot(context)
+        val def = snap.optBoolean("globalCpuLockDefault", true)
+        val g = gameObj(snap, pkg)
+        return if (g != null && g.has("cpuLockEnabled") && !g.isNull("cpuLockEnabled")) g.optBoolean("cpuLockEnabled", def) else def
     }
 
-    fun setAppOverlayEnabled(context: Context, packageName: String, enabled: Boolean) {
-        prefs(context).edit().putBoolean("overlay_$packageName", enabled).apply()
+    fun getGamePerfLevel(context: Context, pkg: String): String {
+        val snap = snapshot(context)
+        val cpuDef = snap.optBoolean("globalCpuLockDefault", true)
+        val g = gameObj(snap, pkg)
+        val cpu = if (g != null && g.has("cpuLockEnabled") && !g.isNull("cpuLockEnabled")) g.optBoolean("cpuLockEnabled", cpuDef) else cpuDef
+        val fallback = if (cpu) "extreme" else "balanced"
+        val raw = g?.optString("perfLevel", "")?.takeIf { it.isNotBlank() && it != "null" }
+        return normalizePerfLevel(raw, fallback)
     }
 
-    fun isAppGyroLockEnabled(context: Context, packageName: String): Boolean {
-        return prefs(context).safeGetBoolean("gyro_lock_$packageName", true)
+    fun setGamePerfLevel(context: Context, pkg: String, perfLevel: String) {
+        val norm = normalizePerfLevel(perfLevel)
+        patchGame(context, pkg) {
+            put("perfLevel", norm)
+            put("cpuLockEnabled", norm == "extreme")
+        }
     }
 
-    fun setAppGyroLockEnabled(context: Context, packageName: String, enabled: Boolean) {
-        prefs(context).edit().putBoolean("gyro_lock_$packageName", enabled).apply()
+    fun getGameRefreshRate(context: Context, pkg: String): Int {
+        val g = gameObj(snapshot(context), pkg)
+        return normalizeRefreshRate(g?.optInt("refreshRate", 120) ?: 120)
     }
 
-    fun getSidebarEdge(context: Context): String {
-        return normalizeSidebarEdge(prefs(context).safeGetString(KEY_SIDEBAR_EDGE, "left"))
+    fun setGameRefreshRate(context: Context, pkg: String, hz: Int) {
+        patchGame(context, pkg) { put("refreshRate", normalizeRefreshRate(hz)) }
     }
+
+    fun getGameSaturation(context: Context, pkg: String): Float {
+        ensureReady(context)
+        return if (RustCore.isLoaded) RustCore.nativeConfigGetGameSaturation(pkg) else 1.0f
+    }
+
+    fun setGameSaturation(context: Context, pkg: String, level: Float) {
+        ensureReady(context)
+        check(RustCore.isLoaded && RustCore.nativeConfigSetGameSaturation(pkg, level)) {
+            "Could not save game saturation"
+        }
+    }
+
+    fun isAppBypassCharging(context: Context, pkg: String): Boolean {
+        val snap = snapshot(context)
+        val def = snap.optBoolean("globalBypassDefault", true)
+        val g = gameObj(snap, pkg)
+        return if (g != null && g.has("bypassEnabled") && !g.isNull("bypassEnabled")) g.optBoolean("bypassEnabled", def) else def
+    }
+
+    fun setAppBypassCharging(context: Context, pkg: String, enabled: Boolean) {
+        patchGame(context, pkg) { put("bypassEnabled", enabled) }
+    }
+
+    fun isAppOverlayEnabled(context: Context, pkg: String): Boolean {
+        val g = gameObj(snapshot(context), pkg)
+        return if (g != null && g.has("overlayEnabled") && !g.isNull("overlayEnabled")) g.optBoolean("overlayEnabled", true) else true
+    }
+
+    fun setAppOverlayEnabled(context: Context, pkg: String, enabled: Boolean) {
+        patchGame(context, pkg) { put("overlayEnabled", enabled) }
+    }
+
+    fun isAppGyroLockEnabled(context: Context, pkg: String): Boolean {
+        val g = gameObj(snapshot(context), pkg)
+        return if (g != null && g.has("gyroLockEnabled") && !g.isNull("gyroLockEnabled")) g.optBoolean("gyroLockEnabled", true) else true
+    }
+
+    fun setAppGyroLockEnabled(context: Context, pkg: String, enabled: Boolean) {
+        patchGame(context, pkg) { put("gyroLockEnabled", enabled) }
+    }
+
+    fun isAppFpsgoDisabled(context: Context, pkg: String): Boolean {
+        val g = gameObj(snapshot(context), pkg)
+        return if (g != null && g.has("fpsgoDisabled") && !g.isNull("fpsgoDisabled")) g.optBoolean("fpsgoDisabled", true) else true
+    }
+
+    fun setAppFpsgoDisabled(context: Context, pkg: String, disabled: Boolean) {
+        patchGame(context, pkg) { put("fpsgoDisabled", disabled) }
+    }
+
+    fun getGlobalTouchProfile(context: Context): TouchProfile =
+        TouchProfile.fromJson(snapshot(context).optJSONObject("globalTouchProfile"))
+
+    fun saveGlobalTouchProfile(context: Context, profile: TouchProfile) {
+        patch(context) { put("globalTouchProfile", profile.toJson()) }
+    }
+
+    fun getCustomTouchProfile(context: Context, pkg: String): TouchProfile {
+        val snap = snapshot(context)
+        val g = gameObj(snap, pkg)
+        val custom = g?.optJSONObject("customTouchProfile")
+        return if (custom != null) TouchProfile.fromJson(custom)
+        else TouchProfile.fromJson(snap.optJSONObject("globalTouchProfile"))
+    }
+
+    fun getGameTouchProfile(context: Context, pkg: String): TouchProfile = getCustomTouchProfile(context, pkg)
+
+    fun saveCustomTouchProfile(context: Context, pkg: String, profile: TouchProfile) {
+        patchGame(context, pkg) { put("customTouchProfile", profile.toJson()) }
+    }
+
+    // --- Sidebar State ---
+    fun getSidebarEdge(context: Context): String =
+        normalizeSidebarEdge(snapshot(context).optString("sidebarEdge", "left"))
 
     fun setSidebarEdge(context: Context, edge: String) {
-        prefs(context).edit().putString(KEY_SIDEBAR_EDGE, normalizeSidebarEdge(edge)).apply()
+        patch(context) { put("sidebarEdge", normalizeSidebarEdge(edge)) }
     }
 
-    internal fun sanitizeHandleYFraction(fraction: Float): Float {
-        return if (fraction.isFinite()) fraction.coerceIn(0.02f, 0.85f) else 0.22f
-    }
-
-    fun getSidebarHandleYFraction(context: Context): Float {
-        return sanitizeHandleYFraction(prefs(context).safeGetFloat(KEY_SIDEBAR_HANDLE_Y, 0.22f))
-    }
+    fun getSidebarHandleYFraction(context: Context): Float =
+        sanitizeHandleYFraction(snapshot(context).optDouble("sidebarHandleYFraction", 0.22).toFloat())
 
     fun setSidebarHandleYFraction(context: Context, fraction: Float) {
-        prefs(context).edit().putFloat(KEY_SIDEBAR_HANDLE_Y, sanitizeHandleYFraction(fraction)).apply()
+        patch(context) { put("sidebarHandleYFraction", sanitizeHandleYFraction(fraction).toDouble()) }
     }
 
-    fun getSidebarShortcutPackages(context: Context): List<String> {
-        val sp = prefs(context)
-        val pm = context.applicationContext.packageManager
-        val isCustomized = sp.safeGetBoolean(KEY_SIDEBAR_SHORTCUTS_CUSTOMIZED, false)
-        if (isCustomized) {
-            val saved = sp.safeGetString(KEY_SIDEBAR_SHORTCUTS, "") ?: ""
-            return saved.split(",")
-                .map { it.trim() }
-                .filter { it.isNotEmpty() && pm.getLaunchIntentForPackage(it) != null }
+    fun getRightPanelTools(context: Context): List<QuickToolSlot> {
+        ensureReady(context)
+        if (!RustCore.isLoaded) return QuickToolSlot.defaultSlots()
+        return QuickToolSlot.fromJsonString(RustCore.nativeConfigGetRightPanelToolsJson())
+    }
+
+    fun saveRightPanelTools(context: Context, tools: List<QuickToolSlot>) {
+        ensureReady(context)
+        val normalized = QuickToolSlot.normalize(tools)
+        if (RustCore.isLoaded) {
+            RustCore.nativeConfigSetRightPanelToolsJson(QuickToolSlot.toJsonArray(normalized).toString())
         }
-        return discoverDefaultShortcutPackages(context)
+    }
+
+    fun resetRightPanelTools(context: Context): List<QuickToolSlot> {
+        ensureReady(context)
+        if (!RustCore.isLoaded) return QuickToolSlot.defaultSlots()
+        return QuickToolSlot.fromJsonString(RustCore.nativeConfigResetRightPanelToolsJson())
+    }
+
+    fun getCrosshairConfig(context: Context): CrosshairConfig {
+        ensureReady(context)
+        if (!RustCore.isLoaded) return CrosshairConfig.defaultConfig()
+        return CrosshairConfig.fromJsonString(RustCore.nativeConfigGetCrosshairJson())
+    }
+
+    fun saveCrosshairConfig(context: Context, config: CrosshairConfig) {
+        ensureReady(context)
+        val normalized = config.normalized()
+        if (RustCore.isLoaded) {
+            RustCore.nativeConfigSetCrosshairJson(normalized.toJson().toString())
+        }
     }
 
     fun setSidebarShortcutPackages(context: Context, packages: List<String>) {
         val cleaned = packages.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        prefs(context).edit()
-            .putBoolean(KEY_SIDEBAR_SHORTCUTS_CUSTOMIZED, true)
-            .putString(KEY_SIDEBAR_SHORTCUTS, cleaned.joinToString(","))
-            .apply()
+        patch(context) {
+            put("sidebarShortcutsCustomized", true)
+            put("sidebarShortcutPackages", JSONArray(cleaned))
+        }
+    }
+
+    fun getSidebarShortcutPackages(context: Context): List<String> {
+        val pm = context.packageManager
+        val snap = snapshot(context)
+        if (snap.optBoolean("sidebarShortcutsCustomized", false)) {
+            val arr = snap.optJSONArray("sidebarShortcutPackages") ?: return emptyList()
+            val out = mutableListOf<String>()
+            for (i in 0 until arr.length()) {
+                val pkg = arr.optString(i, "").trim()
+                if (pkg.isNotEmpty() && pm.getLaunchIntentForPackage(pkg) != null) {
+                    out.add(pkg)
+                }
+            }
+            return out
+        }
+        return discoverDefaultShortcutPackages(context)
     }
 
     private fun discoverDefaultShortcutPackages(context: Context): List<String> {
-        val pm = context.applicationContext.packageManager
-        val thisPkg = context.packageName
-        val discovered = LinkedHashSet<String>()
-
-        val categoryIntents = listOf(
+        val pm = context.packageManager
+        val selfPkg = context.packageName
+        val intents = listOf(
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING),
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER),
             Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR),
             Intent(Intent.ACTION_SEND).setType("text/plain")
         )
-
-        for (intent in categoryIntents) {
-            val matches = try {
-                pm.queryIntentActivities(intent, 0)
-            } catch (_: Exception) {
-                emptyList()
-            }
-            for (info in matches) {
-                val pkg = info.activityInfo?.packageName ?: continue
-                if (pkg == thisPkg || pkg == "android" || pkg.startsWith("com.android.systemui")) continue
+        val result = LinkedHashSet<String>()
+        for (intent in intents) {
+            val matches = try { pm.queryIntentActivities(intent, 0) } catch (_: Exception) { emptyList() }
+            for (ri in matches) {
+                val pkg = ri.activityInfo?.packageName ?: continue
+                if (pkg == selfPkg || pkg == "android" || pkg.startsWith("com.android.systemui")) continue
                 if (pm.getLaunchIntentForPackage(pkg) != null) {
-                    discovered.add(pkg)
-                    if (discovered.size >= 6) return discovered.toList()
+                    result.add(pkg)
+                    if (result.size >= 6) return result.toList()
                 }
             }
         }
-        return discovered.toList()
+        return result.toList()
     }
 
-    fun loadLibraryApps(context: Context): List<AppEntry> {
-        val enabledSet = getEnabledPackages(context)
-        if (enabledSet.isEmpty()) return emptyList()
-
-        val pm = context.applicationContext.packageManager
-        val sp = prefs(context)
-        val thisAppPkg = context.packageName
-        val uninstalled = mutableSetOf<String>()
-
-        val result = enabledSet
-            .mapNotNull { pkgName ->
-                if (pkgName == thisAppPkg) {
-                    uninstalled.add(pkgName)
-                    return@mapNotNull null
-                }
-                try {
-                    val appInfo = pm.getApplicationInfo(pkgName, 0)
-                    val label = pm.getApplicationLabel(appInfo).toString()
-                    buildAppEntry(sp, pkgName, label, isAdded = true)
-                } catch (_: PackageManager.NameNotFoundException) {
-                    uninstalled.add(pkgName)
-                    null
-                } catch (_: Exception) {
-                    null
-                }
-            }
-            .sortedBy { it.appName.lowercase(Locale.ROOT) }
-
-        if (uninstalled.isNotEmpty()) {
-            pruneRemovedEnabledPackages(context, uninstalled)
-        }
-        return result
-    }
-
-    fun loadLauncherCatalog(context: Context): List<AppEntry> {
-        val pm = context.applicationContext.packageManager
-        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val resolveInfos = try {
-            pm.queryIntentActivities(intent, 0)
-        } catch (_: Exception) {
-            emptyList()
-        }
-        val enabledSet = getEnabledPackages(context)
-        val sp = prefs(context)
-        val thisAppPkg = context.packageName
-
-        return resolveInfos
-            .mapNotNull { resolveInfo ->
-                val pkgName = resolveInfo.activityInfo?.packageName ?: return@mapNotNull null
-                if (pkgName == thisAppPkg) return@mapNotNull null
-                val label = try {
-                    resolveInfo.loadLabel(pm).toString()
-                } catch (_: Exception) {
-                    pkgName
-                }
-                val isAdded = enabledSet.contains(pkgName)
-                buildAppEntry(sp, pkgName, label, isAdded = isAdded)
-            }
-            .distinctBy { it.packageName }
-            .sortedWith(
-                compareByDescending<AppEntry> { it.isAddedToLibrary }
-                    .thenBy { it.appName.lowercase(Locale.ROOT) }
-            )
-    }
-
-    private fun buildAppEntry(
-        prefs: SharedPreferences,
-        pkgName: String,
-        label: String,
-        isAdded: Boolean
-    ): AppEntry {
-        val defaultCpuLock = prefs.safeGetBoolean(KEY_GLOBAL_CPU_LOCK, true)
-        val defaultBypass = prefs.safeGetBoolean(KEY_GLOBAL_BYPASS, true)
-        val isCpuLock = prefs.safeGetBoolean(KEY_CPU_LOCK_PREFIX + pkgName, defaultCpuLock)
-        val defaultLevel = if (isCpuLock) "extreme" else "balanced"
-        val perfLevel = normalizePerfLevel(prefs.safeGetString(KEY_PERF_LEVEL_PREFIX + pkgName, defaultLevel), defaultLevel)
-        val refreshRate = normalizeRefreshRate(prefs.safeGetInt(KEY_REFRESH_RATE_PREFIX + pkgName, 120))
-        val touchScope = if (prefs.contains("custom_touch_${pkgName}_is_custom")) pkgName else GLOBAL_TOUCH_KEY
-        val touchProfile = readTouchProfileFromPrefs(prefs, touchScope)
-
-        return AppEntry(
-            packageName = pkgName,
-            appName = label,
-            isAddedToLibrary = isAdded,
-            isCpuLockEnabled = perfLevel == "extreme",
-            touchProfile = touchProfile,
-            perfLevel = perfLevel,
-            refreshRate = refreshRate,
-            isBypassEnabled = prefs.safeGetBoolean("bypass_$pkgName", defaultBypass),
-            isOverlayEnabled = prefs.safeGetBoolean("overlay_$pkgName", true),
-            isGyroLockEnabled = prefs.safeGetBoolean("gyro_lock_$pkgName", true),
-            isFpsgoDisabled = prefs.safeGetBoolean(KEY_FPSGO_PREFIX + pkgName, true)
+    // --- Active Session Markers ---
+    fun setActiveSession(context: Context, packageName: String, manual: Boolean = false): Boolean {
+        ensureReady(context)
+        return RustCore.nativeConfigSetActiveSession(
+            packageName,
+            manual,
+            System.currentTimeMillis(),
+            SystemClock.elapsedRealtime()
         )
     }
 
-    // Synchronous commit is intentional here (invoked on Dispatchers.IO) so crash recovery
-    // does not lose session markers across process death.
-    @SuppressLint("ApplySharedPref")
-    fun setActiveSession(context: Context, packageName: String, isManual: Boolean) {
-        val trimmed = packageName.trim()
-        if (trimmed.isEmpty()) {
-            clearActiveSession(context)
-            return
-        }
-        prefs(context)
-            .edit()
-            .putString(KEY_ACTIVE_SESSION_PACKAGE, trimmed)
-            .putBoolean(KEY_ACTIVE_SESSION_MANUAL, isManual)
-            .putLong(KEY_ACTIVE_SESSION_AT_MS, System.currentTimeMillis())
-            .putLong(KEY_ACTIVE_SESSION_ELAPSED_MS, SystemClock.elapsedRealtime())
-            .putString(KEY_ACTIVE_SESSION_BOOT_ID, readCurrentBootId())
-            .commit()
-    }
-
-    @SuppressLint("ApplySharedPref")
     fun clearActiveSession(context: Context) {
-        prefs(context)
-            .edit()
-            .remove(KEY_ACTIVE_SESSION_PACKAGE)
-            .remove(KEY_ACTIVE_SESSION_MANUAL)
-            .remove(KEY_ACTIVE_SESSION_AT_MS)
-            .remove(KEY_ACTIVE_SESSION_ELAPSED_MS)
-            .remove(KEY_ACTIVE_SESSION_BOOT_ID)
-            .commit()
+        ensureReady(context)
+        RustCore.nativeConfigClearActiveSession()
     }
 
-    fun getActiveSessionPackage(
-        context: Context,
-        maxAgeMs: Long = 12L * 60L * 60L * 1000L
-    ): String? {
-        val sp = prefs(context)
-        val pkg = sp.safeGetString(KEY_ACTIVE_SESSION_PACKAGE, null)?.trim()
-        if (pkg.isNullOrEmpty()) return null
-        val savedBootId = sp.safeGetString(KEY_ACTIVE_SESSION_BOOT_ID, null)?.trim()
-        val savedElapsedMs = sp.safeGetLong(KEY_ACTIVE_SESSION_ELAPSED_MS, 0L)
-        val savedWallMs = sp.safeGetLong(KEY_ACTIVE_SESSION_AT_MS, 0L)
-        val valid = isActiveSessionValid(
-            savedBootId = savedBootId,
-            currentBootId = readCurrentBootId(),
-            savedElapsedMs = savedElapsedMs,
-            currentElapsedMs = SystemClock.elapsedRealtime(),
-            savedWallMs = savedWallMs,
-            currentWallMs = System.currentTimeMillis(),
-            maxAgeMs = maxAgeMs
+    fun getActiveSessionPackage(context: Context, maxAgeMs: Long = DEFAULT_MAX_SESSION_AGE_MS): String? {
+        ensureReady(context)
+        val pkg = RustCore.nativeConfigGetActiveSessionPackage(
+            maxAgeMs,
+            System.currentTimeMillis(),
+            SystemClock.elapsedRealtime()
         )
-        return if (valid) pkg else null
+        return pkg.takeIf { it.isNotBlank() }
     }
 
     fun wasActiveSessionManual(context: Context): Boolean {
-        return prefs(context).safeGetBoolean(KEY_ACTIVE_SESSION_MANUAL, false)
+        val sess = snapshot(context).optJSONObject("activeSession") ?: return false
+        return sess.optBoolean("manual", false)
+    }
+
+    // Resolve the whole catalog against one consistent Rust configuration.
+    private fun catalogItem(pkg: String, label: String, added: Boolean) = JSONObject()
+        .put("packageName", pkg)
+        .put("appName", label)
+        .put("isAddedToLibrary", added)
+
+    internal fun buildAppEntries(request: JSONArray): List<AppEntry> {
+        if (request.length() == 0) return emptyList()
+        val entries = JSONArray(RustCore.nativeConfigBuildAppEntriesJson(request.toString()))
+        check(entries.length() == request.length()) { "Incomplete game catalog" }
+        return List(entries.length()) { i ->
+            val row = entries.getJSONObject(i)
+            AppEntry(
+                packageName = row.getString("packageName"),
+                appName = row.getString("appName"),
+                isAddedToLibrary = row.getBoolean("isAddedToLibrary"),
+                isCpuLockEnabled = row.getBoolean("isCpuLockEnabled"),
+                touchProfile = TouchProfile.fromJson(row.getJSONObject("touchProfile")),
+                perfLevel = row.getString("perfLevel"),
+                refreshRate = row.getInt("refreshRate"),
+                isBypassEnabled = row.getBoolean("isBypassEnabled"),
+                isOverlayEnabled = row.getBoolean("isOverlayEnabled"),
+                isGyroLockEnabled = row.getBoolean("isGyroLockEnabled"),
+                isFpsgoDisabled = row.getBoolean("isFpsgoDisabled"),
+                saturationBoost = row.getDouble("saturationBoost").toFloat()
+            )
+        }
+    }
+
+    fun resolveGameProfile(context: Context, pkg: String): AppEntry {
+        ensureReady(context)
+        return buildAppEntries(JSONArray().put(catalogItem(pkg, pkg, true))).single()
+    }
+
+    fun loadLibraryApps(context: Context): List<AppEntry> {
+        val enabled = getEnabledPackages(context)
+        if (enabled.isEmpty()) return emptyList()
+        val pm = context.packageManager
+        val selfPkg = context.packageName
+        val uninstalled = mutableSetOf<String>()
+        val request = JSONArray()
+        for (pkg in enabled) {
+            if (pkg == selfPkg) {
+                uninstalled.add(pkg)
+                continue
+            }
+            try {
+                val ai = pm.getApplicationInfo(pkg, 0)
+                val label = pm.getApplicationLabel(ai).toString().takeIf { it.isNotBlank() } ?: pkg
+                request.put(catalogItem(pkg, label, true))
+            } catch (_: PackageManager.NameNotFoundException) {
+                uninstalled.add(pkg)
+            } catch (_: Exception) {
+                // Transient PM failure — keep entry without pruning
+            }
+        }
+        // Preserve concurrent library additions while pruning missing packages.
+        uninstalled.forEach { setGameEnabled(context, it, false) }
+        return buildAppEntries(request).sortedBy { it.appName.lowercase(Locale.ROOT) }
+    }
+
+    fun loadLauncherCatalog(context: Context): List<AppEntry> {
+        val enabled = getEnabledPackages(context)
+        val pm = context.packageManager
+        val selfPkg = context.packageName
+        val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = try { pm.queryIntentActivities(intent, 0) } catch (_: Exception) { emptyList() }
+        val seen = HashSet<String>()
+        val request = JSONArray()
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == selfPkg || !seen.add(pkg)) continue
+            val label = try {
+                ri.loadLabel(pm)?.toString()?.takeIf { it.isNotBlank() } ?: pkg
+            } catch (_: Exception) {
+                pkg
+            }
+            request.put(catalogItem(pkg, label, enabled.contains(pkg)))
+        }
+        return buildAppEntries(request).sortedWith(
+            compareByDescending<AppEntry> { it.isAddedToLibrary }
+                .thenBy { it.appName.lowercase(Locale.ROOT) }
+        )
     }
 }

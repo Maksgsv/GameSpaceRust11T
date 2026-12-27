@@ -1,5 +1,18 @@
 package com.agate.gamebooster.ui.screens.dashboard
 
+import com.agate.gamebooster.nativecore.RustCore
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -51,6 +64,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -75,6 +89,30 @@ import java.util.Locale
 import kotlin.reflect.KProperty1
 
 private val ADD_GAME_CARD_DASH_EFFECT = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+
+private enum class CarouselDisplayState { LOADING, LOADED, EMPTY }
+
+@Composable
+internal fun rememberShimmerBrush(): Brush {
+    val colorScheme = MaterialTheme.colorScheme
+    val transition = rememberInfiniteTransition(label = "dashboard_shimmer")
+    val translateX by transition.animateFloat(
+        initialValue = -320f,
+        targetValue = 960f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shimmer_x"
+    )
+    val base = colorScheme.surfaceContainerHigh
+    val highlight = colorScheme.surfaceContainerHighest
+    return Brush.linearGradient(
+        colors = listOf(base, highlight, base),
+        start = Offset(translateX, 0f),
+        end = Offset(translateX + 320f, 180f)
+    )
+}
 
 @Composable
 internal fun GamesTab(stateHolder: DashboardStateHolder) {
@@ -200,49 +238,183 @@ private fun GamesLibraryCarousel(
     modifier: Modifier = Modifier
 ) {
     val libraryApps by stateHolder.collectSlice(DashboardUiState::libraryApps)
+    val isLibraryLoading by stateHolder.collectSlice(DashboardUiState::isLibraryLoading)
     val selectedPackageName by stateHolder.collectSlice(DashboardUiState::selectedGamePackage)
+    val displayState = when {
+        isLibraryLoading -> CarouselDisplayState.LOADING
+        libraryApps.isNotEmpty() -> CarouselDisplayState.LOADED
+        else -> CarouselDisplayState.EMPTY
+    }
 
     BoxWithConstraints(modifier = modifier) {
-        if (libraryApps.isNotEmpty()) {
-            val activePackage = remember(libraryApps, selectedPackageName) {
-                libraryApps.firstOrNull { it.packageName == selectedPackageName }?.packageName
-                    ?: libraryApps.first().packageName
-            }
-            val cardGap = 12.dp
-            val cardWidth = ((maxWidth - cardGap * 2) / 3f).coerceIn(216.dp, 280.dp)
+        val cardGap = 12.dp
+        val cardWidth = ((maxWidth - cardGap * 2) / 3f).coerceIn(216.dp, 280.dp)
 
-            LazyRow(
-                modifier = Modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(cardGap)
+        AnimatedContent(
+            targetState = displayState,
+            transitionSpec = {
+                (fadeIn(animationSpec = tween(220)) + scaleIn(initialScale = 0.97f, animationSpec = tween(220)))
+                    .togetherWith(fadeOut(animationSpec = tween(180)))
+            },
+            label = "games_carousel_state"
+        ) { target ->
+            when (target) {
+                CarouselDisplayState.LOADING -> {
+                    val shimmerBrush = rememberShimmerBrush()
+                    LazyRow(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(cardGap),
+                        userScrollEnabled = false
+                    ) {
+                        items(3, key = { idx -> "skeleton_$idx" }) {
+                            GameProfileSkeletonCard(cardWidth = cardWidth, shimmerBrush = shimmerBrush)
+                        }
+                    }
+                }
+                CarouselDisplayState.LOADED -> {
+                    if (libraryApps.isNotEmpty()) {
+                        val activePackage = remember(libraryApps, selectedPackageName) {
+                            libraryApps.firstOrNull { it.packageName == selectedPackageName }?.packageName
+                                ?: libraryApps.first().packageName
+                        }
+                        LazyRow(
+                            modifier = Modifier.fillMaxSize(),
+                            horizontalArrangement = Arrangement.spacedBy(cardGap)
+                        ) {
+                            items(libraryApps, key = { it.packageName }) { app ->
+                                GameProfileSliderCard(
+                                    app = app,
+                                    cardWidth = cardWidth,
+                                    isSelected = app.packageName == activePackage,
+                                    stateHolder = stateHolder
+                                )
+                            }
+
+                            item(key = "add_game_slider_card") {
+                                AddGameSliderCard(cardWidth = cardWidth, onClick = onAddGameClick)
+                            }
+                        }
+                    }
+                }
+                CarouselDisplayState.EMPTY -> {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        EmptyLibraryCard(onAddGameClick = onAddGameClick)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GameProfileSkeletonCard(
+    cardWidth: Dp,
+    shimmerBrush: Brush
+) {
+    val colorScheme = MaterialTheme.colorScheme
+    Surface(
+        modifier = Modifier
+            .width(cardWidth)
+            .fillMaxHeight(),
+        shape = RoundedCornerShape(16.dp),
+        color = colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, colorScheme.outlineVariant.copy(alpha = 0.55f))
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .background(colorScheme.surfaceContainerLow),
+                contentAlignment = Alignment.Center
             ) {
-                items(libraryApps, key = { it.packageName }) { app ->
-                    GameProfileSliderCard(
-                        app = app,
-                        cardWidth = cardWidth,
-                        isSelected = app.packageName == activePackage,
-                        stateHolder = stateHolder
+                val iconSize = (maxHeight - 16.dp).coerceIn(32.dp, 64.dp)
+                val iconCorner = (iconSize / 4f).coerceIn(8.dp, 16.dp)
+                Box(
+                    modifier = Modifier
+                        .size(iconSize)
+                        .clip(RoundedCornerShape(iconCorner))
+                        .background(shimmerBrush)
+                )
+            }
+
+            HorizontalDivider(thickness = 1.dp, color = colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.72f)
+                        .height(16.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(shimmerBrush)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.48f)
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(shimmerBrush)
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.84f)
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(shimmerBrush)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(thickness = 1.dp, color = colorScheme.outlineVariant.copy(alpha = 0.4f))
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(shimmerBrush)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(shimmerBrush)
                     )
                 }
-
-                item(key = "add_game_slider_card") {
-                    AddGameSliderCard(cardWidth = cardWidth, onClick = onAddGameClick)
-                }
-            }
-        } else {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                EmptyLibraryCard(onAddGameClick = onAddGameClick)
             }
         }
     }
 }
 
 fun formatActiveFeatureSummary(app: AppEntry): String {
+    if (RustCore.isLoaded) {
+        return RustCore.nativeConfigFormatFeatureSummary(app.toJson().toString())
+    }
     val isEco = app.perfLevel == "powersave"
     val enabled = buildList {
         if (app.isBypassEnabled && !isEco) add("Bypass")
         if (app.isFpsgoDisabled && !isEco) add("FPSGO off")
         if (app.isGyroLockEnabled && !isEco) add("Gyro")
         if (app.isOverlayEnabled) add("Sidebar")
+        if (app.saturationBoost.isFinite() && app.saturationBoost > 1.01f) {
+            val clamped = app.saturationBoost.coerceIn(1.0f, 2.0f)
+            val hundredths = kotlin.math.round(clamped * 100f).toInt()
+            val satLabel = if (hundredths % 10 == 0) {
+                String.format(Locale.US, "Sat %.1fx", clamped)
+            } else {
+                String.format(Locale.US, "Sat %.2fx", clamped)
+            }
+            add(satLabel)
+        }
     }
     return if (enabled.isNotEmpty()) enabled.joinToString(" · ") else "Touch ${app.touchProfile.modeLabel}"
 }
@@ -312,28 +484,6 @@ private fun GameProfileSliderCard(
                         .clip(iconShape)
                         .border(1.dp, colorScheme.outlineVariant.copy(alpha = 0.3f), iconShape)
                 )
-                if (isSelected) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = 10.dp, end = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colorScheme.primary)
-                        )
-                        Text(
-                            text = "Active",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colorScheme.primary
-                        )
-                    }
-                }
             }
 
             HorizontalDivider(thickness = 1.dp, color = colorScheme.outlineVariant.copy(alpha = 0.35f))
@@ -624,6 +774,7 @@ private fun TempStatusCell(
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val tempC by stateHolder.collectSlice(prop)
+    val isTelemetryLoaded by stateHolder.collectSlice(DashboardUiState::isTelemetryLoaded)
     val tempText = remember(tempC) {
         tempC?.let { String.format(Locale.US, "%d°C", it) } ?: "--"
     }
@@ -633,13 +784,30 @@ private fun TempStatusCell(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(text = label, fontSize = 12.sp, color = colorScheme.onSurfaceVariant)
-        Text(
-            text = tempText,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colorScheme.onSurface,
-            style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
-        )
+        AnimatedContent(
+            targetState = isTelemetryLoaded,
+            transitionSpec = { fadeIn(tween(180)).togetherWith(fadeOut(tween(140))) },
+            label = "temp_status_$label"
+        ) { loaded ->
+            if (!loaded) {
+                val shimmerBrush = rememberShimmerBrush()
+                Box(
+                    modifier = Modifier
+                        .width(36.dp)
+                        .height(14.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(shimmerBrush)
+                )
+            } else {
+                Text(
+                    text = tempText,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colorScheme.onSurface,
+                    style = LocalTextStyle.current.copy(fontFeatureSettings = "tnum")
+                )
+            }
+        }
     }
 }
 

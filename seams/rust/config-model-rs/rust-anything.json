@@ -1,0 +1,441 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": "../..",
+  "unit": "src/main/kotlin/com/agate/gamebooster/seams/config/",
+  "language": "kotlin",
+  "kind": "ffi",
+  "crate_name": "config-model-rs",
+  "exports": [
+    {
+      "name": "normalizePerfLevel",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 14,
+      "params": [
+        {
+          "name": "raw",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "fallback",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.normalizePerfLevel(String? raw, String fallback)"
+    },
+    {
+      "name": "normalizeRefreshRate",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 28,
+      "params": [
+        {
+          "name": "hz",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.normalizeRefreshRate(Int hz)"
+    },
+    {
+      "name": "normalizeSidebarEdge",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 32,
+      "params": [
+        {
+          "name": "raw",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.normalizeSidebarEdge(String? raw)"
+    },
+    {
+      "name": "sanitizeHandleYFraction",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 36,
+      "params": [
+        {
+          "name": "fraction",
+          "ts_type": "number",
+          "optional": false,
+          "rest": false,
+          "native_type": "float"
+        }
+      ],
+      "returns": "number",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "float",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.sanitizeHandleYFraction(Float fraction)"
+    },
+    {
+      "name": "isActiveSessionValid",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 40,
+      "params": [
+        {
+          "name": "savedBootId",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "currentBootId",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "savedElapsedMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "currentElapsedMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "savedWallMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "currentWallMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        },
+        {
+          "name": "maxAgeMs",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "long"
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "boolean",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.isActiveSessionValid(String? savedBootId, String currentBootId, Long savedElapsedMs, Long currentElapsedMs, Long savedWallMs, Long currentWallMs, Long maxAgeMs)"
+    },
+    {
+      "name": "clampBatteryFloor",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 73,
+      "params": [
+        {
+          "name": "floor",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.clampBatteryFloor(Int floor)"
+    },
+    {
+      "name": "clampThermalThresholdBattery",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 75,
+      "params": [
+        {
+          "name": "deciC",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.clampThermalThresholdBattery(Int deciC)"
+    },
+    {
+      "name": "clampThermalThresholdSoc",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 77,
+      "params": [
+        {
+          "name": "milliC",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "int",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.clampThermalThresholdSoc(Int milliC)"
+    },
+    {
+      "name": "clampTouchProfile",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 79,
+      "params": [
+        {
+          "name": "isCustom",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "gameMode",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "tapSensitivity",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "followPerformance",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "aimSensitivity",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "tapStability",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "edgeFilter",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "int[]",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "List<Integer>",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.clampTouchProfile(Boolean isCustom, Int gameMode, Int tapSensitivity, Int followPerformance, Int aimSensitivity, Int tapStability, Int edgeFilter)"
+    },
+    {
+      "name": "touchProfileSummary",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 110,
+      "params": [
+        {
+          "name": "isCustom",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "gameMode",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "tapSensitivity",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "followPerformance",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "aimSensitivity",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "tapStability",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        },
+        {
+          "name": "edgeFilter",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.touchProfileSummary(Boolean isCustom, Int gameMode, Int tapSensitivity, Int followPerformance, Int aimSensitivity, Int tapStability, Int edgeFilter)"
+    },
+    {
+      "name": "parseColorPaletteMode",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 141,
+      "params": [
+        {
+          "name": "raw",
+          "ts_type": "string | undefined",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "sdkInt",
+          "ts_type": "int",
+          "optional": false,
+          "rest": false,
+          "native_type": "int"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.parseColorPaletteMode(String? raw, Int sdkInt)"
+    },
+    {
+      "name": "formatActiveFeatureSummary",
+      "file": "src/main/kotlin/com/agate/gamebooster/seams/config/ConfigModelSeam.kt",
+      "line": 162,
+      "params": [
+        {
+          "name": "perfLevel",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false,
+          "native_type": "String"
+        },
+        {
+          "name": "isBypassEnabled",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "isFpsgoDisabled",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "isGyroLockEnabled",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "isOverlayEnabled",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        },
+        {
+          "name": "isTouchCustom",
+          "ts_type": "boolean",
+          "optional": false,
+          "rest": false,
+          "native_type": "boolean"
+        }
+      ],
+      "returns": "string",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false,
+      "native_return": "String",
+      "prototype": "com.agate.gamebooster.seams.config.ConfigModelSeamKt.formatActiveFeatureSummary(String perfLevel, Boolean isBypassEnabled, Boolean isFpsgoDisabled, Boolean isGyroLockEnabled, Boolean isOverlayEnabled, Boolean isTouchCustom)"
+    }
+  ],
+  "classes": [],
+  "js_only": [],
+  "allocator": "rusty_alloc",
+  "end_state": "scaffold"
+}

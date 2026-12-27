@@ -1,5 +1,7 @@
 package com.agate.gamebooster.ui.screens.sidebar
 
+import com.agate.gamebooster.nativecore.RustCore
+
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -545,11 +547,29 @@ internal fun SidebarCompactToolTile(
     }
 }
 
+internal const val SATURATION_MIN = 1.0f
+internal const val SATURATION_MAX = 2.0f
+internal const val SATURATION_STEP = 0.05f
+internal val SATURATION_RANGE = SATURATION_MIN..SATURATION_MAX
+
+internal fun snapSaturationLevel(raw: Float): Float {
+    if (!raw.isFinite()) return SATURATION_MIN
+    val clamped = raw.coerceIn(SATURATION_MIN, SATURATION_MAX)
+    val steps = ((clamped - SATURATION_MIN) / SATURATION_STEP).roundToInt().coerceIn(0, 20)
+    return (SATURATION_MIN + steps * SATURATION_STEP).coerceIn(SATURATION_MIN, SATURATION_MAX)
+}
+
+internal fun formatSaturationLabel(level: Float): String =
+    String.format(Locale.US, "%.2fx", snapSaturationLevel(level))
+
 internal fun computeSliderValue(
     posX: Float,
     widthPx: Float,
     range: ClosedFloatingPointRange<Float>
 ): Float {
+    if (RustCore.isLoaded) {
+        return RustCore.nativeUiComputeSliderValue(posX, widthPx, range.start, range.endInclusive)
+    }
     val span = (range.endInclusive - range.start).coerceAtLeast(0.001f)
     if (!posX.isFinite() || !widthPx.isFinite() || widthPx <= 0f) {
         return range.start

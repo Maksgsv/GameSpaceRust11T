@@ -95,4 +95,43 @@ class GamesTabFormatTest {
         )
         assertEquals("Touch Default", formatActiveFeatureSummary(emptyLevelAllOff))
     }
+
+    @Test
+    fun formatActiveFeatureSummaryAppendsSaturationWhenBoosted() {
+        val vividGame = AppEntry(
+            packageName = "com.game.vivid",
+            appName = "Vivid Game",
+            perfLevel = "extreme",
+            isBypassEnabled = true,
+            isFpsgoDisabled = false,
+            isGyroLockEnabled = false,
+            isOverlayEnabled = true,
+            saturationBoost = 1.4f
+        )
+        assertEquals("Bypass · Sidebar · Sat 1.4x", formatActiveFeatureSummary(vividGame))
+
+        val ecoFineStep = AppEntry(
+            packageName = "com.game.ecovivid",
+            appName = "Eco Vivid",
+            perfLevel = "powersave",
+            isBypassEnabled = true,
+            isFpsgoDisabled = true,
+            isGyroLockEnabled = true,
+            isOverlayEnabled = false,
+            saturationBoost = 1.45f
+        )
+        assertEquals("Sat 1.45x", formatActiveFeatureSummary(ecoFineStep))
+
+        val stockSat = AppEntry(
+            packageName = "com.game.stock2",
+            appName = "Stock Sat",
+            perfLevel = "balanced",
+            isBypassEnabled = false,
+            isFpsgoDisabled = false,
+            isGyroLockEnabled = false,
+            isOverlayEnabled = false,
+            saturationBoost = 1.0f
+        )
+        assertEquals("Touch Default", formatActiveFeatureSummary(stockSat))
+    }
 }
