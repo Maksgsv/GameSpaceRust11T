@@ -60,8 +60,8 @@ android {
         applicationId = "com.agate.gamebooster"
         minSdk = 29
         targetSdk = 34
-        versionCode = 7
-        versionName = "2.0.2-purerust-agate"
+        versionCode = 8
+        versionName = "2.0.3-purerust-agate"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))
@@ -89,6 +89,17 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+        }
+        create("preview") {
+            initWith(getByName("release"))
+            signingConfig = null
+            applicationIdSuffix = ".test"
+            matchingFallbacks += listOf("release")
+        }
+        create("unsigned") {
+            initWith(getByName("release"))
+            signingConfig = null
+            matchingFallbacks += listOf("release")
         }
     }
 
