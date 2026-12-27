@@ -4,6 +4,47 @@ All notable changes, release artifacts, and audited engineering fixes for **Game
 
 ---
 
+## [v2.0.2](https://github.com/Maksgsv/GameSpaceRust11T/releases/tag/v2.0.2) - 2026-12-27
+
+**Version:** `2.0.2-purerust-agate` (Rust workspace 2.0.2)
+
+Game Space for Xiaomi 11T (`agate`) • Android 10+ • ARM64 • versionCode 7
+
+### Changes since 2.0.1
+
+- Dashboard counters, settings and RAM cleaner cards now observe Compose state instead of reading a one-time value during composition.
+- Internal audio capture reports a clear error if Android denies access while creating the recorder.
+- Desktop Rust tests no longer discover or write the host's live CPU frequency policies. Android keeps its device-specific CPU policy handling.
+
+### Included since the previous GitHub release (v1.2.1)
+
+- Four Rust crates now separate hardware access, application logic, CLI and JNI.
+- Fixed partial thermal rollback, skipped PPM restoration writes, uclamp recovery and watchdog startup failures.
+- Improved process detection after service restarts, recording cleanup, FPS timing and recovery of telemetry and multi-window settings.
+- Game profile writes are atomic. Mapping drafts stay with their game and profile. Macro validation and preview use the same parse.
+
+### Release verification
+
+- 129 Rust tests and 123 Android JVM tests passed, including JNI integration. Clippy passed on the host and Android ARM64.
+- The APK uses the same signing certificate as v1.2.1 and 2.0.1. Device testing covered 2.0.1 only.
+- APK SHA-256 `105c7f5d318c370b31be9ec0685451183fc36b0651c4bbb752d4598203830161`
+
+### Installation
+
+Use the signed APK below to update an existing installation with a matching signing certificate. Root is required for kernel controls. Verify the download with the accompanying SHA-256 file. The source archives are for developers.
+
+## 2.0.1 - 2026-12-27 (repository build, versionCode 6)
+
+- Kept failed profile edits available for retry and blocked launch after a failed save. Applied all game settings in a single write and reused configuration snapshots and profile builders.
+- Kept mapping drafts separate across games, rejected more than 48 nodes per profile and corrected Android 10 landscape touch dimensions.
+- Restored remaining PPM policies after individual write failures. Preserved valid stock uclamp values and rolled back partially applied thermal changes.
+- Added checks for manual launch and watchdog failures. Retried malformed process checks and resumed monitoring after empty service restarts.
+- Persisted original multi-window settings for recovery across process death. Stopped telemetry changes if backup failed.
+- Fixed start/stop races in the recorder, enforced a three-minute limit and used a monotonic clock for frame timing.
+- The APK in commit `822ccc0` was tested on a Xiaomi 11T running Android 16. The subsequent CI fixes in `e1bf44a` are included in the v2.0.2 release.
+
+---
+
 ## [v1.2.1] - 2026-12-07
 
 **Version:** `1.2.1-rust-agate` (`versionCode = 4`, Rust `gamespace_agate = 1.2.1`)  

@@ -60,8 +60,8 @@ android {
         applicationId = "com.agate.gamebooster"
         minSdk = 29
         targetSdk = 34
-        versionCode = 6
-        versionName = "2.0.1-purerust-agate"
+        versionCode = 7
+        versionName = "2.0.2-purerust-agate"
 
         ndk {
             abiFilters.addAll(listOf("arm64-v8a"))

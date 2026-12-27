@@ -1,6 +1,12 @@
 # PureRustGameSpace (Xiaomi 11T / `agate`)
 
-Rust-first Android rewrite of **Game Space (`com.agate.gamebooster`)** for rooted Xiaomi 11T (`agate`, `arm64-v8a`, Android 10–14) devices.
+Rust-first Android rewrite of **Game Space (`com.agate.gamebooster`)** for rooted Xiaomi 11T (`agate`, `arm64-v8a`, Android 10+) devices.
+
+## Release 2.0.2
+
+[Signed ARM64 APK](https://github.com/Maksgsv/GameSpaceRust11T/releases/download/v2.0.2/GameSpace-v2.0.2-arm64-v8a-release.apk) · [SHA-256](https://github.com/Maksgsv/GameSpaceRust11T/releases/download/v2.0.2/GameSpace-v2.0.2-arm64-v8a-release.apk.sha256) · [Changelog and fix catalog](CHANGELOG.md)
+
+Minimum SDK 29, target SDK 34. Kernel tuning requires root. Install over an existing version only when the package signatures match.
 
 ## Architecture
 
