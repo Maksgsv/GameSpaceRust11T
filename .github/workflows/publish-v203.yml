@@ -1,0 +1,23 @@
+name: Attach verified v2.0.3 APKs
+on:
+  push:
+    branches: [release/v2.0.3-assets]
+permissions:
+  contents: write
+jobs:
+  upload:
+    if: github.repository == 'Maksgsv/GameSpaceRust11T'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify and attach both APKs to the v2.0.3 draft
+        working-directory: dist/v2.0.3
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(gh api repos/Maksgsv/GameSpaceRust11T/releases/500138118 --jq '[.tag_name,.draft]|@tsv')" = $'v2.0.3\ttrue'
+          sha256sum -c *.sha256
+          gh release upload v2.0.3 *.apk *.sha256 --repo Maksgsv/GameSpaceRust11T
