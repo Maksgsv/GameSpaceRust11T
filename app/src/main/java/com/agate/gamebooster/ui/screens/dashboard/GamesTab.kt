@@ -54,7 +54,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -83,8 +82,6 @@ import androidx.compose.ui.unit.sp
 import com.agate.gamebooster.model.AppEntry
 import com.agate.gamebooster.ui.components.AppIconView
 import com.agate.gamebooster.ui.theme.AppIcons
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import java.util.Locale
 import kotlin.reflect.KProperty1
 
@@ -171,9 +168,7 @@ internal fun GamesTab(stateHolder: DashboardStateHolder) {
 @Composable
 private fun GameLibraryCountText(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
-    val gameCount by remember(stateHolder) {
-        stateHolder.uiState.map { it.libraryApps.size }.distinctUntilChanged()
-    }.collectAsState(initial = stateHolder.uiState.value.libraryApps.size)
+    val gameCount by stateHolder.collectSlice { it.libraryApps.size }
 
     val countLabel = remember(gameCount) {
         if (gameCount == 1) "1 game" else String.format(Locale.US, "%d games", gameCount)

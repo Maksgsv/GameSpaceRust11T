@@ -569,7 +569,11 @@ class InternalAudioPipeline private constructor(
                     }
                 }
 
-                val built = recordBuilder.build()
+                val built = try {
+                    recordBuilder.build()
+                } catch (denied: SecurityException) {
+                    throw IllegalStateException("Internal audio capture permission denied", denied)
+                }
                 if (built.state == AudioRecord.STATE_INITIALIZED) {
                     return built to "AudioRecord.Builder(addr=$mixRegistration)"
                 }

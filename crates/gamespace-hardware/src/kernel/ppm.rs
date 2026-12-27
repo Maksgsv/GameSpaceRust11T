@@ -77,6 +77,11 @@ fn live_ppm_policies() -> (Vec<i32>, Option<i32>) {
 }
 
 pub fn discover_cpufreq_policy_dirs() -> Vec<PathBuf> {
+    // Desktop hosts can expose real CPU policies. Only Android owns the
+    // device tuning path, including when the CLI is exercised from tests.
+    if !cfg!(target_os = "android") {
+        return Vec::new();
+    }
     let mut indexed: Vec<(u32, PathBuf)> = Vec::new();
     if let Ok(entries) = fs::read_dir("/sys/devices/system/cpu/cpufreq") {
         for entry in entries.flatten() {
@@ -266,6 +271,12 @@ impl PpmController {
 mod tests {
     use super::*;
     use crate::error::GameSpaceError;
+
+    #[test]
+    #[cfg(not(target_os = "android"))]
+    fn host_does_not_discover_live_cpu_policies() {
+        assert!(super::discover_cpufreq_policy_dirs().is_empty());
+    }
 
     #[test]
     fn restore_attempts_all_clusters_and_policies_after_errors() {

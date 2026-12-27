@@ -59,8 +59,6 @@ import com.agate.gamebooster.ui.theme.ColorPaletteMode
 import com.agate.gamebooster.ui.theme.M3StatusAmber
 import com.agate.gamebooster.ui.theme.ThemeManager
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -508,15 +506,9 @@ private fun SettingDivider(color: Color) {
 @Composable
 private fun RamCleanerCard(stateHolder: DashboardStateHolder) {
     val colorScheme = MaterialTheme.colorScheme
-    val slice by remember(stateHolder) {
-        stateHolder.uiState.map {
-            RamCleanerSlice(it.availableRamMb, it.lastReclaimedMb, it.hasCleanedRam, it.isCleaning, it.isRootGranted)
-        }.distinctUntilChanged()
-    }.collectAsState(
-        initial = with(stateHolder.uiState.value) {
-            RamCleanerSlice(availableRamMb, lastReclaimedMb, hasCleanedRam, isCleaning, isRootGranted)
-        }
-    )
+    val slice by stateHolder.collectSlice {
+        RamCleanerSlice(it.availableRamMb, it.lastReclaimedMb, it.hasCleanedRam, it.isCleaning, it.isRootGranted)
+    }
 
     val ramStatus = remember(slice.availableRamMb, slice.lastReclaimedMb, slice.hasCleanedRam) {
         val ramLabel = if (slice.availableRamMb > 0L) "${slice.availableRamMb}MB" else "--"

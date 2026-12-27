@@ -65,6 +65,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -122,22 +124,21 @@ import com.agate.gamebooster.ui.theme.M3StatusError
 import com.agate.gamebooster.ui.theme.M3StatusGreen
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.reflect.KProperty1
 
 private const val DIALOG_TAG = "DashboardDialogs"
 
 @Composable
 internal fun <T> DashboardStateHolder.collectSlice(
-    prop: KProperty1<DashboardUiState, T>
+    prop: (DashboardUiState) -> T
 ): State<T> {
-    val flow = remember(this, prop) { uiState.map { prop.get(it) }.distinctUntilChanged() }
-    return flow.collectAsState(initial = prop.get(uiState.value))
+    val state = uiState.collectAsState()
+    return remember(state, prop) {
+        derivedStateOf(structuralEqualityPolicy()) { prop(state.value) }
+    }
 }
 
 @Composable
