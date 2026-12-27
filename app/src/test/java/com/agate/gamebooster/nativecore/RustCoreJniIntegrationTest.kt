@@ -1,5 +1,6 @@
 package com.agate.gamebooster.nativecore
 
+import android.content.ContextWrapper
 import com.agate.gamebooster.crosshair.CrosshairConfig
 import com.agate.gamebooster.crosshair.CrosshairStyle
 import com.agate.gamebooster.kernel.KernelTuner
@@ -21,6 +22,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -35,6 +37,62 @@ class RustCoreJniIntegrationTest {
 
     @get:Rule
     val tempFolder = TemporaryFolder()
+
+    @Test
+    fun batchReadsPreserveOverridesAndPruningKeepsNewGamesAcrossRestart() {
+        val files = tempFolder.newFolder("batch")
+        val context = ContextWrapper(null)
+        assertTrue(RustCore.bootstrapForTest("", files.absolutePath, "", false))
+        val global = TouchProfile(isCustom = true, tapSensitivity = 2)
+        val custom = TouchProfile(isCustom = true, tapSensitivity = 5)
+        val locked = TouchProfile.defaultProfile()
+        with(GameConfigManager) {
+            assertFalse(hasAutoTargets(context))
+            setEnabledPackages(context, setOf("org.first", "org.second"))
+            saveGlobalTouchProfile(context, global)
+            saveCustomTouchProfile(context, "org.first", custom)
+            saveCustomTouchProfile(context, "org.second", locked)
+            val packages = listOf("org.second", "org.unknown", "org.first", "org.first")
+            assertEquals(
+                mapOf("org.second" to locked, "org.unknown" to global, "org.first" to custom),
+                getTouchProfiles(context, packages)
+            )
+            assertTrue(getTouchProfiles(context, emptyList()).isEmpty())
+            assertTrue(hasAutoTargets(context))
+            assertTrue(shouldAutoActivate(context, " org.first "))
+            assertFalse(shouldAutoActivate(context, "org.unknown"))
+            setAutoDetectEnabled(context, false)
+            assertFalse(hasAutoTargets(context))
+            assertFalse(shouldAutoActivate(context, "org.first"))
+
+            val missing = JSONArray(getEnabledPackages(context)).toString()
+            setGameEnabled(context, "org.new", true)
+            assertTrue(RustCore.nativeConfigRemoveGamesJson(missing))
+            assertTrue(RustCore.bootstrapForTest("", files.absolutePath, "", false))
+            assertEquals(setOf("org.new"), getEnabledPackages(context))
+            assertEquals(custom, getCustomTouchProfile(context, "org.first"))
+        }
+    }
+
+    @Test
+    fun rejectedWritesReportFailureAndLeaveTheInMemoryConfigurationIntact() {
+        val files = tempFolder.newFolder("blocked")
+        val context = ContextWrapper(null)
+        assertTrue(RustCore.bootstrapForTest("", files.absolutePath, "", false))
+        GameConfigManager.setGameEnabled(context, "org.first", true)
+        val logging = RustCore.nativeLoggerIsEnabled()
+        val config = File(files, "agate_config.json")
+        assertTrue(config.delete())
+        assertTrue(config.mkdir()) // The atomic rename cannot replace a directory.
+        assertThrows(IllegalStateException::class.java) { GameConfigManager.setAutoDetectEnabled(context, false) }
+        assertThrows(IllegalStateException::class.java) { GameConfigManager.setGameEnabled(context, "org.first", false) }
+        assertThrows(IllegalStateException::class.java) { GameConfigManager.resetRightPanelTools(context) }
+        assertFalse(RustCore.nativeConfigRemoveGamesJson("""["org.first"]"""))
+        assertFalse(RustCore.nativeLoggerSetEnabled(!logging))
+        assertEquals(logging, RustCore.nativeLoggerIsEnabled())
+        assertTrue(GameConfigManager.isAutoDetectEnabled(context))
+        assertEquals(setOf("org.first"), GameConfigManager.getEnabledPackages(context))
+    }
 
     @Test
     fun rustCoreLibraryLoadsAndRoundTripsAllCoreSubsystemsOverRealJni() {

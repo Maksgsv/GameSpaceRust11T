@@ -125,7 +125,7 @@ interface DashboardDataSource {
     suspend fun clearBackgroundProcesses(): TelemetryAndBackgroundController.CleanResult
     suspend fun runTelemetryVerification(): TelemetryAndBackgroundController.TelemetryVerificationReport
     suspend fun setManualGyroLock(enabled: Boolean)
-    fun getCustomTouchProfile(packageName: String): TouchProfile
+    fun getTouchProfiles(packages: List<String>): Map<String, TouchProfile>
     suspend fun saveAndApplyGlobalTouchProfile(profile: TouchProfile, orientation: Int) {}
     fun setBatteryProtectionFloor(floorPct: Int) {}
     fun setThermalThresholdBattery(deciC: Int) {}
@@ -212,7 +212,11 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
     override suspend fun inspectGyroHardware() {
         GyroBoostController.inspectHardware(appContext)
     }
-    override suspend fun loadLibraryApps(): List<AppEntry> = GameConfigManager.loadLibraryApps(appContext)
+    override suspend fun loadLibraryApps(): List<AppEntry> {
+        val apps = GameConfigManager.loadLibraryApps(appContext)
+        if (apps.isEmpty()) GameDetectorService.onLibraryPruned()
+        return apps
+    }
     override suspend fun getAvailableRamMb(): Long = telemetryController.getAvailableRamMb()
     override suspend fun getSidebarShortcutCount(): Int =
         GameConfigManager.getSidebarShortcutPackages(appContext).size
@@ -354,8 +358,8 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
         GyroBoostController.setManualLock(appContext, enabled)
     }
 
-    override fun getCustomTouchProfile(packageName: String): TouchProfile =
-        GameConfigManager.getCustomTouchProfile(appContext, packageName)
+    override fun getTouchProfiles(packages: List<String>): Map<String, TouchProfile> =
+        GameConfigManager.getTouchProfiles(appContext, packages)
 
     override suspend fun saveAndApplyGlobalTouchProfile(profile: TouchProfile, orientation: Int) {
         GameConfigManager.saveGlobalTouchProfile(appContext, profile)
@@ -381,9 +385,8 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
 
     override fun setGameEnabled(packageName: String, enabled: Boolean) {
         GameConfigManager.setGameEnabled(appContext, packageName, enabled)
-        if (enabled && GameConfigManager.isAutoDetectEnabled(appContext)) {
-            GameDetectorService.startMonitoring(appContext)
-        }
+        if (enabled) GameDetectorService.startMonitoring(appContext)
+        else GameDetectorService.onLibraryPruned()
     }
 
     override fun setSidebarShortcutPackages(packages: List<String>) =
@@ -392,8 +395,7 @@ class AndroidDashboardDataSource(context: Context) : DashboardDataSource {
     override fun saveGameProfile(packageName: String, update: DashboardGameProfileUpdate) =
         GameConfigManager.saveGameProfile(appContext, packageName, update)
 
-    override fun removeGameFromLibrary(packageName: String) =
-        GameConfigManager.setGameEnabled(appContext, packageName, false)
+    override fun removeGameFromLibrary(packageName: String) = setGameEnabled(packageName, false)
 
     override fun refreshSidebarShortcuts() = FloatingOverlayService.refreshShortcuts()
 
@@ -531,7 +533,8 @@ class DashboardStateHolder(
 
     private val shortcutsQueue = CoalescingQueue<List<String>> { _, next -> next }
     private val crosshairQueue = CoalescingQueue<CrosshairConfig> { _, next -> next }
-    private val quickToolsQueue = CoalescingQueue<List<QuickToolSlot>> { _, next -> next }
+    private data class QuickToolsWrite(val tools: List<QuickToolSlot>, val reset: Boolean)
+    private val quickToolsQueue = CoalescingQueue<QuickToolsWrite> { _, next -> next }
 
     private val thresholdPersistMutex = Mutex()
     private val thresholdQueue = CoalescingQueue<Int> { prev, flag -> (prev ?: 0) or flag }
@@ -591,6 +594,34 @@ class DashboardStateHolder(
 
     private fun emitStatus(message: String) {
         _statusMessages.tryEmit(message)
+    }
+
+    // Handle failure inside a queue iteration so newer writes still run. Reload
+    // only the failed field, preserving edits made while storage was busy.
+    private inline fun persistSetting(
+        message: String,
+        noinline restore: ((DashboardUiState, DashboardInitialPrefs) -> DashboardUiState)? = null,
+        write: () -> Unit
+    ): Boolean {
+        try {
+            write()
+            return true
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, message, e)
+            if (restore != null) {
+                val saved = try {
+                    dataSource.readInitialPrefs()
+                } catch (readError: Exception) {
+                    Log.w(TAG, "Could not reload preferences", readError)
+                    null
+                }
+                if (saved != null) _uiState.update { restore(it, saved) }
+            }
+            emitStatus(message)
+            return false
+        }
     }
 
     private fun launchGuarded(
@@ -772,15 +803,19 @@ class DashboardStateHolder(
         if (token < 0L) return
         crosshairQueue.job = launchGuarded(
             dispatcher = ioDispatcher,
-            errorTag = "updateCrosshairConfig",
-            errorMessage = "Failed to save crosshair settings"
+            errorTag = "updateCrosshairConfig"
         ) {
             try {
                 while (true) {
                     val snapshot = crosshairQueue.pollOrFinish(token) ?: return@launchGuarded
                     withContext(NonCancellable) {
-                        dataSource.saveCrosshairConfig(snapshot)
-                        dataSource.refreshOverlayCrosshair()
+                        persistSetting("Failed to save crosshair settings", { state, saved ->
+                            if (state.crosshairConfig != snapshot) state
+                            else state.copy(crosshairConfig = saved.crosshairConfig.normalized())
+                        }) {
+                            dataSource.saveCrosshairConfig(snapshot)
+                            dataSource.refreshOverlayCrosshair()
+                        }
                     }
                 }
             } finally {
@@ -796,20 +831,37 @@ class DashboardStateHolder(
         } else {
             normalized
         }
-        _uiState.update { it.copy(rightPanelTools = safe) }
-        val token = quickToolsQueue.enqueue(safe)
+        queueQuickTools(safe, reset = false)
+    }
+
+    fun resetRightPanelTools() = queueQuickTools(QuickToolSlot.defaultSlots(), reset = true)
+
+    private fun queueQuickTools(tools: List<QuickToolSlot>, reset: Boolean) {
+        _uiState.update { it.copy(rightPanelTools = tools) }
+        val token = quickToolsQueue.enqueue(QuickToolsWrite(tools, reset))
         if (token < 0L) return
         quickToolsQueue.job = launchGuarded(
             dispatcher = ioDispatcher,
-            errorTag = "updateRightPanelTools",
-            errorMessage = "Failed to save Quick Tools layout"
+            errorTag = "updateRightPanelTools"
         ) {
             try {
                 while (true) {
                     val snapshot = quickToolsQueue.pollOrFinish(token) ?: return@launchGuarded
                     withContext(NonCancellable) {
-                        dataSource.saveRightPanelTools(snapshot)
-                        dataSource.refreshOverlayQuickTools()
+                        persistSetting("Failed to save Quick Tools layout", { state, saved ->
+                            if (state.rightPanelTools != snapshot.tools) state
+                            else state.copy(rightPanelTools = QuickToolSlot.normalize(saved.rightPanelTools))
+                        }) {
+                            if (snapshot.reset) {
+                                val persisted = QuickToolSlot.normalize(dataSource.resetRightPanelTools())
+                                _uiState.update {
+                                    if (it.rightPanelTools == snapshot.tools) it.copy(rightPanelTools = persisted) else it
+                                }
+                            } else {
+                                dataSource.saveRightPanelTools(snapshot.tools)
+                            }
+                            dataSource.refreshOverlayQuickTools()
+                        }
                     }
                 }
             } finally {
@@ -818,38 +870,19 @@ class DashboardStateHolder(
         }
     }
 
-    fun resetRightPanelTools() {
-        val defaults = QuickToolSlot.defaultSlots()
-        _uiState.update { it.copy(rightPanelTools = defaults) }
-        quickToolsQueue.clearPending()
-        val prev = quickToolsQueue.job
-        quickToolsQueue.job = launchGuarded(
-            dispatcher = ioDispatcher,
-            errorTag = "resetRightPanelTools",
-            errorMessage = "Failed to reset Quick Tools layout"
-        ) {
-            prev?.join()
-            val persisted = withContext(NonCancellable) {
-                val res = QuickToolSlot.normalize(dataSource.resetRightPanelTools())
-                dataSource.refreshOverlayQuickTools()
-                res
-            }
-            _uiState.update { it.copy(rightPanelTools = persisted) }
-        }
-    }
-
     fun saveSidebarShortcuts(packages: List<String>) {
         val token = shortcutsQueue.enqueue(packages.toList())
         if (token < 0L) return
         shortcutsQueue.job = launchGuarded(
             dispatcher = ioDispatcher,
-            errorTag = "saveSidebarShortcuts",
-            errorMessage = "Failed to save sidebar shortcuts"
+            errorTag = "saveSidebarShortcuts"
         ) {
             try {
                 while (true) {
                     val snapshot = shortcutsQueue.pollOrFinish(token) ?: return@launchGuarded
-                    withContext(NonCancellable) { dataSource.setSidebarShortcutPackages(snapshot) }
+                    withContext(NonCancellable) {
+                        persistSetting("Failed to save sidebar shortcuts") { dataSource.setSidebarShortcutPackages(snapshot) }
+                    }
                 }
             } finally {
                 shortcutsQueue.finish(token)
@@ -975,20 +1008,20 @@ class DashboardStateHolder(
         errorTag: String,
         errorMessage: String,
         optimistic: (DashboardUiState) -> DashboardUiState,
-        revert: (DashboardUiState) -> DashboardUiState,
+        revert: (DashboardUiState, DashboardInitialPrefs) -> DashboardUiState,
         refreshGames: Boolean = false,
         persist: () -> Unit
     ) {
         _uiState.update(optimistic)
         val previous = lastPrefWrite
-        lastPrefWrite = launchGuarded(
-            errorTag = errorTag,
-            errorMessage = errorMessage,
-            onError = { _uiState.update(revert) }
-        ) {
+        lastPrefWrite = launchGuarded(errorTag = errorTag) {
             previous?.join()
-            withContext(ioDispatcher + NonCancellable) { persist() }
-            if (refreshGames) refreshLibrary()
+            val saved = withContext(ioDispatcher + NonCancellable) {
+                persistSetting(errorMessage, { state, prefs ->
+                    if (optimistic(state) == state) revert(state, prefs) else state
+                }, persist)
+            }
+            if (saved && refreshGames) refreshLibrary()
         }
     }
 
@@ -996,7 +1029,7 @@ class DashboardStateHolder(
         errorTag = "toggleAutoDetection",
         errorMessage = "Failed to update auto-boost setting",
         optimistic = { it.copy(autoGameDetection = enabled) },
-        revert = { it.copy(autoGameDetection = !enabled) },
+        revert = { state, saved -> state.copy(autoGameDetection = saved.autoGameDetection) },
         persist = { dataSource.setAutoDetectEnabled(enabled) }
     )
 
@@ -1004,7 +1037,7 @@ class DashboardStateHolder(
         errorTag = "toggleGlobalCpuLock",
         errorMessage = "Failed to update default CPU lock",
         optimistic = { it.copy(isGlobalCpuLockEnabled = enabled) },
-        revert = { it.copy(isGlobalCpuLockEnabled = !enabled) },
+        revert = { state, saved -> state.copy(isGlobalCpuLockEnabled = saved.isGlobalCpuLockEnabled) },
         refreshGames = true,
         persist = { dataSource.setGlobalCpuLockDefault(enabled) }
     )
@@ -1013,7 +1046,7 @@ class DashboardStateHolder(
         errorTag = "toggleGlobalBypass",
         errorMessage = "Failed to update default charge-stop",
         optimistic = { it.copy(isGlobalBypassEnabled = enabled) },
-        revert = { it.copy(isGlobalBypassEnabled = !enabled) },
+        revert = { state, saved -> state.copy(isGlobalBypassEnabled = saved.isGlobalBypassEnabled) },
         refreshGames = true,
         persist = { dataSource.setGlobalBypassDefault(enabled) }
     )
@@ -1032,7 +1065,7 @@ class DashboardStateHolder(
         errorTag = "selectSidebarEdge",
         errorMessage = "Failed to update sidebar edge",
         optimistic = { it.copy(sidebarEdgeSide = edge) },
-        revert = { it },
+        revert = { state, saved -> state.copy(sidebarEdgeSide = saved.sidebarEdgeSide) },
         persist = { dataSource.setSidebarEdge(edge) }
     )
 
@@ -1045,19 +1078,21 @@ class DashboardStateHolder(
                 telemetryShieldMutex.withLock {
                     while (true) {
                         val target = telemetryShieldQueue.pollOrFinish(token) ?: return@withLock
+                        var failure = "Root permission required to update diagnostic settings"
                         val succeeded = try {
                             withContext(ioDispatcher + NonCancellable) { dataSource.setTelemetryShield(target) }
                         } catch (ce: CancellationException) {
                             throw ce
                         } catch (e: Exception) {
                             Log.w(TAG, "toggleTelemetryShield($target) failed: ${e.message}")
+                            failure = "Failed to save diagnostic settings"
                             false
                         }
                         if (succeeded) {
                             confirmedTelemetryShield = target
                         } else if (!telemetryShieldQueue.hasPending()) {
                             _uiState.update { it.copy(isTelemetryShieldEnabled = confirmedTelemetryShield) }
-                            emitStatus("Root permission required to update diagnostic settings")
+                            emitStatus(failure)
                         }
                     }
                 }
@@ -1071,7 +1106,7 @@ class DashboardStateHolder(
         errorTag = "toggleThermalBypass",
         errorMessage = "Failed to update thermal bypass setting",
         optimistic = { it.copy(isThermalBypassEnabled = enabled) },
-        revert = { it.copy(isThermalBypassEnabled = !enabled) },
+        revert = { state, saved -> state.copy(isThermalBypassEnabled = saved.isThermalBypassEnabled) },
         persist = { dataSource.setThermalBypassEnabled(enabled) }
     )
 
@@ -1100,16 +1135,18 @@ class DashboardStateHolder(
 
     fun commitGlobalTouchProfile(profile: TouchProfile, orientation: Int) {
         _uiState.update { it.copy(globalTouchProfile = profile) }
-        launchGuarded(
-            errorTag = "commitGlobalTouchProfile",
-            errorMessage = "Failed to save touch profile"
-        ) {
-            globalTouchMutex.withLock {
+        launchGuarded(errorTag = "commitGlobalTouchProfile") {
+            val saved = globalTouchMutex.withLock {
                 withContext(ioDispatcher + NonCancellable) {
-                    dataSource.saveAndApplyGlobalTouchProfile(profile, orientation)
+                    persistSetting("Failed to save touch profile", { state, prefs ->
+                        if (state.globalTouchProfile != profile) state
+                        else state.copy(globalTouchProfile = prefs.globalTouchProfile)
+                    }) {
+                        dataSource.saveAndApplyGlobalTouchProfile(profile, orientation)
+                    }
                 }
             }
-            refreshTouchProfiles()
+            if (saved) refreshTouchProfiles()
         }
     }
 
@@ -1118,8 +1155,7 @@ class DashboardStateHolder(
         if (token < 0L) return
         launchGuarded(
             dispatcher = ioDispatcher,
-            errorTag = "persistSafetyThresholds",
-            errorMessage = "Failed to save safety guard limit"
+            errorTag = "persistSafetyThresholds"
         ) {
             try {
                 thresholdPersistMutex.withLock {
@@ -1127,9 +1163,24 @@ class DashboardStateHolder(
                         val flags = thresholdQueue.pollOrFinish(token) ?: return@withLock
                         val snap = _uiState.value
                         withContext(NonCancellable) {
-                            if ((flags and FLAG_FLOOR) != 0) dataSource.setBatteryProtectionFloor(snap.batteryFloorPct)
-                            if ((flags and FLAG_BAT) != 0) dataSource.setThermalThresholdBattery(snap.batteryCutoffDeciC)
-                            if ((flags and FLAG_SOC) != 0) dataSource.setThermalThresholdSoc(snap.socCutoffMilliC)
+                            if ((flags and FLAG_FLOOR) != 0) {
+                                persistSetting("Failed to save battery floor", { state, prefs ->
+                                    if (state.batteryFloorPct != snap.batteryFloorPct) state
+                                    else state.copy(batteryFloorPct = prefs.batteryFloorPct)
+                                }) { dataSource.setBatteryProtectionFloor(snap.batteryFloorPct) }
+                            }
+                            if ((flags and FLAG_BAT) != 0) {
+                                persistSetting("Failed to save battery temperature limit", { state, prefs ->
+                                    if (state.batteryCutoffDeciC != snap.batteryCutoffDeciC) state
+                                    else state.copy(batteryCutoffDeciC = prefs.batteryCutoffDeciC)
+                                }) { dataSource.setThermalThresholdBattery(snap.batteryCutoffDeciC) }
+                            }
+                            if ((flags and FLAG_SOC) != 0) {
+                                persistSetting("Failed to save SoC temperature limit", { state, prefs ->
+                                    if (state.socCutoffMilliC != snap.socCutoffMilliC) state
+                                    else state.copy(socCutoffMilliC = prefs.socCutoffMilliC)
+                                }) { dataSource.setThermalThresholdSoc(snap.socCutoffMilliC) }
+                            }
                         }
                     }
                 }
@@ -1227,7 +1278,7 @@ class DashboardStateHolder(
             val packages = _uiState.value.libraryApps.map { it.packageName }
             if (packages.isEmpty()) return@launchGuarded
             val updatedByPackage = withContext(ioDispatcher) {
-                packages.associateWith { dataSource.getCustomTouchProfile(it) }
+                dataSource.getTouchProfiles(packages)
             }
             _uiState.update { current ->
                 current.copy(

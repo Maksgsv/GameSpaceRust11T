@@ -49,7 +49,7 @@ class GameBoosterApp : Application() {
                     }
                 }
             }
-            if (GameConfigManager.isAutoDetectEnabled(this) && !GameDetectorService.isRunning) {
+            if (!GameDetectorService.isRunning) {
                 GameDetectorService.startMonitoring(this)
             }
         }

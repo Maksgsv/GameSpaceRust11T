@@ -441,6 +441,68 @@ pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConf
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConfigEnabledGamesJson(
+    env: JNIEnv,
+    _class: JClass,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(store) = runtime().config_store() else {
+            return to_jstring(&env, "[]");
+        };
+        let packages = store.read(|cfg| cfg.enabled_games.clone());
+        to_jstring(&env, &serde_json::to_string(&packages).unwrap_or_default())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConfigHasAutoTarget(
+    mut env: JNIEnv,
+    _class: JClass,
+    pkg: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let target = (!pkg.is_null()).then(|| read_jstring(&mut env, &pkg));
+        let Some(store) = runtime().config_store() else {
+            return JNI_FALSE;
+        };
+        jbool(store.read(|cfg| {
+            cfg.auto_game_detection
+                && match target {
+                    Some(name) => cfg.enabled_games.contains(name.trim()),
+                    None => !cfg.enabled_games.is_empty(),
+                }
+        }))
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConfigTouchProfilesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    pkgs_json: JString,
+) -> jstring {
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = read_jstring(&mut env, &pkgs_json);
+        let Ok(packages) = serde_json::from_str::<Vec<String>>(&raw) else {
+            return to_jstring(&env, "[]");
+        };
+        let Some(store) = runtime().config_store() else {
+            return to_jstring(&env, "[]");
+        };
+        let profiles = store.read(|cfg| {
+            packages
+                .iter()
+                .map(|pkg| cfg.resolve_custom_touch_profile(pkg))
+                .collect::<Vec<_>>()
+        });
+        to_jstring(&env, &serde_json::to_string(&profiles).unwrap_or_default())
+    }))
+    .unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConfigSetGameEnabled(
     mut env: JNIEnv,
     _class: JClass,
@@ -459,6 +521,30 @@ pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConf
                         cfg.enabled_games.insert(p);
                     } else {
                         cfg.enabled_games.remove(&p);
+                    }
+                })
+                .is_ok(),
+        )
+    }))
+    .unwrap_or(JNI_FALSE)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConfigRemoveGamesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    pkgs_json: JString,
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
+        let raw = read_jstring(&mut env, &pkgs_json);
+        let Ok(packages) = serde_json::from_str::<Vec<String>>(&raw) else {
+            return JNI_FALSE;
+        };
+        jbool(
+            runtime()
+                .update_config(|cfg| {
+                    for package in packages {
+                        cfg.enabled_games.remove(package.trim());
                     }
                 })
                 .is_ok(),
@@ -784,9 +870,12 @@ pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeConf
 ) -> jstring {
     catch_unwind(AssertUnwindSafe(|| {
         let defaults = default_right_panel_tools();
-        let _ = runtime().update_config(|cfg| {
-            cfg.right_panel_tools = defaults.clone();
-        });
+        if runtime()
+            .update_config(|cfg| cfg.right_panel_tools = defaults.clone())
+            .is_err()
+        {
+            return to_jstring(&env, "");
+        }
         let raw = serde_json::to_string(&defaults).unwrap_or_else(|_| "[]".to_string());
         to_jstring(&env, &raw)
     }))
@@ -2302,12 +2391,19 @@ pub extern "system" fn Java_com_agate_gamebooster_nativecore_RustCore_nativeLogg
     _env: JNIEnv,
     _class: JClass,
     enabled: jboolean,
-) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
+) -> jboolean {
+    catch_unwind(AssertUnwindSafe(|| {
         let on = enabled != JNI_FALSE;
+        if runtime()
+            .update_config(|c| c.live_log_enabled = on)
+            .is_err()
+        {
+            return JNI_FALSE;
+        }
         runtime().live_logger.set_enabled(on);
-        let _ = runtime().update_config(|c| c.live_log_enabled = on);
-    }));
+        JNI_TRUE
+    }))
+    .unwrap_or(JNI_FALSE)
 }
 
 #[no_mangle]

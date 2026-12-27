@@ -12,6 +12,7 @@ import android.provider.*
 import android.util.Log
 import android.view.*
 import android.widget.FrameLayout
+import android.widget.Toast
 import android.window.*
 import androidx.annotation.RequiresApi
 import androidx.compose.runtime.*
@@ -48,7 +49,7 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         @Volatile var hasStandaloneTuningActive: Boolean = false; internal set
         private val mappingOpMutex = Mutex()
         private val drafts = MappingDrafts()
-        private val recorder = RecordingCoordinator()
+        private val recorder = RecordingCoordinator(SidebarToolsController.isRecording)
         private var activeRef: WeakReference<FloatingOverlayService>? = null
         fun clearStandaloneTuningFlag() { hasStandaloneTuningActive = false }
         fun refreshEdgePosition() { activeRef?.get()?.applyEdgeSide() }
@@ -97,7 +98,18 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
         isInit = true; loadInitialMappingAsync(); refreshLiveStateAsync()
         touchEngine.getInjectorErrorFlow()?.let { f -> serviceScope.launch { f.collect { if (isInit && ::touchOverlayManager.isInitialized) touchOverlayManager.onInjectorErrorChanged(it) } } }
         serviceScope.launch { GameDetectorService.activeGamePackageFlow.drop(1).collect { pkg -> boundGamePkg = pkg?.trim()?.takeIf { it.isNotEmpty() }; refreshLiveStateAsync(); if (::touchOverlayManager.isInitialized && curMapPkg() != loadedMapPkg) loadInitialMappingAsync() } }
-        serviceScope.launch { SidebarToolsController.isRecording.collect { rec -> if (isInit) applyEdgeHandleRecordingAlpha(rec) } }
+        serviceScope.launch { SidebarToolsController.isRecording.collect { rec -> if (isInit) applyEdgeHandleRecordingAlpha(rec || recordingWanted) } }
+        serviceScope.launch(Dispatchers.IO) {
+            recorder.monitorStatus {
+                try {
+                    SidebarToolsController.checkRecordingStatus(applicationContext)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "Recording status check failed", e)
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -131,8 +143,13 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
                     if (!opened && (drag || abs(dy) > 6f * d)) { drag = true; val h = resources.displayMetrics.heightPixels.coerceAtLeast(480); p.y = (initY + dy.toInt()).coerceIn((h * 0.02f).toInt(), (h * 0.82f).toInt()); runCatching { windowManager.updateViewLayout(edgeHandleView, p) } }; true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (drag) GameConfigManager.setSidebarHandleYFraction(this, (p.y.toFloat() / resources.displayMetrics.heightPixels.coerceAtLeast(480)).coerceIn(0.02f, 0.85f))
-                    else if (!opened && ev.actionMasked == MotionEvent.ACTION_UP && abs(ev.rawX - downX) < 9f * d && abs(ev.rawY - downY) < 9f * d) expandSidebar(); true
+                    if (drag) {
+                        val fraction = (p.y.toFloat() / resources.displayMetrics.heightPixels.coerceAtLeast(480)).coerceIn(0.02f, 0.85f)
+                        enqueue("handle") { ctx -> GameConfigManager.setSidebarHandleYFraction(ctx, fraction) }
+                    } else if (!opened && ev.actionMasked == MotionEvent.ACTION_UP && abs(ev.rawX - downX) < 9f * d && abs(ev.rawY - downY) < 9f * d) {
+                        expandSidebar()
+                    }
+                    true
                 }
                 else -> false
             }
@@ -141,7 +158,13 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     }
 
     private fun expandSidebar() {
-        if (!isInit) return; collapseJob?.cancel(); collapseJob = null; pendingCollapseCbs.clear()
+        if (!isInit) return
+        if (recordingWanted && recordJob?.isActive != true) {
+            // Reopening cancels a pending start queued in the collapse callback.
+            recordingWanted = false
+            applyEdgeHandleRecordingAlpha(SidebarToolsController.isRecording.value)
+        }
+        collapseJob?.cancel(); collapseJob = null; pendingCollapseCbs.clear()
         if (dualPanelContainer == null && !attachDualPanelWindow()) { edgeHandleView?.visibility = View.VISIBLE; telemetryCollector.stop(); if (::touchOverlayManager.isInitialized) touchOverlayManager.setSidebarExpanded(false); isExpanded.value = false; return }
         if (::touchOverlayManager.isInitialized) touchOverlayManager.setSidebarExpanded(true); edgeHandleView?.visibility = View.GONE; telemetryCollector.start(1000L); refreshLiveStateAsync(); isExpanded.value = true; LiveLogger.i(TAG, "sidebar expanded pkg=$boundGamePkg")
     }
@@ -232,8 +255,40 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun applyMapStore(s: GameMappingStore) { val a = s.activeProfile(); controlState.value = controlState.value.copy(mappingProfiles = s.profiles, activeMappingProfileId = a.id, activeMappingProfileName = a.name) }
     private fun guardPerf(ptb: Boolean, perf: String) = if (ptb && perf != "powersave") perf else if (ptb) "balanced" else "powersave"
     private fun enqueue(lane: String, mutex: Mutex? = null, debounceMs: Long = 0L, block: suspend (Context) -> Unit) {
-        val appCtx = applicationContext; val (gen, prev) = synchronized(lanes) { val n = (lanes[lane]?.first ?: 0L) + 1L; val old = lanes[lane]?.second; lanes[lane] = n to old; n to old }
-        val job = serviceScope.launch(Dispatchers.IO) { try { if (debounceMs > 0L) delay(debounceMs); if (synchronized(lanes) { lanes[lane]?.first != gen }) return@launch; prev?.join(); if (synchronized(lanes) { lanes[lane]?.first != gen }) return@launch; if (mutex != null) mutex.withLock { block(appCtx) } else block(appCtx) } catch (ce: CancellationException) { throw ce } catch (e: Exception) { Log.w(TAG, "$lane: ${e.message}") } }
+        val appCtx = applicationContext
+        val (gen, prev) = synchronized(lanes) {
+            val previous = lanes[lane]
+            val next = ((previous?.first ?: 0L) + 1L) to previous?.second
+            lanes[lane] = next
+            next
+        }
+        fun isLatest() = synchronized(lanes) { lanes[lane]?.first == gen }
+        val job = serviceScope.launch(Dispatchers.IO) {
+            try {
+                if (debounceMs > 0L) delay(debounceMs)
+                prev?.join()
+                if (!isLatest()) return@launch
+                if (mutex == null) block(appCtx)
+                else mutex.withLock { if (isLatest()) block(appCtx) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w(TAG, "Sidebar setting failed: $lane", e)
+                withContext(Dispatchers.Main) {
+                    if (!isInit || !isLatest()) return@withContext
+                    Toast.makeText(appCtx, "Could not save sidebar setting", Toast.LENGTH_SHORT).show()
+                    when (lane) {
+                        "handle" -> repositionEdgeHandle()
+                        "crosshair" -> reloadCrosshairAsync()
+                        // Thermal changes are applied to the kernel before saving the preference.
+                        "thermal" -> controlState.value = controlState.value.copy(
+                            isThermalDisabled = GameDetectorService.sessionThermalBypassApplied
+                        )
+                        else -> refreshLiveStateAsync()
+                    }
+                }
+            }
+        }
         synchronized(lanes) { if (lanes[lane]?.first == gen) lanes[lane] = gen to job }
     }
     private fun syncStandaloneGuard(appCtx: Context, activePkg: String?, perf: String, bypass: Boolean, tb: Boolean): Boolean {
@@ -338,10 +393,19 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
     private fun handleThermalToggle(disable: Boolean) {
         val perfSnap = controlState.value.perfLevel; controlState.value = controlState.value.copy(isThermalDisabled = disable)
         enqueue("thermal", tuningMutex) { ctx ->
-            val ok = kernelTuner.setThermalDisabled(disable, ctx); val pkg = resolveActivePkg(ctx, true)
-            if (ok) { GameConfigManager.setThermalBypassEnabled(ctx, disable); GameDetectorService.sessionThermalBypassApplied = disable; LiveLogger.i(TAG, "thermal disabled=$disable pkg=$pkg") }
-            if (disable && ok && pkg == null && GameDetectorService.activeGamePackage == null) { if (syncStandaloneGuard(ctx, null, guardPerf(true, perfSnap), kernelTuner.power.isBypassActive(), true)) return@enqueue }
-            if (!ok) withContext(Dispatchers.Main) { if (isInit) controlState.value = controlState.value.copy(isThermalDisabled = !disable) }
+            val pkg = resolveActivePkg(ctx, true)
+            if (!kernelTuner.setThermalDisabled(disable, ctx)) {
+                withContext(Dispatchers.Main) {
+                    if (isInit) controlState.value = controlState.value.copy(isThermalDisabled = !disable)
+                }
+                return@enqueue
+            }
+            GameDetectorService.sessionThermalBypassApplied = disable
+            if (disable && pkg == null && GameDetectorService.activeGamePackage == null) {
+                if (syncStandaloneGuard(ctx, null, guardPerf(true, perfSnap), kernelTuner.power.isBypassActive(), true)) return@enqueue
+            }
+            GameConfigManager.setThermalBypassEnabled(ctx, disable)
+            LiveLogger.i(TAG, "thermal disabled=$disable pkg=$pkg")
         }
     }
     private fun handleCleanRam() { if (controlState.value.isCleaningRam) return; controlState.value = controlState.value.copy(isCleaningRam = true); serviceScope.launch(Dispatchers.IO) { runCatching { val r = telemetryBg.clearBackgroundProcesses(); withContext(Dispatchers.Main) { if (isInit) controlState.value = controlState.value.copy(isCleaningRam = false, lastReclaimedMb = r.freedMemMb, availableRamMb = r.availableRamMb) } }.onFailure { if (it is CancellationException) throw it; withContext(Dispatchers.Main) { if (isInit) controlState.value = controlState.value.copy(isCleaningRam = false) } } } }
@@ -364,8 +428,18 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             recordingWanted = false
             recordJob?.cancel()
             recordJob = serviceScope.launch(Dispatchers.IO) {
-                recorder.stop(recorderToken) { SidebarToolsController.stopScreenRecord(ctx) }
-                withContext(Dispatchers.Main) { applyEdgeHandleRecordingAlpha(SidebarToolsController.isRecording.value) }
+                try {
+                    recorder.stop(recorderToken) { SidebarToolsController.stopScreenRecord(ctx) }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not stop screen recording", e)
+                }
+                withContext(Dispatchers.Main) {
+                    val running = SidebarToolsController.isRecording.value
+                    applyEdgeHandleRecordingAlpha(running)
+                    if (running) Toast.makeText(ctx, "Could not stop recording. Try again.", Toast.LENGTH_SHORT).show()
+                }
             }
             return
         }
@@ -376,18 +450,20 @@ class FloatingOverlayService : Service(), LifecycleOwner, SavedStateRegistryOwne
             if (!isInit || !recordingWanted || recordJob?.isActive == true) return@collapseSidebar
             recordJob = serviceScope.launch(Dispatchers.IO) {
                 delay(120L)
-                val started = runCatching {
+                val started = try {
                     recorder.start(recorderToken, { isInit && recordingWanted },
                         { SidebarToolsController.startScreenRecord(ctx) != null },
                         { SidebarToolsController.stopScreenRecord(ctx) })
-                }.getOrDefault(false)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not start screen recording", e)
+                    false
+                }
                 withContext(Dispatchers.Main) {
                     recordingWanted = false
-                    if (!started) applyEdgeHandleRecordingAlpha(SidebarToolsController.isRecording.value)
-                }
-                if (started) {
-                    delay(180_000L)
-                    while (isInit && SidebarToolsController.checkRecordingStatus(ctx)) delay(1_000L)
+                    applyEdgeHandleRecordingAlpha(SidebarToolsController.isRecording.value)
+                    if (!started) Toast.makeText(ctx, "Could not start recording", Toast.LENGTH_SHORT).show()
                 }
             }
         }

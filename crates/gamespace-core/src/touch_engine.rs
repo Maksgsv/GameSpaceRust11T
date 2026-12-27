@@ -512,7 +512,7 @@ enum IoCmd {
         x: f32,
         y: f32,
         gen: u64,
-        done: mpsc::Sender<bool>,
+        done: Option<mpsc::Sender<bool>>,
     },
     Move {
         slot: usize,
@@ -524,10 +524,11 @@ enum IoCmd {
     Up {
         slot: usize,
         gen: u64,
-        done: mpsc::Sender<()>,
+        done: Option<mpsc::Sender<()>>,
     },
     SimDown {
         pointers: Vec<(usize, (f32, f32))>,
+        cancel: Arc<CancelSignal>,
         gen: u64,
         done: mpsc::Sender<bool>,
     },
@@ -586,10 +587,11 @@ impl CancelSignal {
     }
 }
 
-struct HeldRemapSlot {
-    slot: usize,
-    gen: u64,
-    is_down: Arc<AtomicBool>,
+#[derive(Clone, Copy, Default)]
+struct TouchSlot {
+    reserved: bool,
+    // An UP in the FIFO allows reuse, but the slot is still active until dispatch.
+    pending_ups: usize,
 }
 
 struct EngineInner {
@@ -599,14 +601,14 @@ struct EngineInner {
     paused: Arc<AtomicBool>,
     destroyed: Arc<AtomicBool>,
     slot_gen: Arc<AtomicU64>,
-    slots: Mutex<Vec<bool>>,
+    slots: Arc<Mutex<Vec<TouchSlot>>>,
     state_lock: Mutex<NodeRuntimeState>,
     macro_cache: Mutex<HashMap<String, (String, ParsedMacroProgram)>>,
     macro_error: Mutex<Option<String>>,
 }
 
 struct NodeRuntimeState {
-    held_remap: HashMap<String, HeldRemapSlot>,
+    held_remap: HashMap<String, usize>,
     order_indices: HashMap<String, usize>,
     node_held: HashMap<String, Arc<AtomicBool>>,
     press_cancels: HashMap<String, Arc<CancelSignal>>,
@@ -640,12 +642,14 @@ impl TouchEngine {
         let paused = Arc::new(AtomicBool::new(false));
         let destroyed = Arc::new(AtomicBool::new(false));
         let slot_gen = Arc::new(AtomicU64::new(0));
+        let slots = Arc::new(Mutex::new(vec![TouchSlot::default(); max_slots]));
         let (io_tx, io_rx) = mpsc::channel::<IoCmd>();
 
         let w_inj = Arc::clone(&injector);
         let w_paused = Arc::clone(&paused);
         let w_destroyed = Arc::clone(&destroyed);
         let w_gen = Arc::clone(&slot_gen);
+        let w_slots = Arc::clone(&slots);
 
         let handle = thread::Builder::new()
             .name("TouchEngine-SerialIO".to_string())
@@ -677,7 +681,9 @@ impl TouchEngine {
                             } else {
                                 false
                             };
-                            let _ = done.send(ran);
+                            if let Some(done) = done {
+                                let _ = done.send(ran);
+                            }
                         }
                         IoCmd::Move {
                             slot,
@@ -699,14 +705,22 @@ impl TouchEngine {
                                     || w_inj.dispatch_up(slot),
                                 ));
                             }
-                            let _ = done.send(());
+                            if let Some(done) = done {
+                                let _ = done.send(());
+                            } else {
+                                let mut slots = w_slots.lock().unwrap_or_else(|e| e.into_inner());
+                                if w_gen.load(Ordering::SeqCst) == gen {
+                                    slots[slot].pending_ups -= 1;
+                                }
+                            }
                         }
                         IoCmd::SimDown {
                             pointers,
                             gen,
+                            cancel,
                             done,
                         } => {
-                            let ran = if guard_ok(gen) {
+                            let ran = if guard_ok(gen) && !cancel.is_cancelled() {
                                 let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
                                     || w_inj.dispatch_simultaneous_down(&pointers),
                                 ));
@@ -750,7 +764,7 @@ impl TouchEngine {
                 paused,
                 destroyed,
                 slot_gen,
-                slots: Mutex::new(vec![false; max_slots]),
+                slots,
                 state_lock: Mutex::new(NodeRuntimeState::new()),
                 macro_cache: Mutex::new(HashMap::new()),
                 macro_error: Mutex::new(None),
@@ -773,7 +787,7 @@ impl TouchEngine {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter(|&&b| b)
+            .filter(|slot| slot.reserved || slot.pending_ups > 0)
             .count()
     }
 
@@ -805,10 +819,7 @@ impl TouchEngine {
             return;
         }
         let was_paused = self.inner.paused.swap(true, Ordering::SeqCst);
-        let had_active = self.clear_runtime_state();
-        if !was_paused || had_active {
-            let _ = self.inner.io_tx.send(IoCmd::ReleaseAll);
-        }
+        self.clear_runtime_state(!was_paused);
         let _ = self
             .inner
             .io_tx
@@ -819,8 +830,7 @@ impl TouchEngine {
         if self.inner.destroyed.load(Ordering::SeqCst) {
             return;
         }
-        self.clear_runtime_state();
-        let _ = self.inner.io_tx.send(IoCmd::ReleaseAll);
+        self.clear_runtime_state(true);
     }
 
     pub fn destroy(&self) {
@@ -833,7 +843,7 @@ impl TouchEngine {
             return;
         }
         self.inner.paused.store(true, Ordering::SeqCst);
-        self.clear_runtime_state();
+        self.clear_runtime_state(false);
         self.inner
             .macro_cache
             .lock()
@@ -848,8 +858,7 @@ impl TouchEngine {
         }
     }
 
-    fn clear_runtime_state(&self) -> bool {
-        self.set_macro_error(None);
+    fn clear_runtime_state(&self, force_release: bool) {
         let mut st = self
             .inner
             .state_lock
@@ -873,13 +882,15 @@ impl TouchEngine {
         st.held_remap.clear();
         st.order_indices.clear();
         st.press_done.clear();
-        drop(st);
 
-        self.inner.slot_gen.fetch_add(1, Ordering::SeqCst);
+        // Queue the reset before allowing allocations from the new generation.
         let mut slots = self.inner.slots.lock().unwrap_or_else(|e| e.into_inner());
-        let any_slot = slots.iter().any(|&b| b);
-        slots.fill(false);
-        had_active || any_slot
+        self.inner.slot_gen.fetch_add(1, Ordering::SeqCst);
+        self.set_macro_error(None);
+        if force_release || had_active || slots.iter().any(|s| s.reserved || s.pending_ups > 0) {
+            let _ = self.inner.io_tx.send(IoCmd::ReleaseAll);
+        }
+        slots.fill(TouchSlot::default());
     }
 
     pub fn clamp_px(&self, x: f32, y: f32) -> (f32, f32) {
@@ -898,37 +909,7 @@ impl TouchEngine {
             self.set_macro_error(None);
         }
         match node.mode {
-            ActionMode::TouchRemap => match action_masked {
-                ACTION_DOWN => {
-                    if let Some(t) = node.targets.first() {
-                        self.start_remap_down(&node.id, t.x, t.y);
-                    }
-                }
-                ACTION_UP | ACTION_CANCEL => self.release_remap(&node.id),
-                _ => {}
-            },
-            ActionMode::Order => match action_masked {
-                ACTION_DOWN => {
-                    if node.targets.is_empty() {
-                        return;
-                    }
-                    let idx = {
-                        let mut st = self
-                            .inner
-                            .state_lock
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner());
-                        let cur = *st.order_indices.get(&node.id).unwrap_or(&0) % node.targets.len();
-                        st.order_indices
-                            .insert(node.id.clone(), (cur + 1) % node.targets.len());
-                        cur
-                    };
-                    let t = &node.targets[idx];
-                    self.start_remap_down(&node.id, t.x, t.y);
-                }
-                ACTION_UP | ACTION_CANCEL => self.release_remap(&node.id),
-                _ => {}
-            },
+            ActionMode::TouchRemap | ActionMode::Order => self.handle_remap(node, action_masked),
             ActionMode::Multiply => match action_masked {
                 ACTION_DOWN => {
                     let Some(target) = node.targets.first().cloned() else {
@@ -1130,89 +1111,68 @@ impl TouchEngine {
         parsed
     }
 
-    fn start_remap_down(&self, node_id: &str, norm_x: f32, norm_y: f32) {
-        self.release_remap(node_id);
-        let Some((slot, gen)) = allocate_slot(&self.inner) else {
-            return;
-        };
-        let b = *self.inner.bounds.lock().unwrap_or_else(|e| e.into_inner());
-        let (sx, sy) = to_screen_px(norm_x, norm_y, b);
-        let is_down = Arc::new(AtomicBool::new(false));
+    fn handle_remap(&self, node: &MappingNodeConfig, action: i32) {
+        if !matches!(action, ACTION_DOWN | ACTION_UP | ACTION_CANCEL)
+            || (action == ACTION_DOWN && node.targets.is_empty())
         {
-            let mut st = self
-                .inner
-                .state_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            st.held_remap.insert(
-                node_id.to_string(),
-                HeldRemapSlot {
-                    slot,
-                    gen,
-                    is_down: Arc::clone(&is_down),
-                },
-            );
+            return;
         }
-        let (tx, rx) = mpsc::channel();
-        let _ = self.inner.io_tx.send(IoCmd::Down {
-            slot,
-            x: sx,
-            y: sy,
-            gen,
-            done: tx,
-        });
-        let inner = Arc::clone(&self.inner);
-        let _ = thread::Builder::new()
-            .name("TouchRemap-Ack".to_string())
-            .spawn(move || {
-                if matches!(rx.recv(), Ok(true)) {
-                    is_down.store(true, Ordering::SeqCst);
-                } else {
-                    free_slot(&inner, slot, gen);
-                }
-            });
-    }
+        let mut state = self
+            .inner
+            .state_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut slots = self.inner.slots.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_paused() || self.inner.destroyed.load(Ordering::SeqCst) {
+            return;
+        }
+        let gen = self.inner.slot_gen.load(Ordering::SeqCst);
 
-    fn release_remap(&self, node_id: &str) {
-        let entry = {
-            let mut st = self
-                .inner
-                .state_lock
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            st.held_remap.remove(node_id)
-        };
-        let Some(held) = entry else {
+        // Both commands enter the same FIFO on the caller's thread. A new press can
+        // immediately reuse the slot, even while the worker is finishing its UP.
+        if let Some(slot) = state.held_remap.remove(&node.id) {
+            slots[slot].reserved = false;
+            let up = IoCmd::Up {
+                slot,
+                gen,
+                done: None,
+            };
+            if self.inner.io_tx.send(up).is_err() {
+                return;
+            }
+            slots[slot].pending_ups += 1;
+        }
+        if action != ACTION_DOWN {
+            return;
+        }
+        let Some(slot) = slots.iter().position(|s| !s.reserved) else {
             return;
         };
-        let inner = Arc::clone(&self.inner);
-        let _ = thread::Builder::new()
-            .name("TouchRemap-Up".to_string())
-            .spawn(move || {
-                // Brief wait if DOWN ack is still racing on the serial worker
-                if !held.is_down.load(Ordering::SeqCst) {
-                    let (tx, rx) = mpsc::channel();
-                    let _ = inner.io_tx.send(IoCmd::Up {
-                        slot: held.slot,
-                        gen: held.gen,
-                        done: tx,
-                    });
-                    let _ = rx.recv();
-                    held.is_down.store(false, Ordering::SeqCst);
-                    free_slot(&inner, held.slot, held.gen);
-                    return;
-                }
-                if held.is_down.swap(false, Ordering::SeqCst) {
-                    let (tx, rx) = mpsc::channel();
-                    let _ = inner.io_tx.send(IoCmd::Up {
-                        slot: held.slot,
-                        gen: held.gen,
-                        done: tx,
-                    });
-                    let _ = rx.recv();
-                }
-                free_slot(&inner, held.slot, held.gen);
-            });
+        let index = if node.mode == ActionMode::Order {
+            state.order_indices.get(&node.id).copied().unwrap_or(0) % node.targets.len()
+        } else {
+            0
+        };
+        let target = &node.targets[index];
+        let bounds = *self.inner.bounds.lock().unwrap_or_else(|e| e.into_inner());
+        let (x, y) = to_screen_px(target.x, target.y, bounds);
+        let down = IoCmd::Down {
+            slot,
+            x,
+            y,
+            gen,
+            done: None,
+        };
+        if self.inner.io_tx.send(down).is_err() {
+            return;
+        }
+        slots[slot].reserved = true;
+        state.held_remap.insert(node.id.clone(), slot);
+        if node.mode == ActionMode::Order {
+            state
+                .order_indices
+                .insert(node.id.clone(), (index + 1) % node.targets.len());
+        }
     }
 
     fn reset_node_jobs(&self, node_id: &str) -> (Arc<CancelSignal>, Arc<AtomicBool>) {
@@ -1268,15 +1228,18 @@ impl Drop for TouchEngine {
     }
 }
 
-fn allocate_slot(inner: &EngineInner) -> Option<(usize, u64)> {
-    if inner.paused.load(Ordering::SeqCst) || inner.destroyed.load(Ordering::SeqCst) {
+fn allocate_slot(inner: &EngineInner, cancel: &CancelSignal) -> Option<(usize, u64)> {
+    let mut slots = inner.slots.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.is_cancelled()
+        || inner.paused.load(Ordering::SeqCst)
+        || inner.destroyed.load(Ordering::SeqCst)
+    {
         return None;
     }
-    let mut slots = inner.slots.lock().unwrap_or_else(|e| e.into_inner());
     let gen = inner.slot_gen.load(Ordering::SeqCst);
-    for (idx, used) in slots.iter_mut().enumerate() {
-        if !*used {
-            *used = true;
+    for (idx, slot) in slots.iter_mut().enumerate() {
+        if !slot.reserved {
+            slot.reserved = true;
             return Some((idx, gen));
         }
     }
@@ -1286,8 +1249,8 @@ fn allocate_slot(inner: &EngineInner) -> Option<(usize, u64)> {
 fn free_slot(inner: &EngineInner, slot: usize, expected_gen: u64) {
     let mut slots = inner.slots.lock().unwrap_or_else(|e| e.into_inner());
     if inner.slot_gen.load(Ordering::SeqCst) == expected_gen {
-        if let Some(flag) = slots.get_mut(slot) {
-            *flag = false;
+        if let Some(entry) = slots.get_mut(slot) {
+            entry.reserved = false;
         }
     }
 }
@@ -1336,7 +1299,7 @@ fn send_down_sync(inner: &EngineInner, slot: usize, x: f32, y: f32, gen: u64) ->
             x,
             y,
             gen,
-            done: tx,
+            done: Some(tx),
         })
         .is_err()
     {
@@ -1364,7 +1327,15 @@ fn send_move_sync(inner: &EngineInner, slot: usize, x: f32, y: f32, gen: u64) {
 
 fn send_up_sync(inner: &EngineInner, slot: usize, gen: u64) {
     let (tx, rx) = mpsc::channel();
-    if inner.io_tx.send(IoCmd::Up { slot, gen, done: tx }).is_ok() {
+    if inner
+        .io_tx
+        .send(IoCmd::Up {
+            slot,
+            gen,
+            done: Some(tx),
+        })
+        .is_ok()
+    {
         let _ = rx.recv();
     }
 }
@@ -1376,10 +1347,7 @@ fn execute_single_tap(
     hold_ms: u64,
     cancel: &CancelSignal,
 ) {
-    if cancel.is_cancelled() {
-        return;
-    }
-    let Some((slot, gen)) = allocate_slot(inner) else {
+    let Some((slot, gen)) = allocate_slot(inner, cancel) else {
         let _ = cancel.sleep_interruptible(Duration::from_millis(SWIPE_FRAME_INTERVAL_MS));
         return;
     };
@@ -1400,10 +1368,7 @@ fn execute_raw_swipe(
     duration_ms: u64,
     cancel: &CancelSignal,
 ) {
-    if cancel.is_cancelled() {
-        return;
-    }
-    let Some((slot, gen)) = allocate_slot(inner) else {
+    let Some((slot, gen)) = allocate_slot(inner, cancel) else {
         let _ = cancel.sleep_interruptible(Duration::from_millis(SWIPE_FRAME_INTERVAL_MS));
         return;
     };
@@ -1436,32 +1401,53 @@ fn execute_raw_swipe(
     free_slot(inner, slot, gen);
 }
 
-fn execute_multiclick(inner: &EngineInner, points: &[(f32, f32)], cancel: &CancelSignal) {
-    if points.is_empty() || cancel.is_cancelled() {
+fn execute_multiclick(inner: &EngineInner, points: &[(f32, f32)], cancel: &Arc<CancelSignal>) {
+    if points.is_empty() {
         return;
     }
     let b = *inner.bounds.lock().unwrap_or_else(|e| e.into_inner());
-    let mut allocated: Vec<(usize, u64, (f32, f32))> = Vec::with_capacity(points.len());
-    for &(px, py) in points {
-        let Some((slot, gen)) = allocate_slot(inner) else {
-            break;
-        };
-        let clamped = clamp_px_with_bounds(px, py, b);
-        allocated.push((slot, gen, clamped));
+    // Reserve the entire gesture under one lock, so no other node or generation
+    // can take some of the pointers halfway through a multiclick.
+    let mut slots = inner.slots.lock().unwrap_or_else(|e| e.into_inner());
+    if cancel.is_cancelled()
+        || inner.paused.load(Ordering::SeqCst)
+        || inner.destroyed.load(Ordering::SeqCst)
+    {
+        return;
     }
-    if allocated.is_empty() {
+    let gen = inner.slot_gen.load(Ordering::SeqCst);
+    let up_slots: Vec<usize> = slots
+        .iter()
+        .enumerate()
+        .filter_map(|(index, slot)| (!slot.reserved).then_some(index))
+        .take(points.len())
+        .collect();
+    if up_slots.len() < points.len() {
+        *inner.macro_error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!(
+            "Multiclick needs {} touch slots, only {} available",
+            points.len(),
+            up_slots.len()
+        ));
+        drop(slots);
         let _ = cancel.sleep_interruptible(Duration::from_millis(SWIPE_FRAME_INTERVAL_MS));
         return;
     }
-    let gen = allocated[0].1;
-    let down_ptrs: Vec<(usize, (f32, f32))> = allocated.iter().map(|&(s, _, p)| (s, p)).collect();
-    let up_slots: Vec<usize> = allocated.iter().map(|&(s, _, _)| s).collect();
+    for &slot in &up_slots {
+        slots[slot].reserved = true;
+    }
+    drop(slots);
+    let down_ptrs = up_slots
+        .iter()
+        .zip(points)
+        .map(|(&slot, &(x, y))| (slot, clamp_px_with_bounds(x, y, b)))
+        .collect();
 
     let (tx, rx) = mpsc::channel();
     let down_sent = inner
         .io_tx
         .send(IoCmd::SimDown {
             pointers: down_ptrs,
+            cancel: Arc::clone(cancel),
             gen,
             done: tx,
         })
@@ -1474,7 +1460,7 @@ fn execute_multiclick(inner: &EngineInner, points: &[(f32, f32)], cancel: &Cance
         if inner
             .io_tx
             .send(IoCmd::SimUp {
-                slots: up_slots,
+                slots: up_slots.clone(),
                 gen,
                 done: utx,
             })
@@ -1483,8 +1469,11 @@ fn execute_multiclick(inner: &EngineInner, points: &[(f32, f32)], cancel: &Cance
             let _ = urx.recv();
         }
     }
-    for (slot, sgen, _) in allocated {
-        free_slot(inner, slot, sgen);
+    let mut slots = inner.slots.lock().unwrap_or_else(|e| e.into_inner());
+    if inner.slot_gen.load(Ordering::SeqCst) == gen {
+        for slot in up_slots {
+            slots[slot].reserved = false;
+        }
     }
 }
 
@@ -1492,8 +1481,8 @@ fn run_macro_ops(
     inner: &EngineInner,
     ops: &[MacroOp],
     held: &AtomicBool,
-    cancel: &CancelSignal,
-    imm_cancel: &CancelSignal,
+    cancel: &Arc<CancelSignal>,
+    imm_cancel: &Arc<CancelSignal>,
 ) {
     for op in ops {
         if cancel.is_cancelled()
@@ -1652,6 +1641,116 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         pred()
+    }
+
+    #[test]
+    fn remap_reuses_one_slot_in_order_while_worker_is_busy() {
+        let inj = RecordingInjector::new(1);
+        let engine = TouchEngine::new(inj.clone(), Arc::new(Mutex::new(DisplayBounds::default())));
+        let node = MappingNodeConfig {
+            mode: ActionMode::Order,
+            targets: vec![
+                TargetPoint {
+                    id: "a".into(),
+                    x: 0.25,
+                    y: 0.5,
+                },
+                TargetPoint {
+                    id: "b".into(),
+                    x: 0.75,
+                    y: 0.5,
+                },
+            ],
+            ..Default::default()
+        };
+        let blocked = inj.events.lock().unwrap();
+        engine.prepare_async();
+        for action in [ACTION_DOWN, ACTION_UP, ACTION_DOWN, ACTION_CANCEL] {
+            engine.on_trigger_touch(&node, action);
+        }
+        assert_eq!(engine.active_slot_count(), 1);
+        drop(blocked);
+        assert!(wait_until(1000, || engine.active_slot_count() == 0));
+        assert_eq!(
+            inj.snapshot(),
+            [
+                "PREPARE",
+                "DOWN:0:600:540",
+                "UP:0",
+                "DOWN:0:1800:540",
+                "UP:0",
+            ]
+        );
+    }
+
+    #[test]
+    fn cancelled_remap_cannot_free_a_new_generation_slot() {
+        let inj = RecordingInjector::new(1);
+        let engine = TouchEngine::new(inj.clone(), Arc::new(Mutex::new(DisplayBounds::default())));
+        let node = MappingNodeConfig {
+            targets: vec![TargetPoint {
+                id: "a".into(),
+                x: 0.5,
+                y: 0.5,
+            }],
+            ..Default::default()
+        };
+        let blocked = inj.events.lock().unwrap();
+        engine.prepare_async();
+        engine.on_trigger_touch(&node, ACTION_DOWN);
+        engine.on_trigger_touch(&node, ACTION_UP);
+        engine.cancel_all();
+        engine.on_trigger_touch(&node, ACTION_DOWN);
+        drop(blocked);
+        assert!(wait_until(1000, || inj.snapshot().len() >= 3));
+        assert_eq!(
+            inj.snapshot(),
+            ["PREPARE", "RELEASE_ALL", "DOWN:0:1200:540"]
+        );
+        assert_eq!(engine.active_slot_count(), 1);
+        engine.on_trigger_touch(&node, ACTION_UP);
+        assert!(wait_until(1000, || engine.active_slot_count() == 0));
+        assert_eq!(inj.snapshot().last().unwrap(), "UP:0");
+    }
+
+    #[test]
+    fn multiclick_rejects_partial_capacity_and_honors_cancellation_before_dispatch() {
+        let inj = RecordingInjector::new(3);
+        let engine = TouchEngine::new(inj.clone(), Arc::new(Mutex::new(DisplayBounds::default())));
+        let held = MappingNodeConfig {
+            targets: vec![TargetPoint {
+                id: "a".into(),
+                x: 0.5,
+                y: 0.5,
+            }],
+            ..Default::default()
+        };
+        let mut multi = MappingNodeConfig {
+            mode: ActionMode::MultiTouchMacro,
+            macro_script: "multiclick 10 10 20 20 30 30".into(),
+            ..Default::default()
+        };
+        engine.on_trigger_touch(&held, ACTION_DOWN);
+        engine.on_trigger_touch(&multi, ACTION_DOWN);
+        assert!(wait_until(1000, || engine.last_error().is_some()));
+        assert!(engine.last_error().unwrap().contains("only 2 available"));
+        assert_eq!(engine.active_slot_count(), 1);
+
+        let blocked = inj.events.lock().unwrap();
+        engine.prepare_async();
+        multi.macro_script = "multiclick 10 10 20 20".into();
+        engine.on_trigger_touch(&multi, ACTION_DOWN);
+        assert!(wait_until(1000, || engine.active_slot_count() == 3));
+        engine.on_trigger_touch(&multi, ACTION_CANCEL);
+        drop(blocked);
+        assert!(wait_until(1000, || engine.active_slot_count() == 1));
+        assert_eq!(inj.snapshot(), ["DOWN:0:1200:540", "PREPARE"]);
+
+        engine.on_trigger_touch(&multi, ACTION_DOWN);
+        assert!(wait_until(1000, || inj.snapshot().len() >= 4));
+        assert_eq!(&inj.snapshot()[2..], ["SIM_DOWN:2", "SIM_UP:2"]);
+        assert!(wait_until(1000, || engine.active_slot_count() == 1));
+        assert!(engine.last_error().is_none());
     }
 
     #[test]

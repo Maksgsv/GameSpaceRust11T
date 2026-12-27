@@ -98,23 +98,24 @@ object LiveLogger {
                 }
             }
             if (maxTs > lastTs) {
-                RustCore.nativeConfigUpdateJson(JSONObject().put("liveLogLastExitTs", maxTs).toString())
+                if (!RustCore.nativeConfigUpdateJson(JSONObject().put("liveLogLastExitTs", maxTs).toString())) {
+                    Log.w("LiveLogger", "Could not save the last recorded exit timestamp")
+                }
                 syncFlows()
             }
         } catch (_: Exception) {
         }
     }
 
-    fun setEnabled(context: Context, enabled: Boolean) {
+    fun setEnabled(context: Context, enabled: Boolean): Boolean {
         RustCore.ensureBootstrapped(context)
-        setEnabled(enabled)
+        return setEnabled(enabled)
     }
 
-    fun setEnabled(enabled: Boolean) {
-        if (RustCore.isLoaded) {
-            RustCore.nativeLoggerSetEnabled(enabled)
-        }
+    fun setEnabled(enabled: Boolean): Boolean {
+        if (!RustCore.isLoaded || !RustCore.nativeLoggerSetEnabled(enabled)) return false
         syncFlows()
+        return true
     }
 
     fun i(tag: String, msg: String) {

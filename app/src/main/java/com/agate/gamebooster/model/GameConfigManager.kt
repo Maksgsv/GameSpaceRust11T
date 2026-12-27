@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.runtime.Immutable
 import com.agate.gamebooster.crosshair.CrosshairConfig
 import com.agate.gamebooster.nativecore.RustCore
@@ -63,7 +64,7 @@ object GameConfigManager {
     private fun patch(context: Context, block: JSONObject.() -> Unit) {
         ensureReady(context)
         val obj = JSONObject().apply(block)
-        RustCore.nativeConfigUpdateJson(obj.toString())
+        check(RustCore.nativeConfigUpdateJson(obj.toString())) { "Could not save preferences" }
     }
 
     private fun patchGame(context: Context, pkg: String, block: JSONObject.() -> Unit) {
@@ -97,11 +98,11 @@ object GameConfigManager {
         if (cur.optBoolean("legacyMigrated", false)) return
         val appCtx = context.applicationContext ?: context
         val sp = appCtx.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE)
-        if (sp.all.isEmpty()) {
-            patch(appCtx) { put("legacyMigrated", true) }
-            return
-        }
         try {
+            if (sp.all.isEmpty()) {
+                patch(appCtx) { put("legacyMigrated", true) }
+                return
+            }
             val themeSp = appCtx.getSharedPreferences(LEGACY_THEME_PREFS, Context.MODE_PRIVATE)
             val backupSp = appCtx.getSharedPreferences(LEGACY_BACKUP_PREFS, Context.MODE_PRIVATE)
             val enabled = safeGetStringSet(sp, "enabled_games")
@@ -165,9 +166,9 @@ object GameConfigManager {
                 }
                 put("legacyMigrated", true)
             }
-            RustCore.nativeConfigImportLegacyJson(legacy.toString())
-        } catch (_: Exception) {
-            patch(appCtx) { put("legacyMigrated", true) }
+            check(RustCore.nativeConfigImportLegacyJson(legacy.toString())) { "Could not import preferences" }
+        } catch (e: Exception) {
+            Log.w("GameConfigManager", "Preference migration failed, will retry on next startup", e)
         }
     }
 
@@ -269,8 +270,19 @@ object GameConfigManager {
     fun setThermalThresholdSoc(context: Context, milliC: Int) = patch(context) { put("thermalThresholdSoc", milliC.coerceIn(78000, 95000)) }
 
     // --- Enabled Games & Per-Game Profiles ---
+    fun hasAutoTargets(context: Context): Boolean {
+        ensureReady(context)
+        return RustCore.nativeConfigHasAutoTarget(null)
+    }
+
+    fun shouldAutoActivate(context: Context, pkg: String): Boolean {
+        ensureReady(context)
+        return RustCore.nativeConfigHasAutoTarget(pkg)
+    }
+
     fun getEnabledPackages(context: Context): Set<String> {
-        val arr = snapshot(context).optJSONArray("enabledGames") ?: return emptySet()
+        ensureReady(context)
+        val arr = JSONArray(RustCore.nativeConfigEnabledGamesJson())
         val out = LinkedHashSet<String>(arr.length())
         for (i in 0 until arr.length()) {
             val s = arr.optString(i, "").trim()
@@ -283,12 +295,14 @@ object GameConfigManager {
 
     fun setGameEnabled(context: Context, pkg: String, enabled: Boolean) {
         ensureReady(context)
-        RustCore.nativeConfigSetGameEnabled(pkg, enabled)
+        check(RustCore.nativeConfigSetGameEnabled(pkg, enabled)) { "Could not update library for $pkg" }
     }
 
     fun setEnabledPackages(context: Context, pkgs: Set<String>) {
         ensureReady(context)
-        RustCore.nativeConfigSetEnabledGamesJson(RustCore.stringListToJsonArray(pkgs.toList()))
+        check(RustCore.nativeConfigSetEnabledGamesJson(RustCore.stringListToJsonArray(pkgs.toList()))) {
+            "Could not save game library"
+        }
     }
 
     private fun gameObj(snap: JSONObject, pkg: String): JSONObject? = snap.optJSONObject("games")?.optJSONObject(pkg)
@@ -384,13 +398,20 @@ object GameConfigManager {
         patch(context) { put("globalTouchProfile", profile.toJson()) }
     }
 
-    fun getCustomTouchProfile(context: Context, pkg: String): TouchProfile {
-        val snap = snapshot(context)
-        val g = gameObj(snap, pkg)
-        val custom = g?.optJSONObject("customTouchProfile")
-        return if (custom != null) TouchProfile.fromJson(custom)
-        else TouchProfile.fromJson(snap.optJSONObject("globalTouchProfile"))
+    fun getTouchProfiles(context: Context, packages: List<String>): Map<String, TouchProfile> {
+        if (packages.isEmpty()) return emptyMap()
+        ensureReady(context)
+        val profiles = JSONArray(RustCore.nativeConfigTouchProfilesJson(RustCore.stringListToJsonArray(packages)))
+        check(profiles.length() == packages.size) { "Incomplete touch profiles" }
+        return buildMap(packages.size) {
+            packages.forEachIndexed { index, pkg ->
+                put(pkg, TouchProfile.fromJson(profiles.getJSONObject(index)))
+            }
+        }
     }
+
+    fun getCustomTouchProfile(context: Context, pkg: String): TouchProfile =
+        getTouchProfiles(context, listOf(pkg)).getValue(pkg)
 
     fun getGameTouchProfile(context: Context, pkg: String): TouchProfile = getCustomTouchProfile(context, pkg)
 
@@ -422,15 +443,17 @@ object GameConfigManager {
     fun saveRightPanelTools(context: Context, tools: List<QuickToolSlot>) {
         ensureReady(context)
         val normalized = QuickToolSlot.normalize(tools)
-        if (RustCore.isLoaded) {
-            RustCore.nativeConfigSetRightPanelToolsJson(QuickToolSlot.toJsonArray(normalized).toString())
+        check(RustCore.isLoaded && RustCore.nativeConfigSetRightPanelToolsJson(QuickToolSlot.toJsonArray(normalized).toString())) {
+            "Could not save Quick Tools"
         }
     }
 
     fun resetRightPanelTools(context: Context): List<QuickToolSlot> {
         ensureReady(context)
-        if (!RustCore.isLoaded) return QuickToolSlot.defaultSlots()
-        return QuickToolSlot.fromJsonString(RustCore.nativeConfigResetRightPanelToolsJson())
+        check(RustCore.isLoaded) { "Native configuration unavailable" }
+        val saved = RustCore.nativeConfigResetRightPanelToolsJson()
+        check(saved.isNotBlank()) { "Could not reset Quick Tools" }
+        return QuickToolSlot.fromJsonString(saved)
     }
 
     fun getCrosshairConfig(context: Context): CrosshairConfig {
@@ -442,8 +465,8 @@ object GameConfigManager {
     fun saveCrosshairConfig(context: Context, config: CrosshairConfig) {
         ensureReady(context)
         val normalized = config.normalized()
-        if (RustCore.isLoaded) {
-            RustCore.nativeConfigSetCrosshairJson(normalized.toJson().toString())
+        check(RustCore.isLoaded && RustCore.nativeConfigSetCrosshairJson(normalized.toJson().toString())) {
+            "Could not save crosshair settings"
         }
     }
 
@@ -509,7 +532,10 @@ object GameConfigManager {
 
     fun clearActiveSession(context: Context) {
         ensureReady(context)
-        RustCore.nativeConfigClearActiveSession()
+        if (!RustCore.nativeConfigClearActiveSession()) {
+            // The caller still needs to restore hardware settings.
+            Log.w("GameConfigManager", "Could not clear the persisted game session")
+        }
     }
 
     fun getActiveSessionPackage(context: Context, maxAgeMs: Long = DEFAULT_MAX_SESSION_AGE_MS): String? {
@@ -583,8 +609,11 @@ object GameConfigManager {
                 // Transient PM failure — keep entry without pruning
             }
         }
-        // Preserve concurrent library additions while pruning missing packages.
-        uninstalled.forEach { setGameEnabled(context, it, false) }
+        // Remove only confirmed missing packages in one transaction. A failed
+        // cleanup can be retried on the next load without hiding installed games.
+        if (uninstalled.isNotEmpty() && !RustCore.nativeConfigRemoveGamesJson(JSONArray(uninstalled).toString())) {
+            Log.w("GameConfigManager", "Could not prune uninstalled games")
+        }
         return buildAppEntries(request).sortedBy { it.appName.lowercase(Locale.ROOT) }
     }
 

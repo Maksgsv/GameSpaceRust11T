@@ -32,10 +32,10 @@ object RustCore {
 
     fun ensureBootstrapped(context: Context, isDebuggable: Boolean = false): Boolean {
         if (!isLoaded) return false
-        val appCtx = context.applicationContext ?: context
         if (bootstrapped) return true
         synchronized(this) {
             if (bootstrapped) return true
+            val appCtx = context.applicationContext ?: context
             val nativeDir = appCtx.applicationInfo?.nativeLibraryDir ?: ""
             val filesDir = appCtx.filesDir?.absolutePath ?: ""
             val logBase = appCtx.getExternalFilesDir(null) ?: appCtx.filesDir
@@ -96,7 +96,12 @@ object RustCore {
     @JvmStatic external fun nativeConfigBuildAppEntriesJson(requestJson: String): String
     @JvmStatic external fun nativeConfigUpdateJson(patchJson: String): Boolean
     @JvmStatic external fun nativeConfigImportLegacyJson(legacyJson: String): Boolean
+    @JvmStatic external fun nativeConfigEnabledGamesJson(): String
+    /** Null checks for any eligible package, a name checks one package. */
+    @JvmStatic external fun nativeConfigHasAutoTarget(pkg: String?): Boolean
+    @JvmStatic external fun nativeConfigTouchProfilesJson(pkgsJson: String): String
     @JvmStatic external fun nativeConfigSetGameEnabled(pkg: String, enabled: Boolean): Boolean
+    @JvmStatic external fun nativeConfigRemoveGamesJson(pkgsJson: String): Boolean
     @JvmStatic external fun nativeConfigSetEnabledGamesJson(pkgsJson: String): Boolean
     @JvmStatic external fun nativeConfigSaveGameProfileJson(pkg: String, patchJson: String): Boolean
     @JvmStatic external fun nativeConfigSetActiveSession(pkg: String, manual: Boolean, atMs: Long, elapsedMs: Long): Boolean
@@ -229,7 +234,7 @@ object RustCore {
 
     // --- Rotating Live Logger ---
     @JvmStatic external fun nativeLoggerInit(logDir: String, enabled: Boolean)
-    @JvmStatic external fun nativeLoggerSetEnabled(enabled: Boolean)
+    @JvmStatic external fun nativeLoggerSetEnabled(enabled: Boolean): Boolean
     @JvmStatic external fun nativeLoggerIsEnabled(): Boolean
     @JvmStatic external fun nativeLoggerRevision(): Long
     @JvmStatic external fun nativeLoggerAppend(level: String, tag: String, msg: String, force: Boolean)

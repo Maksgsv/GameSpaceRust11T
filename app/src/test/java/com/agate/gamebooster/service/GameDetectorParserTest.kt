@@ -88,6 +88,18 @@ class GameDetectorParserTest {
     }
 
     @Test
+    fun exitProbeLeavesTheNextGameForTheMonitor() {
+        val cursor = GameDetectorService.UsageEventCursor()
+        cursor.nextMs = 10_001L
+        val events = sequenceOf("com.miui.home" to 10_000L, "org.example.gameb" to 12_450L)
+        assertEquals("org.example.gameb", cursor.select(events, peekFromMs = 8_500L))
+        assertEquals(10_001L, cursor.nextMs)
+        assertEquals("org.example.gameb", cursor.select(events))
+        assertEquals(12_451L, cursor.nextMs)
+        assertNull(cursor.select(events))
+    }
+
+    @Test
     fun parseProcCheckResponseHandlesValidNoiseNullsAndMalformedPayloads() {
         val (alive1, fg1) = GameDetectorService.parseProcCheckResponse(
             listOf(

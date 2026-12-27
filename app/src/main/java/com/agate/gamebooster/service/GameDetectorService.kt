@@ -33,7 +33,21 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
     private var monitorJob: Job? = null; private var exitJob: Job? = null; private var safetyJob: Job? = null; private var orientJob: Job? = null; private var screenJob: Job? = null
     private var displayReg = false; private var receiverReg = false; private var reconciled = false; private var instGen = 0L
     @Volatile private var desiredPkg: String? = null; @Volatile private var lastRot = -1; @Volatile private var currentGame: String? = null; @Volatile private var manualPkg: String? = null
-    @Volatile private var screenOn = true; @Volatile private var suspendedOff = false; @Volatile private var pendingRestore = false; @Volatile private var lastEventTsMs = 0L; @Volatile private var manualGraceUntilMs = 0L
+    @Volatile private var screenOn = true; @Volatile private var suspendedOff = false; @Volatile private var pendingRestore = false; @Volatile private var manualGraceUntilMs = 0L
+
+    private val usageCursor = UsageEventCursor()
+
+    internal class UsageEventCursor {
+        @Volatile var nextMs = 0L
+
+        fun select(events: Sequence<Pair<String, Long>>, peekFromMs: Long? = null): String? {
+            // Exit and resume checks observe history. Only the monitor consumes transitions.
+            if (peekFromMs != null) return selectLatestForegroundEvent(events, peekFromMs).first
+            val (pkg, next) = selectLatestForegroundEvent(events, nextMs)
+            if (pkg != null) nextMs = next
+            return pkg
+        }
+    }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(ctx: Context?, intent: Intent?) {
@@ -50,7 +64,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         private const val TAG = "GameDetectorService"
         internal val sessionLifecycleMutex = Mutex(); internal val sessionGeneration = AtomicLong(0L); private val instCounter = AtomicLong(0L)
         internal val standaloneRestorePending = AtomicBoolean(false); internal val processCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        private var activeRef: WeakReference<GameDetectorService>? = null; private val reconcileCounter = AtomicLong(0L)
+        @Volatile private var activeRef: WeakReference<GameDetectorService>? = null; private val reconcileCounter = AtomicLong(0L)
         @Volatile var isRunning: Boolean = false; private set; @Volatile var pendingManualLaunchPackage: String? = null; private set
         @Volatile var sessionThermalBypassApplied: Boolean = false; internal set; @Volatile var isThermalBypassTripped: Boolean = false; internal set
         @Volatile var standaloneTuningActive: Boolean = false; internal set
@@ -70,11 +84,11 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         internal fun selectLatestForegroundEvent(
             events: Sequence<Pair<String, Long>>,
             lastEventTimestampMs: Long,
-            isIgnored: (String) -> Boolean = ::isIgnoredTransitionPackageName
+            isIgnored: ((String) -> Boolean)? = null
         ): Pair<String?, Long> {
             val arr = JSONArray()
             for ((p, t) in events) {
-                if (isIgnored !== ::isIgnoredTransitionPackageName && isIgnored(p)) continue
+                if (isIgnored?.invoke(p) == true) continue
                 arr.put(JSONObject().put("packageName", p).put("timestampMs", t))
             }
             val obj = RustCore.parseJsonObjectOrNull(
@@ -101,7 +115,15 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
             if (packageName.isBlank() || !RootManager.isRootGranted() || !RustCore.isLoaded) return false
             return RustCore.nativeDetectorIsPackageVisible(packageName)
         }
-        fun startMonitoring(context: Context) { if (GameConfigManager.isAutoDetectEnabled(context) && GameConfigManager.getEnabledPackages(context).isNotEmpty()) startFgs(context, Intent(context, GameDetectorService::class.java)) }
+        fun startMonitoring(context: Context): Boolean =
+            GameConfigManager.hasAutoTargets(context) && startFgs(context, Intent(context, GameDetectorService::class.java))
+
+        fun onLibraryPruned() {
+            val service = activeRef?.get() ?: return
+            service.scope.launch {
+                if (activeRef?.get() === service && isRunning) service.stopIfIdle()
+            }
+        }
         fun stopMonitoring(context: Context) { if (isRunning) runCatching { context.stopService(Intent(context, GameDetectorService::class.java)) } }
         fun markManualLaunchPending(packageName: String) { pendingManualLaunchPackage = packageName }
         fun clearManualLaunchPending(packageName: String) { if (pendingManualLaunchPackage == packageName) pendingManualLaunchPackage = null }
@@ -170,7 +192,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         super.onCreate(); isRunning = true; activeRef = WeakReference(this); instGen = instCounter.incrementAndGet(); LiveLogger.i(TAG, "service onCreate")
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).apply { createNotificationChannel(NotificationChannel("agate_session_monitor", "Game Session Monitor", NotificationManager.IMPORTANCE_LOW).apply { setShowBadge(false); setSound(null, null) }) }
         ServiceCompat.startForeground(this, 1002, buildNotif("agate_session_monitor", "Game Space Monitor", "Monitoring games & power floor", android.R.drawable.ic_media_play, true), if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0)
-        screenOn = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true; GyroBoostController.setScreenInteractive(applicationContext, screenOn); lastEventTsMs = System.currentTimeMillis()
+        screenOn = (getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive ?: true; GyroBoostController.setScreenInteractive(applicationContext, screenOn); usageCursor.nextMs = System.currentTimeMillis()
         ContextCompat.registerReceiver(this, screenReceiver, IntentFilter().apply { addAction(Intent.ACTION_SCREEN_ON); addAction(Intent.ACTION_SCREEN_OFF); addAction(Intent.ACTION_USER_PRESENT) }, ContextCompat.RECEIVER_NOT_EXPORTED); receiverReg = true
     }
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -183,7 +205,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
     }
     override fun onBind(intent: Intent?): IBinder? = null; override fun onDisplayAdded(id: Int) {}; override fun onDisplayRemoved(id: Int) {}
     override fun onDisplayChanged(id: Int) { if (id == Display.DEFAULT_DISPLAY && currentGame != null) syncOrientation() }
-    private fun hasAutoTargets(ctx: Context) = GameConfigManager.isAutoDetectEnabled(ctx) && GameConfigManager.getEnabledPackages(ctx).isNotEmpty()
+    private fun hasAutoTargets(ctx: Context) = GameConfigManager.hasAutoTargets(ctx)
     private fun isLocked() = runCatching { (getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager)?.isKeyguardLocked == true }.getOrDefault(false)
     private fun stopIfIdle() { if (currentGame == null && manualPkg == null && pendingManualLaunchPackage == null && !standaloneTuningActive && !hasAutoTargets(applicationContext)) stopSelf() }
     private fun buildNotif(ch: String, t: String, m: String, icon: Int, ongoing: Boolean = false) = NotificationCompat.Builder(this, ch).setContentTitle(t).setContentText(m).setSmallIcon(icon).setOngoing(ongoing).setSilent(ongoing).setAutoCancel(!ongoing).setPriority(if (ongoing) NotificationCompat.PRIORITY_LOW else NotificationCompat.PRIORITY_HIGH).build()
@@ -208,7 +230,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
             var idleTicks = 0
             while (isActive) {
                 try {
-                    if (!screenOn) { if (wakeSignal.receiveCatching().isClosed) break; if (!screenOn || isLocked()) continue; lastEventTsMs = System.currentTimeMillis() - 2_000L; idleTicks = 0; queryForeground(appCtx, usm, 120_000L)?.let { withContext(Dispatchers.Main) { handleTransition(it) } }; continue }
+                    if (!screenOn) { if (wakeSignal.receiveCatching().isClosed) break; if (!screenOn || isLocked()) continue; usageCursor.nextMs = System.currentTimeMillis() - 2_000L; idleTicks = 0; queryForeground(appCtx, usm, 120_000L)?.let { withContext(Dispatchers.Main) { handleTransition(it) } }; continue }
                     if (isLocked()) { withTimeoutOrNull(2500L) { wakeSignal.receive() }; continue }
                     val hasUsage = UsageMonitorHelper.hasUsageStatsAccess(appCtx); val evPkg = if (hasUsage) queryUsageEvents(usm) else null
                     if (!evPkg.isNullOrEmpty()) { idleTicks = 0; withContext(Dispatchers.Main) { handleTransition(evPkg) } } else {
@@ -239,12 +261,12 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
 
     private fun queryUsageEvents(usm: UsageStatsManager?, windowMs: Long = 0L): String? {
         val mgr = usm ?: return null; val now = System.currentTimeMillis()
-        val start = if (windowMs > 0L) (now - windowMs).coerceAtLeast(0L) else { if (lastEventTsMs > now + 1_000L) lastEventTsMs = (now - 2_000L).coerceAtLeast(0L); computeUsageEventWindowStart(lastEventTsMs, now) }
+        val start = if (windowMs > 0L) (now - windowMs).coerceAtLeast(0L) else { if (usageCursor.nextMs > now + 1_000L) usageCursor.nextMs = (now - 2_000L).coerceAtLeast(0L); computeUsageEventWindowStart(usageCursor.nextMs, now) }
         if (start >= now) return null
         return runCatching {
             val events = mgr.queryEvents(start, now) ?: return null; val ev = UsageEvents.Event()
             val seq = sequence { while (events.hasNextEvent()) { events.getNextEvent(ev); @Suppress("DEPRECATION") if (ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED || ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND) ev.packageName?.takeIf { it.isNotEmpty() }?.let { yield(it to ev.timeStamp) } } }
-            selectLatestForegroundEvent(seq, if (windowMs > 0L) start else lastEventTsMs, ::isIgnoredTransitionPackageName).also { if (windowMs == 0L || it.first != null) lastEventTsMs = it.second }.first
+            usageCursor.select(seq, peekFromMs = start.takeIf { windowMs > 0L })
         }.getOrNull()
     }
     private fun queryForeground(appCtx: Context, usm: UsageStatsManager?, windowMs: Long = 120_000L): String? {
@@ -258,7 +280,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
         if (currentGame != null || manualPkg != null || pendingManualLaunchPackage != null || standaloneTuningActive) return
         val persisted = GameConfigManager.getActiveSessionPackage(appCtx); val wasManual = GameConfigManager.wasActiveSessionManual(appCtx)
         val interactive = screenOn && !isLocked(); val fg = if (interactive) queryForeground(appCtx, usm) else null
-        val recovery = fg?.takeIf { (GameConfigManager.isAutoDetectEnabled(appCtx) && GameConfigManager.isGameEnabled(appCtx, it)) || (wasManual && it == persisted) } ?: persisted?.takeIf { fg == null && interactive && hasRoot && isPackageVisibleOrResumedTaskViaRoot(it) && ((GameConfigManager.isAutoDetectEnabled(appCtx) && GameConfigManager.isGameEnabled(appCtx, it)) || wasManual) }
+        val recovery = fg?.takeIf { GameConfigManager.shouldAutoActivate(appCtx, it) || (wasManual && it == persisted) } ?: persisted?.takeIf { fg == null && interactive && hasRoot && isPackageVisibleOrResumedTaskViaRoot(it) && (GameConfigManager.shouldAutoActivate(appCtx, it) || wasManual) }
         if (recovery != null) {
             if (hasRoot && !FloatingOverlayService.isRunning) RustCore.nativeSidebarRestoreMultiWindow()
             if (wasManual && recovery == persisted) manualPkg = recovery
@@ -284,7 +306,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
     }
     private fun handleTransition(pkg: String) {
         if (pendingManualLaunchPackage != null) return
-        if (pkg == manualPkg || (GameConfigManager.isAutoDetectEnabled(this) && GameConfigManager.isGameEnabled(this, pkg))) { exitJob?.cancel(); exitJob = null; if (desiredPkg != pkg || currentGame != pkg) scope.launch { activateSession(pkg, false) } }
+        if (pkg == manualPkg || GameConfigManager.shouldAutoActivate(this, pkg)) { exitJob?.cancel(); exitJob = null; if (desiredPkg != pkg || currentGame != pkg) scope.launch { activateSession(pkg, false) } }
         else if (!isIgnoredTransitionPackageName(pkg)) currentGame?.let { scheduleExitGrace(it) }
     }
     private fun scheduleExitGrace(departing: String) {
@@ -309,7 +331,7 @@ class GameDetectorService : Service(), DisplayManager.DisplayListener {
     private suspend fun activateSession(pkg: String, preTuned: Boolean) {
         desiredPkg = pkg; transitionMutex.withLock {
             if (desiredPkg != pkg) return; val appCtx = applicationContext; if (screenJob != currentCoroutineContext()[Job]) screenJob?.cancel(); screenJob = null; suspendedOff = false; standaloneTuningActive = false; sessionGeneration.incrementAndGet()
-            if (preTuned) { lastEventTsMs = System.currentTimeMillis(); manualGraceUntilMs = SystemClock.uptimeMillis() + 3000L }
+            if (preTuned) { usageCursor.nextMs = System.currentTimeMillis(); manualGraceUntilMs = SystemClock.uptimeMillis() + 3000L }
             lastRot = PanelTouchController.resolvePanelOrientation(appCtx)
             val ready = withContext(Dispatchers.IO) {
                 sessionLifecycleMutex.withLock session@{

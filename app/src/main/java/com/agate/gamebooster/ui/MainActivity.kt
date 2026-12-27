@@ -20,7 +20,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.agate.gamebooster.kernel.KernelTuner
-import com.agate.gamebooster.model.GameConfigManager
 import com.agate.gamebooster.root.RootManager
 import com.agate.gamebooster.root.UsageMonitorHelper
 import com.agate.gamebooster.service.GameDetectorService
@@ -123,13 +122,13 @@ class MainActivity : ComponentActivity() {
                         if (!isFinishing && !isDestroyed) {
                             onRootAvailable()
                         }
-                    } else if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+                    } else if (!GameDetectorService.isRunning) {
                         GameDetectorService.startMonitoring(appCtx)
                     }
                 }
             }
             rootState == false -> {
-                if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+                if (!GameDetectorService.isRunning) {
                     GameDetectorService.startMonitoring(appCtx)
                 }
             }
@@ -163,7 +162,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        if (GameConfigManager.isAutoDetectEnabled(appCtx) && !GameDetectorService.isRunning) {
+        if (!GameDetectorService.isRunning) {
             GameDetectorService.startMonitoring(appCtx)
         }
     }

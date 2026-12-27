@@ -219,8 +219,10 @@ class DashboardStateHolderTest {
             manualGyroLock = enabled
         }
 
-        override fun getCustomTouchProfile(packageName: String): TouchProfile {
-            return customTouchOverrides[packageName] ?: TouchProfile.defaultProfile()
+        val touchProfileRequests = mutableListOf<List<String>>()
+        override fun getTouchProfiles(packages: List<String>): Map<String, TouchProfile> {
+            touchProfileRequests.add(packages)
+            return packages.associateWith { customTouchOverrides[it] ?: TouchProfile.defaultProfile() }
         }
 
         override suspend fun saveAndApplyGlobalTouchProfile(profile: TouchProfile, orientation: Int) {
@@ -924,6 +926,7 @@ class DashboardStateHolderTest {
         advanceUntilIdle()
 
         val finalApps = holder.uiState.value.libraryApps
+        assertEquals(listOf(listOf("com.game.alpha", "com.game.beta")), dataSource.touchProfileRequests)
         assertEquals(listOf("com.game.alpha", "com.game.beta", "com.game.gamma"), finalApps.map { it.packageName })
         assertEquals(5, finalApps.first { it.packageName == "com.game.alpha" }.touchProfile.tapSensitivity)
     }
@@ -1179,6 +1182,58 @@ class DashboardStateHolderTest {
         assertTrue(holder.uiState.value.autoGameDetection)
         assertTrue(messages.any { it.contains("auto-boost", ignoreCase = true) })
         job.cancel()
+    }
+
+    @Test
+    fun failedSettingsReloadOnlyTheirOwnFieldsAndKeepProcessingWrites() = runHolderTest { holderScope, dispatcher ->
+        val stored = FakeDashboardDataSource()
+        val dataSource = object : DashboardDataSource by stored {
+            override fun setSidebarEdge(edge: String) = error("disk full")
+            override fun setBatteryProtectionFloor(floorPct: Int) = error("disk full")
+            override fun saveCrosshairConfig(config: CrosshairConfig) = error("disk full")
+            override fun saveRightPanelTools(tools: List<QuickToolSlot>) = error("disk full")
+            override suspend fun saveAndApplyGlobalTouchProfile(profile: TouchProfile, orientation: Int) =
+                error("disk full")
+        }
+        val holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+        val before = holder.uiState.value
+        holder.selectSidebarEdge("right")
+        holder.updateBatteryFloorPct(29)
+        holder.updateBatteryCutoffDeciC(505)
+        holder.updateCrosshairConfig(before.crosshairConfig.copy(enabled = !before.crosshairConfig.enabled))
+        holder.updateRightPanelTools(before.rightPanelTools.reversed())
+        holder.commitGlobalTouchProfile(TouchProfile(isCustom = true, tapSensitivity = 5), 0)
+        advanceUntilIdle()
+
+        val after = holder.uiState.value
+        assertEquals(before.sidebarEdgeSide, after.sidebarEdgeSide)
+        assertEquals(before.batteryFloorPct, after.batteryFloorPct)
+        assertEquals(before.crosshairConfig, after.crosshairConfig)
+        assertEquals(before.rightPanelTools, after.rightPanelTools)
+        assertEquals(before.globalTouchProfile, after.globalTouchProfile)
+        assertEquals(505, after.batteryCutoffDeciC)
+        assertEquals(listOf(505), stored.savedBatteryCutoffs)
+    }
+
+    @Test
+    fun failedQueuedWriteDoesNotDiscardANewerEdit() = runHolderTest { holderScope, dispatcher ->
+        val stored = FakeDashboardDataSource()
+        lateinit var holder: DashboardStateHolder
+        val newer = CrosshairConfig(enabled = true, sizeDp = 30f).normalized()
+        val dataSource = object : DashboardDataSource by stored {
+            override fun saveCrosshairConfig(config: CrosshairConfig) {
+                if (config != newer) {
+                    holder.updateCrosshairConfig(newer)
+                    error("first write failed")
+                }
+                stored.saveCrosshairConfig(config)
+            }
+        }
+        holder = DashboardStateHolder(dataSource, holderScope, dispatcher, dispatcher)
+        holder.updateCrosshairConfig(newer.copy(sizeDp = 10f))
+        advanceUntilIdle()
+        assertEquals(newer, holder.uiState.value.crosshairConfig)
+        assertEquals(listOf(newer), stored.savedCrosshairConfigs)
     }
 
     @Test

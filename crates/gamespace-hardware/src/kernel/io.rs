@@ -1,3 +1,4 @@
+use std::collections::{hash_map::Entry, HashMap};
 #[cfg(unix)]
 use std::ffi::CString;
 use std::fs::{self, OpenOptions};
@@ -511,19 +512,64 @@ pub fn cmdline_matches_cli_subcommand(cmdline_bytes: &[u8], subcommand: &str) ->
         && argv1 == subcommand.as_bytes()
 }
 
-pub fn cmdline_matches_package(cmdline_bytes: &[u8], package_name: &str) -> bool {
-    let trimmed = package_name.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let Some(argv0) = cmdline_bytes.split(|&b| b == 0).find(|p| !p.is_empty()) else {
-        return false;
-    };
-    let pkg_bytes = trimmed.as_bytes();
-    argv0 == pkg_bytes
+fn first_argument(cmdline: &[u8]) -> Option<&[u8]> {
+    cmdline.split(|&b| b == 0).find(|arg| !arg.is_empty())
+}
+
+fn matches_process_name(argv0: &[u8], package: &[u8]) -> bool {
+    argv0 == package
         || argv0
-            .strip_prefix(pkg_bytes)
+            .strip_prefix(package)
             .is_some_and(|rest| rest.starts_with(b":"))
+}
+
+pub fn cmdline_matches_package(cmdline_bytes: &[u8], package_name: &str) -> bool {
+    let package = package_name.trim().as_bytes();
+    !package.is_empty()
+        && first_argument(cmdline_bytes).is_some_and(|arg| matches_process_name(arg, package))
+}
+
+// Preserve input order for foreground tie-breaking and the alive list.
+struct PackageTargets<'a> {
+    names: Vec<String>,
+    index: Option<HashMap<&'a [u8], usize>>,
+}
+
+impl<'a> PackageTargets<'a> {
+    fn new(packages: &'a [String]) -> Self {
+        // Tiny lists are cheaper to scan. Explicit process names (pkg:worker)
+        // require the original first-match semantics if pkg is also supplied.
+        let use_index = packages.len() >= 8 && !packages.iter().any(|p| p.contains(':'));
+        let mut index = use_index.then(|| HashMap::with_capacity(packages.len()));
+        let mut names = Vec::new();
+        for raw in packages {
+            let name = raw.trim();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(map) = &mut index {
+                let Entry::Vacant(slot) = map.entry(name.as_bytes()) else {
+                    continue;
+                };
+                slot.insert(names.len());
+            } else if names.iter().any(|existing| existing == name) {
+                continue;
+            }
+            names.push(name.to_owned());
+        }
+        Self { names, index }
+    }
+
+    fn find(&self, cmdline: &[u8]) -> Option<usize> {
+        let arg = first_argument(cmdline)?;
+        if let Some(index) = &self.index {
+            let package = arg.split(|&b| b == b':').next()?;
+            return index.get(package).copied();
+        }
+        self.names
+            .iter()
+            .position(|p| matches_process_name(arg, p.as_bytes()))
+    }
 }
 
 fn is_proc_dir_dead(proc_dir: &Path) -> bool {
@@ -581,31 +627,19 @@ pub fn select_foreground_package(
 
 /// Scans `/proc` for `packages`, returning alive packages and the foreground package (if any).
 pub fn scan_packages_status(packages: &[String]) -> ProcCheckResult {
-    let mut targets: Vec<String> = Vec::new();
-    for raw in packages {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty() && !targets.iter().any(|p| p == trimmed) {
-            targets.push(trimmed.to_string());
-        }
-    }
-    if targets.is_empty() {
+    let targets = PackageTargets::new(packages);
+    if targets.names.is_empty() {
         return ProcCheckResult::default();
     }
 
-    let mut alive_flags = vec![false; targets.len()];
+    let mut alive_flags = vec![false; targets.names.len()];
     let mut fg_candidates: Vec<(usize, bool, Option<i32>)> = Vec::new();
 
     for (_, proc_dir) in iter_proc_pids() {
         let Ok(cmdline) = fs::read(proc_dir.join("cmdline")) else {
             continue;
         };
-        if cmdline.is_empty() {
-            continue;
-        }
-        let Some(pkg_idx) = targets
-            .iter()
-            .position(|pkg| cmdline_matches_package(&cmdline, pkg))
-        else {
+        let Some(pkg_idx) = targets.find(&cmdline) else {
             continue;
         };
         if is_proc_dir_dead(&proc_dir) {
@@ -624,12 +658,13 @@ pub fn scan_packages_status(packages: &[String]) -> ProcCheckResult {
     }
 
     let alive = targets
+        .names
         .iter()
         .zip(alive_flags.iter())
         .filter(|&(_, &is_alive)| is_alive)
         .map(|(pkg, _)| pkg.clone())
         .collect();
-    let foreground = select_foreground_package(&fg_candidates, &targets);
+    let foreground = select_foreground_package(&fg_candidates, &targets.names);
     ProcCheckResult { alive, foreground }
 }
 
@@ -858,6 +893,23 @@ impl ThermalZones {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_targets_match_the_first_requested_package() {
+        let mut packages = vec!["  org.game  ".into(), "".into(), "org.game".into()];
+        packages.extend((0..12).map(|i| format!("org.game{i}")));
+        let targets = PackageTargets::new(&packages);
+        assert!(targets.index.is_some());
+        assert_eq!(targets.names.len(), 13);
+        assert_eq!(targets.find(b"\0org.game:worker\0"), Some(0));
+        assert_eq!(targets.find(b"org.game10\0--flag"), Some(11));
+        assert_eq!(targets.find(b"org.game.extra\0org.game"), None);
+        assert_eq!(targets.find(b"\0"), None);
+        packages.insert(0, "org.game:worker".into());
+        let explicit = PackageTargets::new(&packages);
+        assert_eq!(explicit.find(b"org.game:worker\0"), Some(0));
+        assert_eq!(explicit.find(b"org.game:other\0"), Some(1));
+    }
 
     #[test]
     fn test_proc_check_foreground_and_cgroup_selection() {

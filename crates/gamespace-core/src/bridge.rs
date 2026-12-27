@@ -14,9 +14,9 @@ use crate::root_shell::{
 use crate::telemetry::{
     build_apply_json_payload, build_posix_ere_surface_pattern, build_restore_setting_command,
     build_scoped_frame_dump_pattern, compute_centered_portrait_freeform_bounds,
-    compute_frame_dump_fps, has_am_start_succeeded, is_verified_screen_record_cmdline,
-    parse_display_dimensions, parse_freeform_task_id, parse_latency_output,
-    parse_mem_available_mb, parse_reconcile_reverted, resolve_max_brightness,
+    compute_frame_dump_fps, frame_dump_max, has_am_start_succeeded,
+    is_verified_screen_record_cmdline, parse_display_dimensions, parse_freeform_task_id,
+    parse_latency_output, parse_mem_available_mb, parse_reconcile_reverted, resolve_max_brightness,
     resolve_throttling_disabled, sanitize_finite_f32, select_target_layer,
     should_trip_charge_stop_fail_closed, should_trip_from_status_json, ApplyProfileRequest,
     JniCircuitBreaker,
@@ -1523,15 +1523,7 @@ fi; echo $!"
         {
             return st.current_fps;
         }
-        let pat = build_scoped_frame_dump_pattern(st.cached_layer_name.as_deref(), pkg_norm);
-        let max_frame = self.query_frame_dump_max(&pat).or_else(|| {
-            if st.cached_layer_name.is_some() && pkg_norm.is_some() {
-                let broad = build_posix_ere_surface_pattern(pkg_norm);
-                self.query_frame_dump_max(&broad)
-            } else {
-                None
-            }
-        });
+        let max_frame = self.query_frame_dump_max(st.cached_layer_name.as_deref(), pkg_norm);
         let res = compute_frame_dump_fps(
             max_frame.unwrap_or(0),
             now_ms,
@@ -1545,21 +1537,19 @@ fi; echo $!"
         res.fps
     }
 
-    fn query_frame_dump_max(&self, ere_pattern: &str) -> Option<i64> {
+    fn query_frame_dump_max(&self, layer: Option<&str>, pkg: Option<&str>) -> Option<i64> {
+        // Fetch both the cached layer and same-game alternatives with one dump.
+        let pattern = if pkg.is_some() {
+            build_posix_ere_surface_pattern(pkg)
+        } else {
+            build_scoped_frame_dump_pattern(layer, None)
+        };
         let cmd = format!(
-            "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i {} | grep -oE 'frame=[0-9]+'",
-            quote_shell_arg(ere_pattern)
+            "dumpsys SurfaceFlinger 2>/dev/null | grep -A 2 -E -i -e {}",
+            quote_shell_arg(&pattern)
         );
         let lines = self.runner.execute_and_get_output(&cmd);
-        let mut best: Option<i64> = None;
-        for line in lines {
-            if let Some(num) = line.trim().strip_prefix("frame=") {
-                if let Ok(v) = num.parse::<i64>() {
-                    best = Some(best.map_or(v, |b| b.max(v)));
-                }
-            }
-        }
-        best
+        frame_dump_max(&lines, layer, pkg)
     }
 
     pub fn capture_diagnostic_bundle(

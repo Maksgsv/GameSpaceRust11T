@@ -975,10 +975,14 @@ impl JsonConfigStore {
     }
 
     pub fn snapshot(&self) -> AppConfig {
-        self.lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.read(Clone::clone)
+    }
+
+    /// Read only the needed fields from one consistent version. Keep I/O and
+    /// serialization outside the callback so writers can proceed promptly.
+    pub fn read<R>(&self, select: impl FnOnce(&AppConfig) -> R) -> R {
+        let cfg = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        select(&cfg)
     }
 
     pub fn update<F, R>(&self, mutator: F) -> Result<R, String>

@@ -183,17 +183,17 @@ object ThemeManager {
         currentColorMode = parseColorPaletteMode(savedColor)
     }
 
-    fun setColorMode(context: Context, mode: ColorPaletteMode) {
+    fun setColorMode(context: Context, mode: ColorPaletteMode): Boolean {
         RustCore.ensureBootstrapped(context)
         val resolved = if (mode == ColorPaletteMode.SYSTEM && !isDynamicColorSupported()) {
             ColorPaletteMode.EMERALD
         } else {
             mode
         }
+        val patch = JSONObject().put("colorPaletteMode", resolved.name).toString()
+        if (!RustCore.isLoaded || !RustCore.nativeConfigUpdateJson(patch)) return false
         currentColorMode = resolved
-        if (RustCore.isLoaded) {
-            RustCore.nativeConfigUpdateJson(JSONObject().put("colorPaletteMode", resolved.name).toString())
-        }
+        return true
     }
 
     fun buildM3DarkColorScheme(

@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.UserManager
 import android.util.Log
-import com.agate.gamebooster.model.GameConfigManager
 
 class BootReceiver : BroadcastReceiver() {
 
@@ -19,12 +18,8 @@ class BootReceiver : BroadcastReceiver() {
             if (userManager != null && !userManager.isUserUnlocked) {
                 return
             }
-            val appCtx = context.applicationContext
-            if (GameConfigManager.isAutoDetectEnabled(appCtx) &&
-                GameConfigManager.getEnabledPackages(appCtx).isNotEmpty()
-            ) {
-                Log.i(TAG, "Restoring GameDetectorService monitor after $action")
-                GameDetectorService.startMonitoring(appCtx)
+            if (GameDetectorService.startMonitoring(context.applicationContext)) {
+                Log.i(TAG, "Restored GameDetectorService monitor after $action")
             }
         } catch (e: Exception) {
             Log.w(TAG, "BootReceiver skipped start safely: ${e.message}")

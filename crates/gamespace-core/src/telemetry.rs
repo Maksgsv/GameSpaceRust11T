@@ -64,7 +64,10 @@ pub fn escape_posix_ere(literal: &str) -> String {
 
 pub fn build_posix_ere_surface_pattern(pkg: Option<&str>) -> String {
     match pkg.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(p) => format!("({}|SurfaceView)", escape_posix_ere(p)),
+        Some(p) => format!(
+            "(^|[^[:alnum:]_.]){}([^[:alnum:]_.]|$)",
+            escape_posix_ere(p)
+        ),
         None => "SurfaceView".to_string(),
     }
 }
@@ -112,32 +115,70 @@ pub fn is_renderable_game_layer(layer: &str) -> bool {
         && !lower.starts_with("snapshotstartingwindow")
 }
 
+fn layer_matches_package(layer: &str, pkg: &str) -> bool {
+    layer
+        .split(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_' || ch == '.'))
+        .any(|name| name.eq_ignore_ascii_case(pkg))
+}
+
 pub fn select_target_layer(raw_lines: &[String], pkg: Option<&str>) -> Option<String> {
-    let cleaned: Vec<String> = raw_lines
-        .iter()
-        .map(|l| unwrap_layer_name(l))
-        .filter(|l| is_renderable_game_layer(l))
-        .collect();
-    if let Some(p) = pkg.map(str::trim).filter(|s| !s.is_empty()) {
-        let p_low = p.to_ascii_lowercase();
-        if let Some(found) = cleaned.iter().find(|l| {
-            let ll = l.to_ascii_lowercase();
-            ll.contains("surfaceview") && ll.contains(&p_low)
-        }) {
-            return Some(found.clone());
-        }
-        if let Some(found) = cleaned
-            .iter()
-            .find(|l| l.to_ascii_lowercase().contains(&p_low))
+    let pkg = pkg.map(str::trim).filter(|s| !s.is_empty());
+    let mut fallback = None;
+    for line in raw_lines {
+        let layer = unwrap_layer_name(line);
+        if pkg.is_some_and(|p| !layer_matches_package(&layer, p))
+            || !is_renderable_game_layer(&layer)
         {
-            return Some(found.clone());
+            continue;
         }
-        None
-    } else {
-        cleaned
-            .into_iter()
-            .find(|l| l.to_ascii_lowercase().contains("surfaceview"))
+        if layer.to_ascii_lowercase().contains("surfaceview") {
+            return Some(layer);
+        }
+        if pkg.is_some() && fallback.is_none() {
+            fallback = Some(layer);
+        }
     }
+    fallback
+}
+
+// Input is grep -A 2 output. Keep each frame with its layer, even when
+// grep merges adjacent context groups or the next layer belongs to another app.
+pub(crate) fn frame_dump_max(
+    lines: &[String],
+    cached_layer: Option<&str>,
+    pkg: Option<&str>,
+) -> Option<i64> {
+    let mut preferred = None;
+    let mut fallback = None;
+    let mut remaining = 0;
+    let mut exact = false;
+    for line in lines {
+        let header = line.trim_start();
+        let is_cached = cached_layer.is_some_and(|name| line.contains(name));
+        let is_surface = line.to_ascii_lowercase().contains("surfaceview");
+        if pkg.map_or(is_surface || is_cached, |p| layer_matches_package(line, p)) {
+            exact = is_cached;
+            remaining = 3;
+        } else if is_surface
+            || header.starts_with('+')
+            || header.starts_with("RequestedLayerState{")
+            || header == "--"
+        {
+            remaining = 0;
+        }
+        if remaining == 0 {
+            continue;
+        }
+        remaining -= 1;
+        for value in line.split("frame=").skip(1) {
+            let digits = value.bytes().take_while(u8::is_ascii_digit).count();
+            if let Ok(frame) = value[..digits].parse::<i64>() {
+                let best = if exact { &mut preferred } else { &mut fallback };
+                *best = Some(best.map_or(frame, |prev: i64| prev.max(frame)));
+            }
+        }
+    }
+    preferred.or(fallback)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -608,6 +649,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn game_fps_ignores_other_surfaces_and_package_prefixes() {
+        let pkg = Some("org.example.game");
+        let target = "SurfaceView[org.example.game/Main]#2";
+        let mut lines = vec![
+            "SurfaceView[org.example.gamebeta/Main]#1".to_owned(),
+            "SurfaceView[org.example.game.extra/Main]#2".to_owned(),
+            "SurfaceView[other.org.example.game/Main]#3".to_owned(),
+            "  frame=9000".to_owned(),
+        ];
+        assert_eq!(select_target_layer(&lines, pkg), None);
+        assert_eq!(frame_dump_max(&lines, None, pkg), None);
+        lines.extend([
+            target.to_owned(),
+            "  frame=120 size=720x480".to_owned(),
+            "SurfaceView[org.example.video/Main]#3 frame=8000".to_owned(),
+            "SurfaceView[org.example.game/Second]#4 frame=300".to_owned(),
+        ]);
+        assert_eq!(select_target_layer(&lines, pkg).as_deref(), Some(target));
+        assert_eq!(frame_dump_max(&lines, Some(target), pkg), Some(120));
+        assert_eq!(frame_dump_max(&lines, None, pkg), Some(300));
+        assert_eq!(frame_dump_max(&lines, None, None), Some(9000));
+    }
+
+    #[test]
     fn layer_names_patterns_latency_and_frame_dump_fps() {
         assert_eq!(
             unwrap_layer_name(
@@ -630,11 +695,11 @@ mod tests {
         assert_eq!(build_posix_ere_surface_pattern(Some("   ")), "SurfaceView");
         assert_eq!(
             build_posix_ere_surface_pattern(Some("com.miHoYo.GenshinImpact")),
-            r"(com\.miHoYo\.GenshinImpact|SurfaceView)"
+            r"(^|[^[:alnum:]_.])com\.miHoYo\.GenshinImpact([^[:alnum:]_.]|$)"
         );
         assert_eq!(
             build_posix_ere_surface_pattern(Some("com.a$b+c[0](x)")),
-            r"(com\.a\$b\+c\[0\]\(x\)|SurfaceView)"
+            r"(^|[^[:alnum:]_.])com\.a\$b\+c\[0\]\(x\)([^[:alnum:]_.]|$)"
         );
         assert_eq!(
             build_scoped_frame_dump_pattern(

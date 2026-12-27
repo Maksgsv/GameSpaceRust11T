@@ -1,5 +1,6 @@
 package com.agate.gamebooster.ui.screens.dashboard
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -181,8 +182,11 @@ private fun ColorPaletteCard() {
                         rowModes.forEach { (mode, name) ->
                             val onSelect = remember(appContext, mode) {
                                 {
-                                    ThemeManager.setColorMode(appContext, mode)
-                                    FloatingOverlayService.refreshTheme()
+                                    if (ThemeManager.setColorMode(appContext, mode)) {
+                                        FloatingOverlayService.refreshTheme()
+                                    } else {
+                                        Toast.makeText(appContext, "Could not save theme", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             }
                             SelectableOptionChip(
@@ -404,7 +408,11 @@ private fun LiveLogsCard() {
                     .toggleable(
                         value = enabled,
                         role = Role.Switch,
-                        onValueChange = { LiveLogger.setEnabled(appContext, it) }
+                        onValueChange = {
+                            if (!LiveLogger.setEnabled(appContext, it)) {
+                                Toast.makeText(appContext, "Could not save logging setting", Toast.LENGTH_SHORT).show()
+                            }
+                        }
                     ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
