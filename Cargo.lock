@@ -58,7 +58,7 @@ dependencies = [
 
 [[package]]
 name = "gamespace-cli"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "android_logger",
  "gamespace-hardware",
@@ -70,7 +70,7 @@ dependencies = [
 
 [[package]]
 name = "gamespace-core"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "gamespace-hardware",
  "libc",
@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "gamespace-hardware"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "libc",
  "log",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "gamespace-jni"
-version = "2.0.2"
+version = "2.0.3"
 dependencies = [
  "android_logger",
  "gamespace-core",
